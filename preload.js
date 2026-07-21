@@ -9,6 +9,12 @@ contextBridge.exposeInMainWorld('dunbar', {
   /** Probe source availability → [{ id, label, available, exists, needsFullDiskAccess }]. */
   checkSources: () => ipcRenderer.invoke('check-sources'),
 
+  /**
+   * User clicked/enabled a local-DB source. Re-probes readability and, if FDA is missing, opens the
+   * Full Disk Access pane once → { id, available, exists, needsFullDiskAccess, reason, openedFda }.
+   */
+  requestSource: (id) => ipcRenderer.invoke('request-source', id),
+
   /** Run the pipeline + start the handoff → { rows, people, perSource, deepLink, qrDataUrl, ... }. */
   syncToPhone: (payload) => ipcRenderer.invoke('sync-to-phone', payload),
 

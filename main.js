@@ -9,6 +9,25 @@ const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const QRCode = require('qrcode');
 
 const helper = require('./lib/helper');
+const { FDA_SETTINGS_URL, FDA_SETTINGS_FALLBACK_URL, fdaDecision } = require('./lib/fda');
+
+/**
+ * Deep-link to System Settings ▸ Privacy & Security ▸ Full Disk Access. macOS cannot pop the grant
+ * modal itself (FDA isn't a promptable permission), so this pane is the max achievable. Tries the
+ * specific FDA anchor first, then falls back to the Privacy & Security root if that anchor fails.
+ * @returns {Promise<string | null>} the URL that opened, or null if both failed.
+ */
+async function openFullDiskAccessPane() {
+  for (const url of [FDA_SETTINGS_URL, FDA_SETTINGS_FALLBACK_URL]) {
+    try {
+      await shell.openExternal(url);
+      return url;
+    } catch {
+      // Try the next (broader) URL.
+    }
+  }
+  return null;
+}
 
 let mainWindow = null;
 // The currently-live single-use handoff server, if any. Kept so a second "Sync" tears down the
@@ -65,6 +84,20 @@ app.on('before-quit', closeActiveServer);
 // Probe each Phase-1 source's availability (reused isAvailable()). Drives the checklist + the
 // Full Disk Access panel in the UI.
 ipcMain.handle('check-sources', async () => helper.checkSources());
+
+// The user clicked/enabled a local-DB source (iMessage/WhatsApp). Re-probe THAT source's
+// readability and, when it's an FDA gate, auto-open the Full Disk Access pane exactly once for this
+// click. Returns the fresh availability + the decision so the renderer updates the row + guidance.
+// (No repeated opening: this only fires on an explicit click; window-focus re-checks never open it.)
+ipcMain.handle('request-source', async (_event, id) => {
+  const info =
+    helper.checkSources().find((s) => s.id === id) ||
+    { id, available: false, exists: false, needsFullDiskAccess: false };
+  const decision = fdaDecision(info);
+  let openedUrl = null;
+  if (decision.openFda) openedUrl = await openFullDiskAccessPane();
+  return { ...info, reason: decision.reason, openedFda: Boolean(openedUrl), openedUrl };
+});
 
 // Run the Phase-1 pipeline for the enabled sources and start the LAN handoff. Returns the counts +
 // the deep link + a QR data URL to render in-window. When the phone fetches the CSV (or the server
@@ -143,13 +176,6 @@ ipcMain.handle('sync-to-phone', async (_event, payload = {}) => {
   };
 });
 
-// Open the Full Disk Access settings pane so the guided panel's button actually helps.
-ipcMain.handle('open-full-disk-access', async () => {
-  const url = 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles';
-  try {
-    await shell.openExternal(url);
-    return true;
-  } catch {
-    return false;
-  }
-});
+// Open the Full Disk Access settings pane so the guided panel's button actually helps. Reuses the
+// shared opener (specific FDA anchor → Privacy & Security root fallback).
+ipcMain.handle('open-full-disk-access', async () => Boolean(await openFullDiskAccessPane()));

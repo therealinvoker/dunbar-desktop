@@ -65,15 +65,56 @@ function renderDbRow(li, checkbox, src) {
   if (info && info.available) {
     checkbox.checked = true;
     li.append(badge('ready', 'ok'));
-  } else if (info && info.needsFullDiskAccess) {
-    checkbox.checked = false;
-    checkbox.disabled = true;
-    li.append(badge('needs Full Disk Access', 'warn'));
-  } else {
-    // File missing (e.g. WhatsApp not installed/synced) → unavailable, not an error.
-    checkbox.checked = false;
-    checkbox.disabled = true;
-    li.append(badge('unavailable', 'warn'));
+    return;
+  }
+
+  checkbox.checked = false;
+  checkbox.disabled = true; // can't toggle until access is granted; the button below is the affordance
+
+  // WhatsApp file simply absent → the native app isn't installed/synced. This is DISTINCT from an
+  // FDA gate: opening settings wouldn't help, so we show its own message and no "Grant" button.
+  const notInstalled =
+    src.id === 'whatsapp' && info && !info.available && !info.exists && !info.needsFullDiskAccess;
+  if (notInstalled) {
+    li.append(badge('not installed or synced', 'warn'));
+    return;
+  }
+
+  // FDA gate (DB present but unreadable, or iMessage). Offer a click that jumps to the FDA pane.
+  li.append(badge('needs Full Disk Access', 'warn'));
+  li.append(button('Grant Full Disk Access…', 'secondary', () => onRequestSource(src.id)));
+}
+
+/**
+ * The user clicked "Grant Full Disk Access…" on a local-DB row. Re-probe readability in main; if
+ * it's an FDA gate, main opens the FDA pane ONCE for this click. Update the row + guidance to match
+ * the fresh state. Never opens the pane on its own — only this explicit click can.
+ */
+async function onRequestSource(id) {
+  const label = (CATALOG.find((s) => s.id === id) || {}).label || id;
+  els.status.textContent = `Checking ${label} access…`;
+  try {
+    const info = await window.dunbar.requestSource(id);
+    availabilityById[id] = info;
+    if (info.reason === 'granted') {
+      els.fdaPanel.hidden = true;
+      els.status.textContent = `${label} is ready.`;
+    } else if (info.reason === 'not-installed') {
+      els.status.textContent = `${label} isn't installed or synced on this Mac.`;
+    } else {
+      // fda-missing
+      els.fdaPanel.hidden = false;
+      els.status.textContent = info.openedFda
+        ? 'Opened Full Disk Access — add & enable Dunbar Desktop (or your terminal), then relaunch this app.'
+        : 'Open Privacy & Security → Full Disk Access, enable Dunbar Desktop, then relaunch.';
+    }
+    renderSources();
+    const anyReady =
+      Object.values(availabilityById).some((s) => s.available) ||
+      Object.keys(pickedArchives).length > 0;
+    els.sync.disabled = !anyReady;
+  } catch (err) {
+    els.status.textContent = `Couldn't check access: ${err && err.message ? err.message : err}`;
   }
 }
 
@@ -259,5 +300,12 @@ window.dunbar.onHandoffDone(({ reason }) => {
 
 els.sync.addEventListener('click', onSync);
 els.openFda.addEventListener('click', () => window.dunbar.openFullDiskAccess());
+
+// Re-check readability when the user returns to the window (e.g. after granting FDA in Settings and
+// relaunching, or just tabbing back). This ONLY re-probes + updates the UI/guidance — it never opens
+// the FDA pane, so returning to the app can't trigger a settings-jump loop.
+window.addEventListener('focus', () => {
+  refreshAvailability();
+});
 
 refreshAvailability();
