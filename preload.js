@@ -12,6 +12,12 @@ contextBridge.exposeInMainWorld('dunbar', {
   /** Run the pipeline + start the handoff → { rows, people, perSource, deepLink, qrDataUrl, ... }. */
   syncToPhone: (payload) => ipcRenderer.invoke('sync-to-phone', payload),
 
+  /** Pick + parse a Meta DYI archive for a platform → { canceled, count, empty? }. */
+  pickArchive: (platform) => ipcRenderer.invoke('pick-archive', platform),
+
+  /** Open a platform's "Download Your Information" export page in the default browser. */
+  openExportUrl: (platform) => ipcRenderer.invoke('open-export-url', platform),
+
   /** Open macOS Full Disk Access settings. */
   openFullDiskAccess: () => ipcRenderer.invoke('open-full-disk-access'),
 

@@ -42,6 +42,57 @@ test('checkSources reports both Phase-1 sources available against fixtures', () 
   assert.equal(byId.imessage.needsFullDiskAccess, false);
 });
 
+test('parseArchive parses a Meta DYI zip into name-keyed contacts (reused helper parser)', async () => {
+  const { tmp } = buildFixtures();
+  const igZip = makeFixture.writeArchiveZip(
+    path.join(tmp, 'instagram.zip'),
+    makeFixture.buildInstagramArchiveFiles(),
+  );
+
+  const contacts = await helper.parseArchive('instagram', igZip);
+  const byName = Object.fromEntries(contacts.map((c) => [c.handle, c]));
+
+  assert.equal(byName['Alice Anderson'].source, 'instagram');
+  assert.equal(byName['Alice Anderson'].messageCount, 3); // multi-batch merged
+  assert.ok('José Muñoz' in byName); // mojibake repaired
+  assert.equal(await helper.parseArchive('instagram', path.join(tmp, 'nope.zip')).then((c) => c.length), 0);
+});
+
+test('runSync folds a Meta archive into the SAME merge and CSV as the DB sources', async () => {
+  const { tmp, chatDb, whatsappDb, abDb } = buildFixtures();
+  const resolver = new ContactResolver([abDb]); // has "Alice Anderson"
+  const igZip = makeFixture.writeArchiveZip(
+    path.join(tmp, 'instagram.zip'),
+    makeFixture.buildInstagramArchiveFiles(),
+  );
+
+  const result = await helper.runSync({
+    enabled: ['imessage', 'whatsapp'],
+    archives: [{ platform: 'instagram', path: igZip }],
+    opts: { chatDb, whatsappDb },
+    resolver,
+    timeoutMs: 10_000,
+  });
+
+  try {
+    const bySource = Object.fromEntries(result.perSource.map((s) => [s.id, s]));
+    assert.equal(bySource.instagram.fromArchive, true);
+    assert.ok(bySource.instagram.count >= 2); // Alice + José (+ any others)
+
+    const csv = fs.readFileSync(result.csvPath, 'utf8');
+    // Alice's name ties Instagram to her iMessage+WhatsApp person → one row, three sources.
+    assert.ok(csv.includes('"imessage,whatsapp,instagram"'), 'Alice merges across all three');
+    // José has no Contact match → stands alone as an instagram-only row.
+    assert.match(csv, /José Muñoz,,,instagram,/);
+  } finally {
+    try {
+      result.server.close();
+    } catch {
+      // already closed
+    }
+  }
+});
+
 test('checkSources flags a missing WhatsApp DB as unavailable, not FDA', () => {
   const { chatDb, tmp } = buildFixtures();
   const byId = Object.fromEntries(

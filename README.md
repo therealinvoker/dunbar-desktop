@@ -1,20 +1,32 @@
-# Dunbar Desktop (Phase 1)
+# Dunbar Desktop (Phase 2)
 
-An Electron GUI for the Dunbar Messages Helper. Pick your local message sources, merge per-person
-message frequency, and hand the result off to your phone by scanning a **QR shown in the window** —
-all on your Mac, over your local Wi-Fi only.
+An Electron GUI for the Dunbar Messages Helper. Pick your local message sources (and Instagram /
+Facebook data archives), merge per-person message frequency, and hand the result off to your phone
+by scanning a **QR shown in the window** — all on your Mac, over your local Wi-Fi only.
 
-Phase 1 is a **runnable, unsigned skeleton**: it reuses the tested
-[`dunbar-helper`](../dunbar-helper) modules (it does **not** reimplement any of the reading/merge/
-serve logic) and wires them into a desktop window.
+It reuses the tested [`dunbar-helper`](../dunbar-helper) modules (it does **not** reimplement any of
+the reading / parse / merge / serve logic) and wires them into a desktop window. Runs **unsigned**
+via `npm start` (signing/notarization is Phase 3).
 
-## What Phase 1 does
+## What it does
 
-- **Sources checklist:** iMessage / SMS and WhatsApp are functional; Instagram and Facebook are
-  shown but disabled (`coming in Phase 2 — archive import`).
-- **Sync to phone:** reads the enabled + available sources' `fetchContacts(since)` (5-year
-  lookback), merges them with a `ContactResolver`, writes a CSV to a temp file, and starts the
-  helper's single-use LAN server.
+- **Sources checklist:**
+  - **iMessage / SMS** and **WhatsApp** read a local database now (Phase 1).
+  - **Instagram** and **Facebook** merge from a Meta **“Download Your Information”** archive
+    (Phase 2). Each row offers two actions:
+    - **I have the ZIP** — pick the downloaded `.zip` (or an already-unzipped folder); it's parsed
+      immediately and the row shows e.g. `214 people from archive`.
+    - **Request my data** — opens the platform's Accounts Center DYI page in your browser
+      (Instagram: `accountscenter.instagram.com/info_and_permissions/dyi/`, Facebook:
+      `accountscenter.facebook.com/info_and_permissions/dyi/`). Choose **Messages**, format **JSON**,
+      request; it arrives by email in a few hours, then come back and pick the ZIP.
+- **Sync to phone:** reads the enabled + available DB sources' `fetchContacts(since)` (5-year
+  lookback), folds in any parsed IG/FB archive contacts, merges **everything** with a
+  `ContactResolver` through the same `mergeContacts`, writes one CSV, and starts the single-use LAN
+  server → **one QR** covering all four sources.
+- **Name-keyed caveat:** Meta archives are **name-only** (no phone/email). An IG/FB person merges
+  into an iMessage/WhatsApp person **only** when a Contact name ties them together; otherwise they
+  appear as their own CSV rows (source `instagram` / `facebook`). This is expected.
 - **In-window QR:** renders the `dunbar://import?host=…&port=…&token=…` deep link as a QR image
   (via the `qrcode` package). This is the **exact** contract the Dunbar iPhone app already scans —
   the phone fetches `GET /messages.csv?token=…` from `0.0.0.0:<free port>`; single-use + 5-minute
@@ -30,6 +42,7 @@ the helper package's own npm name). The integration layer in [`lib/helper.js`](l
 requires the helper's published modules directly:
 
 - `dunbar-app/src/sources/imessage.js`, `dunbar-app/src/sources/whatsapp.js`
+- `dunbar-app/src/sources/metaArchive.js` (`parseMetaArchive` — Instagram/Facebook DYI archives)
 - `dunbar-app/src/pipeline.js` (`mergeContacts`)
 - `dunbar-app/src/contacts.js` (`ContactResolver`)
 - `dunbar-app/src/csvWriter.js`, `dunbar-app/src/sqlite.js`, `dunbar-app/src/utils.js`
@@ -72,17 +85,17 @@ npm start           # launches the Electron window (electron .)
 npm test            # node --test — main-process reuse smoke test against the helper fixtures
 ```
 
-The smoke test builds `dunbar-helper`'s synthetic fixtures, runs the full read → merge → CSV →
-serve path, and asserts the cross-source (`imessage,whatsapp`) merge plus the served CSV bytes and
-the `dunbar://import` contract. The exhaustive per-module tests live in `dunbar-helper` and are not
-duplicated here.
+The smoke test builds `dunbar-helper`'s synthetic fixtures (including a Meta archive zip), runs the
+full read → parse → merge → CSV → serve path, and asserts the cross-source
+(`imessage,whatsapp,instagram`) merge plus the served CSV bytes and the `dunbar://import` contract.
+The exhaustive per-module tests (Meta parser, timestamp math, etc.) live in `dunbar-helper` and are
+not duplicated here.
 
 > `npm test` runs under **Node**, so it needs `better-sqlite3` on the **Node** ABI (the state right
 > after `npm install`). If you've already run `npm run rebuild` (Electron ABI, for `npm start`),
 > restore the Node ABI first with `npm rebuild better-sqlite3`, then run the tests. Rebuild for
 > Electron again before the next `npm start`.
 
-## Not in Phase 1
+## Not yet
 
-- Instagram/Facebook ZIP (Meta archive) parsing — **Phase 2**.
-- Developer-ID signing, notarization, DMG packaging — **Phase 3** (Phase 1 runs unsigned).
+- Developer-ID signing, notarization, DMG packaging — **Phase 3** (Phase 2 still runs unsigned).

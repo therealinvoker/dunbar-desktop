@@ -5,7 +5,7 @@
 // it talks to us over a tiny, allow-listed IPC surface exposed through preload.js.
 
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const QRCode = require('qrcode');
 
 const helper = require('./lib/helper');
@@ -14,6 +14,9 @@ let mainWindow = null;
 // The currently-live single-use handoff server, if any. Kept so a second "Sync" tears down the
 // first (never leak a port/server) and so we can close it on quit.
 let activeServer = null;
+// platform -> absolute path of the last Meta DYI archive the user picked. Held in main (not the
+// renderer) so filesystem paths never leak into the page; the sync reads from here.
+const pickedArchives = {};
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -66,12 +69,50 @@ ipcMain.handle('check-sources', async () => helper.checkSources());
 // Run the Phase-1 pipeline for the enabled sources and start the LAN handoff. Returns the counts +
 // the deep link + a QR data URL to render in-window. When the phone fetches the CSV (or the server
 // times out) we push a 'handoff-done' event so the UI can reflect it.
+// Pick a Meta DYI archive (.zip or an unzipped folder) and parse it now so the UI can show a count
+// before syncing. The chosen path is remembered per-platform in `pickedArchives`.
+ipcMain.handle('pick-archive', async (_event, platform) => {
+  if (!helper.META_PLATFORMS.includes(platform)) return { canceled: true, count: 0 };
+  const picked = await dialog.showOpenDialog(mainWindow, {
+    title: `Choose your ${platform} data archive`,
+    // Allow either the downloaded .zip or an already-unzipped folder.
+    properties: ['openFile', 'openDirectory'],
+    filters: [{ name: 'Meta archive (.zip or folder)', extensions: ['zip'] }],
+  });
+  if (picked.canceled || picked.filePaths.length === 0) return { canceled: true, count: 0 };
+  const archivePath = picked.filePaths[0];
+  const contacts = await helper.parseArchive(platform, archivePath);
+  if (contacts.length === 0) {
+    // Keep any previously-good pick; report the empty result so the UI can warn.
+    return { canceled: false, count: 0, path: archivePath, empty: true };
+  }
+  pickedArchives[platform] = archivePath;
+  return { canceled: false, count: contacts.length, path: archivePath };
+});
+
+// Open a platform's "Download Your Information" page in the default browser.
+ipcMain.handle('open-export-url', async (_event, platform) => {
+  const url = helper.META_DYI_URLS[platform];
+  if (!url) return false;
+  try {
+    await shell.openExternal(url);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
 ipcMain.handle('sync-to-phone', async (_event, payload = {}) => {
   const enabled = Array.isArray(payload.enabled) ? payload.enabled : ['imessage', 'whatsapp'];
   const years = Number.isFinite(payload.years) ? payload.years : helper.DEFAULT_LOOKBACK_YEARS;
+  // Fold in whichever archive platforms the user enabled AND has picked a file for.
+  const wantArchives = Array.isArray(payload.archives) ? payload.archives : [];
+  const archives = wantArchives
+    .filter((p) => pickedArchives[p])
+    .map((platform) => ({ platform, path: pickedArchives[platform] }));
 
   closeActiveServer();
-  const result = await helper.runSync({ enabled, years });
+  const result = await helper.runSync({ enabled, archives, years });
   activeServer = result.server;
 
   // qrcode (npm) → PNG data URL rendered by an <img> in the renderer. (The helper's terminal
