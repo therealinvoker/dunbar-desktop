@@ -83,6 +83,10 @@ function renderArchiveRow(li, checkbox, src) {
   checkbox.disabled = !picked; // can't include until a valid archive is parsed
   checkbox.checked = Boolean(picked);
   li.append(badge(picked ? `${picked.count} people from archive` : 'no archive yet'));
+  // Meta's DEFAULT export is HTML; it imports but is parsed best-effort. Nudge toward JSON.
+  if (picked && picked.format === 'html') {
+    li.append(badge('HTML export — JSON is more reliable', 'warn'));
+  }
 
   const actions = document.createElement('div');
   actions.className = 'source-actions';
@@ -154,8 +158,11 @@ async function onPickArchive(platform) {
       els.status.textContent = `No messages or friends found in that ${platform} archive.`;
       return;
     }
-    pickedArchives[platform] = { count: res.count };
-    els.status.textContent = `${platform}: ${res.count} people from archive.`;
+    pickedArchives[platform] = { count: res.count, format: res.format };
+    els.status.textContent =
+      res.format === 'html'
+        ? `${platform}: ${res.count} people from archive (HTML export — imported, but JSON is more reliable).`
+        : `${platform}: ${res.count} people from archive.`;
     renderSources();
     els.sync.disabled = false;
   } catch (err) {
@@ -188,7 +195,8 @@ function renderCounts(result) {
   for (const s of result.perSource) {
     const li = document.createElement('li');
     if (s.fromArchive) {
-      li.textContent = `${labelFor(s.id)}: ${s.count} people from archive`;
+      const note = s.format === 'html' ? ' (HTML export — JSON is more reliable)' : '';
+      li.textContent = `${labelFor(s.id)}: ${s.count} people from archive${note}`;
     } else if (s.available) {
       li.textContent = `${labelFor(s.id)}: ${s.count} 1:1 handles`;
     } else {

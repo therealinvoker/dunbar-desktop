@@ -49,13 +49,32 @@ test('parseArchive parses a Meta DYI zip into name-keyed contacts (reused helper
     makeFixture.buildInstagramArchiveFiles(),
   );
 
-  const contacts = await helper.parseArchive('instagram', igZip);
+  const { contacts, format } = await helper.parseArchive('instagram', igZip);
   const byName = Object.fromEntries(contacts.map((c) => [c.handle, c]));
 
+  assert.equal(format, 'json'); // JSON fixture → no warning
   assert.equal(byName['Alice Anderson'].source, 'instagram');
   assert.equal(byName['Alice Anderson'].messageCount, 3); // multi-batch merged
   assert.ok('José Muñoz' in byName); // mojibake repaired
-  assert.equal(await helper.parseArchive('instagram', path.join(tmp, 'nope.zip')).then((c) => c.length), 0);
+  assert.equal(
+    await helper.parseArchive('instagram', path.join(tmp, 'nope.zip')).then((r) => r.contacts.length),
+    0,
+  );
+});
+
+test('parseArchive flags a Meta HTML (default) export as format=html but still parses it', async () => {
+  const { tmp } = buildFixtures();
+  const igHtmlZip = makeFixture.writeArchiveZip(
+    path.join(tmp, 'instagram_html.zip'),
+    makeFixture.buildInstagramHtmlArchiveFiles(),
+  );
+
+  const { contacts, format } = await helper.parseArchive('instagram', igHtmlZip);
+  const byName = Object.fromEntries(contacts.map((c) => [c.handle, c]));
+
+  assert.equal(format, 'html'); // drives the desktop "JSON is more reliable" note
+  assert.equal(byName['Alice Anderson'].messageCount, 3); // same result as the JSON archive
+  assert.ok('José Muñoz' in byName);
 });
 
 test('runSync folds a Meta archive into the SAME merge and CSV as the DB sources', async () => {

@@ -81,13 +81,15 @@ ipcMain.handle('pick-archive', async (_event, platform) => {
   });
   if (picked.canceled || picked.filePaths.length === 0) return { canceled: true, count: 0 };
   const archivePath = picked.filePaths[0];
-  const contacts = await helper.parseArchive(platform, archivePath);
+  const { contacts, format } = await helper.parseArchive(platform, archivePath);
   if (contacts.length === 0) {
     // Keep any previously-good pick; report the empty result so the UI can warn.
     return { canceled: false, count: 0, path: archivePath, empty: true };
   }
   pickedArchives[platform] = archivePath;
-  return { canceled: false, count: contacts.length, path: archivePath };
+  // `format` is 'html' for Meta's default export → the renderer shows a non-blocking "JSON is more
+  // reliable" note. JSON picks carry no warning.
+  return { canceled: false, count: contacts.length, path: archivePath, format };
 });
 
 // Open a platform's "Download Your Information" page in the default browser.
