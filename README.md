@@ -1,0 +1,88 @@
+# Dunbar Desktop (Phase 1)
+
+An Electron GUI for the Dunbar Messages Helper. Pick your local message sources, merge per-person
+message frequency, and hand the result off to your phone by scanning a **QR shown in the window** —
+all on your Mac, over your local Wi-Fi only.
+
+Phase 1 is a **runnable, unsigned skeleton**: it reuses the tested
+[`dunbar-helper`](../dunbar-helper) modules (it does **not** reimplement any of the reading/merge/
+serve logic) and wires them into a desktop window.
+
+## What Phase 1 does
+
+- **Sources checklist:** iMessage / SMS and WhatsApp are functional; Instagram and Facebook are
+  shown but disabled (`coming in Phase 2 — archive import`).
+- **Sync to phone:** reads the enabled + available sources' `fetchContacts(since)` (5-year
+  lookback), merges them with a `ContactResolver`, writes a CSV to a temp file, and starts the
+  helper's single-use LAN server.
+- **In-window QR:** renders the `dunbar://import?host=…&port=…&token=…` deep link as a QR image
+  (via the `qrcode` package). This is the **exact** contract the Dunbar iPhone app already scans —
+  the phone fetches `GET /messages.csv?token=…` from `0.0.0.0:<free port>`; single-use + 5-minute
+  idle timeout, unchanged from the CLI.
+- **Full Disk Access guidance:** if a source's database exists but can't be read, a guided panel
+  explains how to grant Full Disk Access and relaunch (instead of failing silently). A WhatsApp DB
+  that isn't present (app not installed / history not synced) is simply shown as unavailable.
+
+## How it reuses `dunbar-helper`
+
+`dunbar-helper` is consumed as a local dependency: `"dunbar-app": "file:../dunbar-helper"` (that is
+the helper package's own npm name). The integration layer in [`lib/helper.js`](lib/helper.js)
+requires the helper's published modules directly:
+
+- `dunbar-app/src/sources/imessage.js`, `dunbar-app/src/sources/whatsapp.js`
+- `dunbar-app/src/pipeline.js` (`mergeContacts`)
+- `dunbar-app/src/contacts.js` (`ContactResolver`)
+- `dunbar-app/src/csvWriter.js`, `dunbar-app/src/sqlite.js`, `dunbar-app/src/utils.js`
+- `dunbar-app/src/serve.js` (`createHandoffServer`, `detectLanIPv4`, `generateToken`,
+  `buildDeepLink`)
+
+A `file:` dependency (rather than a copy or a bare relative import) is what `electron-builder` will
+bundle cleanly in Phase 3.
+
+## Native module (better-sqlite3) + Electron ABI
+
+The helper reads SQLite via `better-sqlite3`, a **native** module. It must be rebuilt against
+Electron's ABI (not the system Node ABI) before the app can open any database. The `rebuild` script
+does this with `@electron/rebuild`.
+
+## Run it (unsigned, Phase 1)
+
+```sh
+cd dunbar-desktop
+npm install         # installs Electron + deps and links ../dunbar-helper
+npm run rebuild     # one-time: rebuild better-sqlite3 for Electron's ABI
+npm start           # launches the Electron window (electron .)
+```
+
+> The one-time `npm run rebuild` is required after `npm install` (and after any Electron upgrade).
+> If you ever see `Error: The module '…better_sqlite3.node' was compiled against a different Node.js
+> version`, just re-run `npm run rebuild`.
+
+### Prerequisites
+
+- **macOS** with **Full Disk Access** granted to the app that launches Dunbar Desktop (your
+  terminal when running `npm start`, or the packaged app later). Messages' `chat.db` requires it.
+- **WhatsApp** signal requires the **native WhatsApp Mac app installed with history synced** (so
+  `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite` exists). If not,
+  WhatsApp simply shows as unavailable.
+
+## Test
+
+```sh
+npm test            # node --test — main-process reuse smoke test against the helper fixtures
+```
+
+The smoke test builds `dunbar-helper`'s synthetic fixtures, runs the full read → merge → CSV →
+serve path, and asserts the cross-source (`imessage,whatsapp`) merge plus the served CSV bytes and
+the `dunbar://import` contract. The exhaustive per-module tests live in `dunbar-helper` and are not
+duplicated here.
+
+> `npm test` runs under **Node**, so it needs `better-sqlite3` on the **Node** ABI (the state right
+> after `npm install`). If you've already run `npm run rebuild` (Electron ABI, for `npm start`),
+> restore the Node ABI first with `npm rebuild better-sqlite3`, then run the tests. Rebuild for
+> Electron again before the next `npm start`.
+
+## Not in Phase 1
+
+- Instagram/Facebook ZIP (Meta archive) parsing — **Phase 2**.
+- Developer-ID signing, notarization, DMG packaging — **Phase 3** (Phase 1 runs unsigned).

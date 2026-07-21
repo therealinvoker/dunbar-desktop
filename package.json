@@ -1,0 +1,28 @@
+{
+  "name": "dunbar-desktop",
+  "version": "0.1.0",
+  "description": "Electron GUI for the Dunbar Messages Helper: pick local message sources (iMessage, WhatsApp), merge per-person frequency, and hand off to the phone via an in-window LAN QR. Reuses the dunbar-helper modules (no forked logic).",
+  "license": "MIT",
+  "private": true,
+  "main": "main.js",
+  "os": [
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "electron .",
+    "rebuild": "electron-rebuild -f -w better-sqlite3",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.11.1",
+    "dunbar-app": "file:../dunbar-helper",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.0",
+    "electron": "^43.2.0"
+  }
+}

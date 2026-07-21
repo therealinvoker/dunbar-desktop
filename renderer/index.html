@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- Lock the renderer down: no remote content, no inline eval; everything is local. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none';"
+    />
+    <title>Dunbar Desktop</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="hero">
+        <h1>Dunbar Desktop</h1>
+        <p class="subtitle">
+          Export your local message frequency and send it to your phone over Wi-Fi. Everything stays
+          on this Mac — the handoff is LAN-only and single-use.
+        </p>
+      </header>
+
+      <!-- Full Disk Access guidance: hidden unless a source DB exists but can't be read. -->
+      <section id="fda-panel" class="panel warn" hidden>
+        <h2>Grant Full Disk Access</h2>
+        <p>
+          This app can't read your Messages/WhatsApp database yet. macOS requires
+          <strong>Full Disk Access</strong> for the app running Dunbar Desktop.
+        </p>
+        <ol>
+          <li>Click the button below to open <em>Privacy &amp; Security → Full Disk Access</em>.</li>
+          <li>Enable <strong>Dunbar Desktop</strong> (or your terminal, if you launched via <code>npm start</code>).</li>
+          <li>Fully quit and relaunch this app, then try again.</li>
+        </ol>
+        <button id="open-fda" class="btn secondary" type="button">Open Full Disk Access settings…</button>
+      </section>
+
+      <section class="panel">
+        <h2>Sources</h2>
+        <ul id="source-list" class="sources">
+          <!-- rows injected by renderer.js -->
+        </ul>
+        <p class="hint">
+          Instagram and Facebook arrive in <strong>Phase 2</strong> (archive import) and are shown
+          here disabled.
+        </p>
+      </section>
+
+      <section class="panel">
+        <div class="sync-row">
+          <button id="sync" class="btn primary" type="button">Sync to phone</button>
+          <span id="status" class="status" role="status" aria-live="polite"></span>
+        </div>
+        <ul id="counts" class="counts"></ul>
+      </section>
+
+      <section id="handoff" class="panel handoff" hidden>
+        <h2>Scan to import</h2>
+        <p class="hint">Scan this in the Dunbar app on your iPhone — phone and Mac on the same Wi-Fi.</p>
+        <img id="qr" class="qr" alt="QR code linking to the one-time import URL" />
+        <p id="no-lan" class="hint warn-text" hidden>
+          No Wi-Fi/LAN address found — connect to Wi-Fi and sync again.
+        </p>
+        <div class="deeplink-row">
+          <code id="deeplink" class="deeplink"></code>
+        </div>
+      </section>
+    </main>
+
+    <script src="renderer.js"></script>
+  </body>
+</html>
