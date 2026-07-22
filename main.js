@@ -6,8 +6,11 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, nativeImage } = require('electron');
 const QRCode = require('qrcode');
+
+// Dunbar app-tile icon (opaque background) reused for the dock, window, and packaged bundle.
+const ICON_PNG = path.join(__dirname, 'assets', 'icon.png');
 
 const helper = require('./lib/helper');
 const {
@@ -188,6 +191,7 @@ function createWindow() {
     height: 900,
     minWidth: 720,
     minHeight: 680,
+    icon: ICON_PNG,
     // No app-name text beside the traffic lights; the in-app nav carries the wordmark instead.
     title: '',
     titleBarStyle: 'hiddenInset',
@@ -344,6 +348,13 @@ app.whenReady().then(async () => {
   // switch together with the system. DUNBAR_THEME=light|dark overrides for QA only.
   const forced = process.env.DUNBAR_THEME;
   nativeTheme.themeSource = forced === 'light' || forced === 'dark' ? forced : 'system';
+
+  // Dock icon in dev (`npm start`): unpackaged Electron shows its default icon on macOS unless we set
+  // it explicitly. Packaged builds carry the bundle icon instead, so this is macOS + dev-only.
+  if (process.platform === 'darwin' && app.dock) {
+    const dockIcon = nativeImage.createFromPath(ICON_PNG);
+    if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
+  }
 
   // Chromium updates prefers-color-scheme live on OS toggle (no push needed for the CSS/RN content);
   // we just repaint the native window chrome so it tracks too.
