@@ -641,6 +641,13 @@ body {
   color: var(--c-muted);
 }
 
+/* The Import panel's status line sits on its OWN line beneath the [Import] [Continue] action row
+   (it's no longer inline in .sync-row), so the post-import summary reads on a fresh newline. */
+#status {
+  display: block;
+  margin-top: var(--space-sm);
+}
+
 .counts {
   list-style: none;
   margin: var(--space-md) 0 0;

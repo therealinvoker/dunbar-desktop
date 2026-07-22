@@ -23,6 +23,14 @@ const CATALOG = [
       'all-hands). Uses the same Full Disk Access you grant above; nothing leaves your Mac.',
   },
   {
+    id: 'contacts',
+    label: 'Contacts',
+    kind: 'contacts',
+    steps:
+      'Reads the names, phone numbers, emails and photos in your Mac’s Contacts app. Uses the same ' +
+      'Full Disk Access you grant above; nothing leaves your Mac.',
+  },
+  {
     id: 'instagram',
     label: 'Instagram',
     kind: 'archive',
@@ -38,14 +46,6 @@ const CATALOG = [
       'Request my data → Facebook Settings & privacy → Accounts Center → Your information and ' +
       'permissions → Download your information. Pick Messages, set format to JSON (not HTML) and ' +
       'date range to All time, then request.',
-  },
-  {
-    id: 'contacts',
-    label: 'Contacts',
-    kind: 'contacts',
-    steps:
-      'Reads the names, phone numbers, emails and photos in your Mac’s Contacts app. Uses the same ' +
-      'Full Disk Access you grant above; nothing leaves your Mac.',
   },
   {
     id: 'spreadsheet',
@@ -72,7 +72,6 @@ const els = {
   status: document.getElementById('status'),
   counts: document.getElementById('counts'),
   syncPanel: document.getElementById('sync-panel'),
-  postImport: document.getElementById('post-import'),
   continueCircles: document.getElementById('continue-circles'),
   handoff: document.getElementById('handoff'),
   qr: document.getElementById('qr'),
@@ -562,7 +561,7 @@ async function onPickSpreadsheet() {
     }
     pickedSpreadsheet = { csv: res.csv };
     spreadsheetSelected = true;
-    els.status.textContent = 'Spreadsheet ready — it’ll import when you press Import to Dunbar.';
+    els.status.textContent = 'Spreadsheet ready — it’ll import when you press Import.';
     renderSources();
     setActionsEnabled();
   } catch (err) {
@@ -641,7 +640,7 @@ function onEmailSubmit(event) {
   stagedEmailCreds = { host, port, secure: true, user, password };
   emailSelected = true;
   closeEmailForm();
-  els.status.textContent = `Email connected (${user}) — it’ll import when you press Import to Dunbar.`;
+  els.status.textContent = `Email connected (${user}) — it’ll import when you press Import.`;
   renderSources();
   setActionsEnabled();
 }
@@ -710,13 +709,15 @@ function importCsvIntoApp(csv) {
 }
 
 // Reveal the post-import affordances once data has landed in Dunbar: the Sync-to-Mobile QR panel
-// (kept hidden until now) and the "Continue" → Circles button. Building the QR is deferred to here —
-// startSyncDevices() serves THIS Mac's (now-imported) DB — so the phone code always reflects the
-// freshly imported data and never appears before there's anything to mirror. Idempotent: re-imports
-// just re-reveal (already visible) and reuse the live sync session via the guard in startSyncDevices.
+// (kept hidden until now) and the single "Continue" → Circles button, which now sits BESIDE the
+// Import button in the action row (so post-import that row reads [Import] [Continue]). Building the QR
+// is deferred to here — startSyncDevices() serves THIS Mac's (now-imported) DB — so the phone code
+// always reflects the freshly imported data and never appears before there's anything to mirror.
+// Idempotent: re-imports just re-reveal (already visible) and reuse the live sync session via the
+// guard in startSyncDevices.
 function revealPostImport() {
   if (els.syncPanel) els.syncPanel.hidden = false;
-  if (els.postImport) els.postImport.hidden = false;
+  if (els.continueCircles) els.continueCircles.hidden = false;
   startSyncDevices();
 }
 

@@ -118,10 +118,15 @@
         <ul id="source-list" class="sources">
           <!-- rows injected by renderer.js -->
         </ul>
+        <!-- Action row: [Import] before an import; [Import] [Continue] once one completes. The single
+             post-import "Continue" → Circles (revealed by revealPostImport, id continue-circles reused
+             from 6b33fea) sits BESIDE Import here — there is no separate #post-import row anymore. The
+             status line lives on its OWN line below so the post-import summary reads on a new line. -->
         <div class="sync-row">
-          <button id="import-mac" class="btn primary" type="button">Import to Dunbar</button>
-          <span id="status" class="status" role="status" aria-live="polite"></span>
+          <button id="import-mac" class="btn primary" type="button">Import</button>
+          <button id="continue-circles" class="btn primary" type="button" hidden>Continue</button>
         </div>
+        <span id="status" class="status" role="status" aria-live="polite"></span>
         <ul id="counts" class="counts"></ul>
       </section>
 
@@ -160,13 +165,6 @@
           anyone you deleted on either device hidden and doesn’t duplicate contacts.
         </p>
       </section>
-
-      <!-- Post-import "Continue" → Circles. Hidden until an "Import to Dunbar" completes; revealed
-           alongside the Sync-to-Mobile panel (see onImportFromMac). Clicking it dismisses the overlay
-           and drives the embedded app view to Circles via the top-bar nav bridge (navigateApp). -->
-      <div id="post-import" class="sync-row" hidden>
-        <button id="continue-circles" class="btn primary" type="button">Continue</button>
-      </div>
           </main>
         </div>
       </aside>
