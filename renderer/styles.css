@@ -306,11 +306,6 @@ body {
   color: var(--c-ink);
 }
 
-.subtitle {
-  margin: 0 0 var(--space-xl);
-  color: var(--c-ink-secondary);
-}
-
 .panel {
   background: var(--c-surface);
   border: 1px solid var(--c-border-strong);
@@ -419,15 +414,73 @@ body {
   margin: 0;
 }
 
-/* Archive/contacts/spreadsheet rows put their controls on the header row and wrap the full-width
-   guided steps onto the line below. */
+/* Archive/contacts/spreadsheet rows keep their controls on the same single-line header row; per-row
+   instruction copy now lives in the inline info popover (.source-info) rather than a wrapped body. */
 .source.archive {
   flex-wrap: wrap;
 }
 
-.archive-body {
-  flex-basis: 100%;
-  margin: var(--space-sm) 0 2px 27px; /* align under the label, past the checkbox */
+/* Inline info affordance: a small 'ⓘ' button placed after the source label that reveals that row's
+   instruction copy in a popover (on hover, and on click / keyboard focus). Positioned absolutely so
+   it overlays the layout — the row stays one line — and, because the card sets no `overflow`, the
+   popover isn't clipped by it. */
+.source-info {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  /* Sit snug against the label rather than a full grid gap away. */
+  margin-left: calc(-1 * var(--space-sm));
+}
+
+.info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--c-surface);
+  color: var(--c-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.info-btn:hover,
+.info-btn:focus-visible {
+  color: var(--c-ink);
+  border-color: var(--c-accent);
+}
+
+.info-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 300;
+  width: max-content;
+  max-width: 320px;
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--c-surface-alt);
+  box-shadow: var(--card-shadow);
+  color: var(--c-ink-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.source-info:hover .info-pop,
+.source-info:focus-within .info-pop,
+.source-info.open .info-pop {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 /* Right-aligned controls group on the header row: action button(s) FIRST, then the status badge(s),
@@ -467,14 +520,6 @@ body {
 
 .btn.ghost:hover {
   border-color: var(--c-accent);
-}
-
-/* Guided-steps copy spans the FULL card width (no clamp) so the whole instruction sentence shows on
-   its own line beneath the header row. */
-.steps {
-  color: var(--c-muted);
-  font-size: 12px;
-  margin: var(--space-sm) 0 0;
 }
 
 .hint {

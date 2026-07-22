@@ -279,14 +279,60 @@ function controlsGroup(buttons, badges) {
   return group;
 }
 
-/** The full-width guided-steps line that sits below the header row (spans the whole card). */
-function stepsBody(text) {
-  const steps = document.createElement('p');
-  steps.className = 'steps';
-  steps.textContent = text;
-  const wrap = document.createElement('div');
-  wrap.className = 'archive-body';
-  wrap.append(steps);
+// Per-row instruction copy used to live in a full-width paragraph beneath each row, which made the
+// card very tall. It now lives in a small info affordance ('ⓘ') placed inline in the row: the row
+// stays a SINGLE line and the exact same instruction text is revealed in a popover on hover, and on
+// click/keyboard-focus. The wording is unchanged — only its placement moved.
+let infoPopSeq = 0;
+
+/**
+ * An inline info button that reveals `text` in a popover. Accessible: the button is a real,
+ * keyboard-focusable <button> with an aria-label and aria-describedby wiring to the popover
+ * (role="tooltip"); the popover shows on hover and on click/focus, and dismisses on blur or Escape.
+ * Positioned absolutely so it overlays rather than growing the row, and isn't clipped by the card.
+ */
+function infoAffordance(text) {
+  const wrap = document.createElement('span');
+  wrap.className = 'source-info';
+
+  const popId = `src-info-${(infoPopSeq += 1)}`;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'info-btn';
+  btn.textContent = 'ⓘ';
+  btn.setAttribute('aria-label', 'Instructions');
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-describedby', popId);
+
+  const pop = document.createElement('span');
+  pop.className = 'info-pop';
+  pop.id = popId;
+  pop.setAttribute('role', 'tooltip');
+  pop.textContent = text;
+
+  const setOpen = (open) => {
+    wrap.classList.toggle('open', open);
+    btn.setAttribute('aria-expanded', String(open));
+  };
+
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    setOpen(!wrap.classList.contains('open'));
+  });
+  // Dismiss on blur (focus leaving the button + popover entirely) and on Escape.
+  wrap.addEventListener('focusout', (e) => {
+    if (!wrap.contains(e.relatedTarget)) setOpen(false);
+  });
+  wrap.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && wrap.classList.contains('open')) {
+      // Close only the popover — don't let Escape bubble up and also dismiss the Connections overlay.
+      e.stopPropagation();
+      setOpen(false);
+      btn.focus();
+    }
+  });
+
+  wrap.append(btn, pop);
   return wrap;
 }
 
@@ -316,9 +362,6 @@ function renderArchiveRow(li, checkbox, src) {
       badges,
     ),
   );
-
-  // Full-width guided steps below the header row.
-  li.append(stepsBody(src.steps));
 }
 
 /**
@@ -339,7 +382,6 @@ function renderContactsRow(li, checkbox, src) {
     checkbox.checked = false;
     checkbox.disabled = true;
     li.append(controlsGroup([], [badge('Locked')]));
-    li.append(stepsBody(src.steps));
     return;
   }
 
@@ -348,7 +390,6 @@ function renderContactsRow(li, checkbox, src) {
     checkbox.disabled = false;
     checkbox.checked = contactsSelected;
     li.append(controlsGroup([], [badge('Ready', 'ok')]));
-    li.append(stepsBody(src.steps));
     return;
   }
 
@@ -357,7 +398,6 @@ function renderContactsRow(li, checkbox, src) {
   checkbox.checked = false;
   checkbox.disabled = true;
   li.append(controlsGroup([], [badge('Grant Full Disk Access to read Contacts', 'warn')]));
-  li.append(stepsBody(src.steps));
 }
 
 /**
@@ -376,7 +416,6 @@ function renderSpreadsheetRow(li, checkbox, src) {
       [pickedSpreadsheet ? badge('CSV chosen ✓', 'ok') : badge('no file chosen')],
     ),
   );
-  li.append(stepsBody(src.steps));
 }
 
 /**
@@ -396,7 +435,6 @@ function renderEmailRow(li, checkbox, src) {
       [stagedEmailCreds ? badge(`Connected: ${stagedEmailCreds.user}`, 'ok') : badge('not connected')],
     ),
   );
-  li.append(stepsBody(src.steps));
 }
 
 function renderSources() {
@@ -417,6 +455,10 @@ function renderSources() {
     label.textContent = src.label;
 
     li.append(checkbox, label);
+
+    // Instruction copy (when a source has any) is revealed from an inline info popover so the row
+    // stays a single line — see infoAffordance. Sits right after the label, before the controls.
+    if (src.steps) li.append(infoAffordance(src.steps));
 
     if (src.kind === 'archive') renderArchiveRow(li, checkbox, src);
     else if (src.kind === 'contacts') renderContactsRow(li, checkbox, src);
