@@ -631,6 +631,18 @@ ipcMain.handle('sync-full-db', async (_event, params = {}) => {
   return { ok: true, bytes: bytes.length, counts };
 });
 
+// Phase 2 (B1) — SUPPRESSION-LIST sync (phone → desktop). Fetch ONLY the phone's small
+// `suppressed_identities` list over the LAN (same host/port/token as the full-DB link) and apply it
+// to this Mac's DB, so desktop imports/display honour the same permanently-deleted contacts WITHOUT
+// mirroring the whole database. Accepts either an explicit { host, port, token } or the raw
+// `dunbar://…` link to parse. The renderer reloads the app view so any now-suppressed rows drop out.
+ipcMain.handle('sync-suppressions-from-phone', async (_event, params = {}) => {
+  const { host, port, token } = params.link ? dbSync.parseHandoffLink(params.link) : params;
+  const rows = await dbSync.fetchSuppressedIdentities({ host, port, token });
+  const { applied, total } = appdb.applySuppressedIdentities(rows);
+  return { ok: true, received: rows.length, applied, total };
+});
+
 // Phase 2 — full-DB sync, OUTBOUND ("Mirror to my phone"). Start a single-use LAN server that serves
 // THIS Mac's whole database at /db.sqlite?token=…, and return the QR/deep-link the phone scans. The
 // phone's existing /import screen pulls it via mode=fulldb (the same contract the desktop uses to pull

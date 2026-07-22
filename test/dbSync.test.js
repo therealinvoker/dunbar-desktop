@@ -135,3 +135,106 @@ test('hydrateFromBytes refuses non-SQLite bytes (never clobbers the canonical DB
 
   assert.throws(() => appdb.hydrateFromBytes(Buffer.from('<html>error</html>')), /not a valid SQLite/i);
 });
+
+// ── B1: suppression-list sync (phone → desktop), the SMALL deleted-identity list ─────────────────
+
+/** Start a throwaway LAN server that serves the suppressed-identity JSON at /suppressed.json. */
+function startSuppressedServer(payload, token) {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname !== '/suppressed.json') {
+      res.writeHead(404).end('nope');
+      return;
+    }
+    if (url.searchParams.get('token') !== token) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(typeof payload === 'string' ? payload : JSON.stringify(payload));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+  });
+}
+
+test('buildSuppressedUrl targets the /suppressed.json endpoint with the token', () => {
+  const url = dbSync.buildSuppressedUrl({ host: '10.0.0.4', port: '8080', token: 't ok' });
+
+  assert.strictEqual(url, 'http://10.0.0.4:8080/suppressed.json?token=t%20ok');
+});
+
+test('parseSuppressedPayload accepts the {v,suppressed} envelope and skips malformed rows', () => {
+  const rows = dbSync.parseSuppressedPayload(
+    JSON.stringify({
+      v: 1,
+      suppressed: [
+        { key: 'phone:5551234567', kind: 'phone', createdAt: 10 },
+        { key: 'namesrc:jane doe@instagram', kind: 'namesrc' },
+        { key: '', kind: 'phone' },
+        { kind: 'email' },
+        'garbage',
+      ],
+    }),
+  );
+
+  assert.deepStrictEqual(rows, [
+    { key: 'phone:5551234567', kind: 'phone', createdAt: 10 },
+    { key: 'namesrc:jane doe@instagram', kind: 'namesrc', createdAt: 0 },
+  ]);
+});
+
+test('parseSuppressedPayload tolerates a bare array root and bad JSON', () => {
+  const fromArray = dbSync.parseSuppressedPayload('[{"key":"email:a@b.com","kind":"email"}]');
+  const fromGarbage = dbSync.parseSuppressedPayload('not json at all');
+
+  assert.deepStrictEqual(fromArray, [{ key: 'email:a@b.com', kind: 'email', createdAt: 0 }]);
+  assert.deepStrictEqual(fromGarbage, []);
+});
+
+test('fetchSuppressedIdentities pulls + parses the phone list with a valid token', async () => {
+  const payload = { v: 1, suppressed: [{ key: 'namesrc:jane doe@instagram', kind: 'namesrc', createdAt: 5 }] };
+  const { server, port } = await startSuppressedServer(payload, 'secret');
+  try {
+    const rows = await dbSync.fetchSuppressedIdentities({ host: '127.0.0.1', port, token: 'secret' });
+
+    assert.deepStrictEqual(rows, [{ key: 'namesrc:jane doe@instagram', kind: 'namesrc', createdAt: 5 }]);
+  } finally {
+    server.close();
+  }
+});
+
+test('fetchSuppressedIdentities rejects a wrong/expired token (403)', async () => {
+  const { server, port } = await startSuppressedServer({ v: 1, suppressed: [] }, 'secret');
+  try {
+    await assert.rejects(
+      dbSync.fetchSuppressedIdentities({ host: '127.0.0.1', port, token: 'WRONG' }),
+      /expired|already used/i,
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test('applySuppressedIdentities inserts the phone list idempotently (no whole-DB overwrite)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-supp-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const rows = [
+    { key: 'phone:5551234567', kind: 'phone', createdAt: 1 },
+    { key: 'namesrc:jane doe@instagram', kind: 'namesrc', createdAt: 2 },
+  ];
+  const first = appdb.applySuppressedIdentities(rows);
+  const second = appdb.applySuppressedIdentities(rows); // re-apply is a no-op
+
+  assert.deepStrictEqual(first, { applied: 2, total: 2 });
+  assert.deepStrictEqual(second, { applied: 0, total: 2 });
+
+  const stored = appdb
+    .handle({ op: 'all', sql: 'SELECT key, kind FROM suppressed_identities ORDER BY key' })
+    .rows;
+  assert.deepStrictEqual(stored, [
+    { key: 'namesrc:jane doe@instagram', kind: 'namesrc' },
+    { key: 'phone:5551234567', kind: 'phone' },
+  ]);
+});

@@ -40,6 +40,7 @@ const els = {
   fulldbLink: document.getElementById('fulldb-link'),
   fulldbSync: document.getElementById('fulldb-sync'),
   fulldbStatus: document.getElementById('fulldb-status'),
+  suppressionsSync: document.getElementById('suppressions-sync'),
   fdaIndicator: document.getElementById('fda-indicator'),
   fdaGrant: document.getElementById('fda-grant'),
   fdaNote: document.getElementById('fda-note'),
@@ -384,6 +385,20 @@ async function onImportFromMac() {
 // scans it and its /import screen pulls the DB via mode=fulldb — replacing the phone's data with this
 // Mac's. Not tied to source selection (it's the live app DB, not a fresh source read).
 async function onMirrorToPhone() {
+  // DESTRUCTIVE: mirroring REPLACES the phone's entire database (contacts, circles, notes,
+  // touchpoints). Gate it behind an explicit confirmation so it's never a one-click accident, clearly
+  // separated from the routine, additive "Import to Dunbar" / delta flow. (For ongoing imports the
+  // user should use a regular source import, which only ADDS/ENRICHES people on the phone.)
+  const ok = window.confirm(
+    'Replace ALL data on your phone with this Mac’s database?\n\n' +
+      'This ERASES the contacts, circles, notes, and touchpoints on your phone and replaces them with ' +
+      'this Mac’s. There’s no undo. Use this only to set up a fresh phone.\n\n' +
+      'To just add people from a source, cancel and use “Import to Dunbar” instead.',
+  );
+  if (!ok) {
+    els.mirrorStatus.textContent = 'Cancelled — your phone’s data was left untouched.';
+    return;
+  }
   els.mirrorPhone.disabled = true;
   els.mirrorStatus.textContent = 'Preparing this Mac’s database and building the phone code…';
   els.handoff.hidden = true;
@@ -440,6 +455,30 @@ async function onFullDbSync() {
   }
 }
 els.fulldbSync.addEventListener('click', onFullDbSync);
+
+// Phase 2 (B1) — suppression-list sync (phone → desktop). Pull ONLY the phone's deleted-contact list
+// using the SAME pasted dunbar:// link, and apply it here — WITHOUT replacing this Mac's database.
+// After this, desktop imports + display honour the contacts you deleted on your phone. Non-destructive
+// and the recommended companion to routine imports (unlike "Pull to this Mac", which overwrites).
+async function onSyncSuppressions() {
+  const link = (els.fulldbLink.value || '').trim();
+  if (!link) {
+    els.fulldbStatus.textContent = 'Paste the dunbar:// link from your phone first.';
+    return;
+  }
+  els.suppressionsSync.disabled = true;
+  els.fulldbStatus.textContent = 'Syncing your deleted-contacts list from your phone…';
+  try {
+    const result = await window.dunbar.syncSuppressionsFromPhone({ link });
+    els.fulldbStatus.textContent = `Deleted-contacts list synced ✓ — ${result.applied} new (${result.total} total). Refreshing…`;
+    reloadAppView();
+  } catch (err) {
+    els.fulldbStatus.textContent = `Sync failed: ${err && err.message ? err.message : err}`;
+  } finally {
+    els.suppressionsSync.disabled = false;
+  }
+}
+if (els.suppressionsSync) els.suppressionsSync.addEventListener('click', onSyncSuppressions);
 
 // Re-check readability when the user returns to the window (e.g. after granting FDA in Settings and
 // relaunching, or just tabbing back). This ONLY re-probes + updates the UI/guidance — it never opens

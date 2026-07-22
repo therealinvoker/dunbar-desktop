@@ -130,14 +130,16 @@
       </section>
 
       <section class="panel">
-        <h2>Mirror to my phone</h2>
-        <p class="hint">
-          Send this Mac's <strong>entire Dunbar database</strong> — circles, notes, touchpoints, and
-          settings — to Dunbar on your phone. Create a one-time code, then scan it with your iPhone
-          Camera; phone and Mac on the same Wi-Fi. This <strong>replaces</strong> the data on your phone.
+        <h2>Replace phone data with this Mac (destructive)</h2>
+        <p class="hint warn-text">
+          <strong>Destructive — for setting up a fresh phone only.</strong> This sends this Mac's
+          <strong>entire Dunbar database</strong> and <strong>ERASES and replaces</strong> everything on
+          your phone — contacts, circles, notes, and touchpoints. There is no undo. For ongoing
+          imports, use <strong>“Import to Dunbar”</strong> above instead — it only adds and enriches
+          people, and never overwrites your phone. You'll be asked to confirm before the code is created.
         </p>
         <div class="sync-row">
-          <button id="mirror-phone" class="btn secondary" type="button">Create phone QR</button>
+          <button id="mirror-phone" class="btn secondary" type="button">Replace phone data…</button>
           <span id="mirror-status" class="status" role="status" aria-live="polite"></span>
         </div>
         <section id="handoff" class="handoff" hidden>
@@ -170,6 +172,15 @@
             placeholder="dunbar://import?host=…&port=…&token=…&mode=fulldb"
           />
           <button id="fulldb-sync" class="btn primary" type="button">Pull to this Mac</button>
+        </div>
+        <p class="hint">
+          Or just sync the contacts you've <strong>deleted</strong> on your phone — so imports on this
+          Mac hide the same people, without pulling the whole database. Uses the same link above.
+        </p>
+        <div class="sync-row">
+          <button id="suppressions-sync" class="btn secondary" type="button">
+            Sync deleted contacts only
+          </button>
         </div>
         <span id="fulldb-status" class="status" role="status" aria-live="polite"></span>
       </section>

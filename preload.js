@@ -51,6 +51,14 @@ contextBridge.exposeInMainWorld('dunbar', {
   mirrorFullDbToPhone: () => ipcRenderer.invoke('mirror-full-db-to-phone'),
 
   /**
+   * Phase 2 (B1) suppression-list sync: pull ONLY the phone's deleted-identity list from a pasted
+   * `dunbar://…` link (same link as the full-DB pull) and apply it to this Mac → { ok, received,
+   * applied, total }. Does NOT overwrite the whole DB; desktop imports/display then honour the same
+   * hidden contacts. Rejects with a readable message on failure.
+   */
+  syncSuppressionsFromPhone: (payload) => ipcRenderer.invoke('sync-suppressions-from-phone', payload),
+
+  /**
    * Subscribe to handoff completion ('fetched' once the phone pulls the CSV, or 'timeout').
    * Returns an unsubscribe function.
    */
