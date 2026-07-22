@@ -52,15 +52,22 @@ body {
   padding: 0 var(--space-sm);
 }
 
-/* App icon (dunbar-app assets/images/icon.png) as the sidebar mark. Small rounded square, crisp on
-   retina (the source is 1024px). Themed border/tint come from tokens so it sits on light + dark. */
-.brand-logo {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-md);
+/* Sidebar mark: the brand bullseye as inline SVG (transparent — no opaque tile/asset, so no white box
+   on the dark theme). Its ring colors are baked brand hues in the markup (a logo keeps its identity
+   across themes); the gaps are transparent, reading cleanly on light + dark. */
+.brand-mark {
   display: block;
-  background: var(--c-surface-alt);
-  border: 1px solid var(--c-border);
+  flex: 0 0 auto;
+}
+
+/* 'Dunbar' wordmark beside the mark: the app's editorial serif (Newsreader) colored with the theme
+   ink token so it flips with the system scheme and stays legible on both sidebar backgrounds. */
+.brand-wordmark {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--c-ink);
 }
 
 /* Primary nav: the app's tab items in the Electron left sidebar. Clicking drives the embedded app

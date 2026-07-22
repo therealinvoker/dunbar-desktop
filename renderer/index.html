@@ -26,7 +26,18 @@
          as the overlay below — there is no nav item / button for it. -->
     <nav class="sidenav">
       <div class="brand">
-        <img class="brand-logo" src="app-icon.png" alt="Dunbar" width="28" height="28" />
+        <!-- Bullseye mark as inline SVG: the brand's concentric rings drawn on TRANSPARENCY (fill:none
+             strokes → the gaps show the sidebar, so there's no baked white tile to clash on dark). The
+             ring colors are the fixed brand palette (a logo doesn't theme-swap its colors); the wordmark
+             beside it uses the theme ink token, so the pair reads cleanly on both light and dark. -->
+        <svg class="brand-mark" viewBox="0 0 48 48" width="26" height="26" role="img" aria-label="Dunbar">
+          <circle cx="24" cy="24" r="22" fill="none" stroke="#2F6FE0" stroke-width="4" />
+          <circle cx="24" cy="24" r="16.5" fill="none" stroke="#16A5B0" stroke-width="4" />
+          <circle cx="24" cy="24" r="11" fill="none" stroke="#2E9E4F" stroke-width="4" />
+          <circle cx="24" cy="24" r="6" fill="none" stroke="#F0862A" stroke-width="3.5" />
+          <circle cx="24" cy="24" r="2.4" fill="#E23B3B" />
+        </svg>
+        <span class="brand-wordmark">Dunbar</span>
       </div>
       <div class="sidenav-items" role="tablist" aria-label="Primary">
         <button class="navtab" type="button" data-name="circles" data-route="/(tabs)/circles" aria-label="Circles">
