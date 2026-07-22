@@ -1,25 +1,25 @@
 /* AUTO-GENERATED from ../dunbar-app/src/constants/theme.ts by scripts/generate-theme.js.
-   Do NOT edit by hand — run `npm run gen:theme`. Light = Earthtone LightColors, dark = DarkColors,
-   following the system color scheme (same as the app's useColors). */
+   Do NOT edit by hand — run `npm run gen:theme`. Light = BrightColors, dark = BrightDarkColors (the
+   app's DEFAULT circle theme), following the system color scheme (same as the app's useColors). */
 :root {
-  --c-bg: #F4EEE3;
-  --c-surface: #FCFAF4;
-  --c-surface-alt: #F7F2E8;
-  --c-ink: #2A2521;
-  --c-ink-secondary: #6F665C;
-  --c-muted: #8C8278;
-  --c-faint: #A89E92;
-  --c-faintest: #B3A99C;
-  --c-accent: #C0714B;
-  --c-accent-soft: #E7C9B6;
-  --c-accent-wash: #F1E0D3;
-  --c-sage: #7C8B6B;
-  --c-sage-ink: #566239;
-  --c-danger: #C0392B;
-  --c-danger-wash: #F6DEDA;
-  --c-watermark: #EFEAE0;
-  --c-border: rgba(42,37,33,0.07);
-  --c-border-strong: rgba(42,37,33,0.12);
+  --c-bg: #FFFFFF;
+  --c-surface: #FFFFFF;
+  --c-surface-alt: #F4F6F9;
+  --c-ink: #1B1D21;
+  --c-ink-secondary: #565B63;
+  --c-muted: #787E88;
+  --c-faint: #9AA0AA;
+  --c-faintest: #C3C8D0;
+  --c-accent: #2F6FE0;
+  --c-accent-soft: #BBD1F7;
+  --c-accent-wash: #E8F0FE;
+  --c-sage: #3E9B54;
+  --c-sage-ink: #2E6E3D;
+  --c-danger: #E23B3B;
+  --c-danger-wash: #FBE0E0;
+  --c-watermark: #F4F4F4;
+  --c-border: rgba(20,22,26,0.08);
+  --c-border-strong: rgba(20,22,26,0.14);
   --c-white: #FFFFFF;
 
   --space-xs: 4px;
@@ -45,24 +45,24 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --c-bg: #1A1917;
-    --c-surface: #252422;
-    --c-surface-alt: #2C2B29;
-    --c-ink: #F4EEE3;
-    --c-ink-secondary: #D6D2CB;
-    --c-muted: #A89E92;
-    --c-faint: #C1BAB4;
-    --c-faintest: #DBCFBC;
-    --c-accent: #E09570;
-    --c-accent-soft: #F2CDC3;
-    --c-accent-wash: #F6E0D8;
-    --c-sage: #9CB38A;
-    --c-sage-ink: #D4E1BD;
-    --c-danger: #E8705F;
-    --c-danger-wash: #3A2320;
-    --c-watermark: #26251F;
+    --c-bg: #0E1116;
+    --c-surface: #171B22;
+    --c-surface-alt: #1F242D;
+    --c-ink: #EDEFF3;
+    --c-ink-secondary: #C2C7D0;
+    --c-muted: #9198A3;
+    --c-faint: #767D89;
+    --c-faintest: #5A616C;
+    --c-accent: #4C8DF0;
+    --c-accent-soft: #22314A;
+    --c-accent-wash: #182338;
+    --c-sage: #5BB56F;
+    --c-sage-ink: #BFE4C7;
+    --c-danger: #F0685A;
+    --c-danger-wash: #2A1B1A;
+    --c-watermark: #191D24;
     --c-border: rgba(255,255,255,0.1);
-    --c-border-strong: rgba(255,255,255,0.15);
+    --c-border-strong: rgba(255,255,255,0.16);
     --c-white: #FFFFFF;
 
     /* Dark mode is intentionally flat (no card lift) — mirrors the app. */

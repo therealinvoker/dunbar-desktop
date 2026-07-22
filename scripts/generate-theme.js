@@ -61,8 +61,13 @@ function colorVars(palette, indent) {
 function main() {
   const src = readTheme();
 
-  const light = parseStringPairs(extractBlock(src, 'LightColors'));
-  const dark = parseStringPairs(extractBlock(src, 'DarkColors'));
+  // Use the app's DEFAULT palette: the embedded app view defaults to the "Bright" circle theme
+  // (see dunbar-app use-theme.ts `circleTheme = 'bright'` → useColors returns BrightColors /
+  // BrightDarkColors), i.e. crisp white in light, cool near-black in dark, blue accent. The chrome
+  // MUST mirror that or Connections looks off-palette (the earlier Earthtone LightColors/DarkColors
+  // rendered a warm-beige/terracotta chrome that didn't match the white/blue app).
+  const light = parseStringPairs(extractBlock(src, 'BrightColors'));
+  const dark = parseStringPairs(extractBlock(src, 'BrightDarkColors'));
   const spacing = parseNumberPairs(extractBlock(src, 'Spacing'));
   const radius = parseNumberPairs(extractBlock(src, 'Radius'));
   const fonts = parseStringPairs(extractBlock(src, 'Fonts'));
@@ -86,8 +91,8 @@ function main() {
   const sans = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
 
   const css = `/* AUTO-GENERATED from ../dunbar-app/src/constants/theme.ts by scripts/generate-theme.js.
-   Do NOT edit by hand — run \`npm run gen:theme\`. Light = Earthtone LightColors, dark = DarkColors,
-   following the system color scheme (same as the app's useColors). */
+   Do NOT edit by hand — run \`npm run gen:theme\`. Light = BrightColors, dark = BrightDarkColors (the
+   app's DEFAULT circle theme), following the system color scheme (same as the app's useColors). */
 :root {
 ${colorVars(light, '  ')}
 
