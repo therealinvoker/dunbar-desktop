@@ -28,8 +28,10 @@ const CATALOG = [
 
 const els = {
   sourceList: document.getElementById('source-list'),
-  sync: document.getElementById('sync'),
+  importMac: document.getElementById('import-mac'),
+  mirrorPhone: document.getElementById('mirror-phone'),
   status: document.getElementById('status'),
+  mirrorStatus: document.getElementById('mirror-status'),
   counts: document.getElementById('counts'),
   handoff: document.getElementById('handoff'),
   qr: document.getElementById('qr'),
@@ -120,13 +122,20 @@ async function onRequestSource(id) {
         : 'Open Privacy & Security → Full Disk Access, enable Dunbar Desktop, then relaunch.';
     }
     renderSources();
-    const anyReady =
-      Object.values(availabilityById).some((s) => s.available) ||
-      Object.keys(pickedArchives).length > 0;
-    els.sync.disabled = !anyReady;
+    setActionsEnabled();
   } catch (err) {
     els.status.textContent = `Couldn't check access: ${err && err.message ? err.message : err}`;
   }
+}
+
+/** Enable the import + mirror actions once at least one source is readable / an archive is picked. */
+function setActionsEnabled() {
+  const anyReady =
+    Object.values(availabilityById).some((s) => s.available) ||
+    Object.keys(pickedArchives).length > 0;
+  els.importMac.disabled = !anyReady;
+  els.mirrorPhone.disabled = !anyReady;
+  return anyReady;
 }
 
 function renderArchiveRow(li, checkbox, src) {
@@ -216,7 +225,7 @@ async function onPickArchive(platform) {
         ? `${platform}: ${res.count} people from archive (HTML export — imported, but JSON is more reliable).`
         : `${platform}: ${res.count} people from archive.`;
     renderSources();
-    els.sync.disabled = false;
+    setActionsEnabled();
   } catch (err) {
     els.status.textContent = `Couldn't read that archive: ${err && err.message ? err.message : err}`;
   }
@@ -232,10 +241,7 @@ async function refreshAvailability() {
     availabilityById = {};
   }
   renderSources();
-  const anyReady =
-    Object.values(availabilityById).some((s) => s.available) ||
-    Object.keys(pickedArchives).length > 0;
-  els.sync.disabled = !anyReady;
+  const anyReady = setActionsEnabled();
   if (!anyReady) {
     els.status.textContent = 'No readable sources yet — connect a source or pick an archive.';
   }
@@ -257,7 +263,7 @@ function renderCounts(result) {
     els.counts.append(li);
   }
   const total = document.createElement('li');
-  total.textContent = `→ ${result.people} people written to CSV (${result.rows} rows).`;
+  total.textContent = `→ ${result.people} people (${result.rows} rows).`;
   els.counts.append(total);
 }
 
@@ -276,40 +282,84 @@ function renderHandoff(result) {
   }
 }
 
-async function onSync() {
+// PRIMARY desktop action: read the selected Mac sources and import them straight into THIS app's DB.
+// The host reads + merges via the helper (import-from-mac) and hands the CSV text to the embedded app
+// (guest __dunbarImportCsv → importCsvText), then reloads the app view so Circles/Today reflect it.
+// No QR, no phone — the desktop reads the Mac directly.
+async function onImportFromMac() {
   const enabled = selectedDbSources();
   const archives = selectedArchives();
   if (enabled.length === 0 && archives.length === 0) {
     els.status.textContent = 'Select at least one source or pick an archive.';
     return;
   }
-  els.sync.disabled = true;
-  els.status.textContent = 'Reading sources and building CSV…';
+  if (!appWebview || !appWebviewReady) {
+    els.status.textContent = 'The app view is still loading — try again in a moment.';
+    return;
+  }
+  els.importMac.disabled = true;
+  els.status.textContent = 'Reading this Mac and importing into Dunbar…';
+  try {
+    const result = await window.dunbar.importFromMac({ enabled, archives });
+    renderCounts(result);
+    // Hand the merged CSV to the embedded app to run the exact same import pipeline the phone uses,
+    // then await its {added, updated}. The guest bridge returns the promise; executeJavaScript resolves
+    // with its value.
+    const csvLiteral = JSON.stringify(result.csv);
+    const imported = await appWebview.executeJavaScript(
+      `window.__dunbarImportCsv ? window.__dunbarImportCsv(${csvLiteral}) : null`,
+    );
+    if (imported && (imported.added || imported.updated)) {
+      els.status.textContent = `Imported ✓ — ${imported.added} added, ${imported.updated} updated. Refreshing…`;
+      reloadAppView();
+    } else if (imported) {
+      els.status.textContent = 'Imported ✓ — no new people (already up to date).';
+    } else {
+      els.status.textContent = 'Read this Mac, but the app view import bridge wasn’t ready.';
+    }
+  } catch (err) {
+    els.status.textContent = `Import failed: ${err && err.message ? err.message : err}`;
+  } finally {
+    els.importMac.disabled = false;
+  }
+}
+
+// SECONDARY (outbound) action: mirror the selected Mac sources TO the phone via a one-time QR the
+// phone scans (the phone imports the CSV over the LAN). Framed from the Mac's perspective.
+async function onMirrorToPhone() {
+  const enabled = selectedDbSources();
+  const archives = selectedArchives();
+  if (enabled.length === 0 && archives.length === 0) {
+    els.mirrorStatus.textContent = 'Select at least one source or pick an archive.';
+    return;
+  }
+  els.mirrorPhone.disabled = true;
+  els.mirrorStatus.textContent = 'Reading sources and building the phone code…';
   els.handoff.hidden = true;
   try {
     const result = await window.dunbar.syncToPhone({ enabled, archives });
-    renderCounts(result);
     renderHandoff(result);
-    els.status.textContent = result.deepLink
-      ? 'Ready — scan the QR on your phone.'
-      : 'CSV ready, but no Wi-Fi/LAN address was found.';
+    els.mirrorStatus.textContent = result.deepLink
+      ? 'Ready — scan the QR with your iPhone Camera.'
+      : 'Built the export, but no Wi-Fi/LAN address was found.';
   } catch (err) {
-    els.status.textContent = `Sync failed: ${err && err.message ? err.message : err}`;
+    els.mirrorStatus.textContent = `Mirror failed: ${err && err.message ? err.message : err}`;
   } finally {
-    els.sync.disabled = false;
+    els.mirrorPhone.disabled = false;
   }
 }
 
 // The single-use server tears down after the phone fetches (or times out); reflect that.
 window.dunbar.onHandoffDone(({ reason }) => {
   if (reason === 'fetched') {
-    els.status.textContent = 'Sent ✓ — imported on your phone.';
+    els.mirrorStatus.textContent = 'Sent ✓ — imported on your phone.';
   } else {
-    els.status.textContent = 'Handoff timed out. Click “Sync to phone” to try again.';
+    els.mirrorStatus.textContent = 'Phone code timed out. Click “Create phone QR” to try again.';
   }
 });
 
-els.sync.addEventListener('click', onSync);
+els.importMac.addEventListener('click', onImportFromMac);
+els.mirrorPhone.addEventListener('click', onMirrorToPhone);
 els.openFda.addEventListener('click', () => window.dunbar.openFullDiskAccess());
 
 // Phase 2 — full-DB sync (phone → desktop). Pull the phone's whole dunbar.db over the LAN using the
@@ -402,11 +452,11 @@ refreshAvailability();
       .catch(() => {});
   }
 
-  // ── Connect & Sync overlay ──────────────────────────────────────────────────────
-  // The overlay is the single connect/sync surface (sources + Full Disk Access + QR/LAN full-DB
-  // sync). It is opened only from the app's Settings ▸ Connect sources via the guest→host counter
-  // above — there is no top-bar button anymore. It's still dismissible via the close button,
-  // backdrop, or Escape.
+  // ── Connections screen ──────────────────────────────────────────────────────────
+  // The desktop connect SCREEN (full-window over the app view): import from THIS Mac
+  // (Messages/WhatsApp/Instagram/Facebook + Full Disk Access), outbound "Mirror to my phone", and
+  // inbound full-DB pull. It is opened only from the app's Settings ▸ Connect sources via the
+  // guest→host counter above — there is no top-bar button. Dismissible via the close button or Escape.
   const overlay = document.getElementById('connect-overlay');
   function openConnect() {
     overlay.hidden = false;
@@ -419,7 +469,6 @@ refreshAvailability();
   // there's no button to click. Not part of the normal UX — Settings ▸ Connect sources is the entry.
   window.__dunbarOpenConnect = openConnect;
   document.getElementById('close-connect').addEventListener('click', closeConnect);
-  document.getElementById('overlay-backdrop').addEventListener('click', closeConnect);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !overlay.hidden) closeConnect();
   });

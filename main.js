@@ -437,6 +437,31 @@ ipcMain.handle('sync-to-phone', async (_event, payload = {}) => {
 // shared opener (specific FDA anchor → Privacy & Security root fallback).
 ipcMain.handle('open-full-disk-access', async () => Boolean(await openFullDiskAccessPane()));
 
+// Desktop-direct import: read the selected local sources on THIS Mac and merge them into a CSV using
+// the EXACT same helper pipeline as the phone handoff — but instead of serving it over the LAN for a
+// phone to scan, return the CSV text so the renderer can feed it straight into the embedded app's
+// import (guest __dunbarImportCsv → importCsvText). No QR, no phone: the desktop already reads the
+// Mac. Reuses helper.runSync (source detection + merge + writeCsv); we just don't keep its LAN server.
+ipcMain.handle('import-from-mac', async (_event, payload = {}) => {
+  const enabled = Array.isArray(payload.enabled) ? payload.enabled : ['imessage', 'whatsapp'];
+  const wantArchives = Array.isArray(payload.archives) ? payload.archives : [];
+  const archives = wantArchives
+    .filter((p) => pickedArchives[p])
+    .map((platform) => ({ platform, path: pickedArchives[platform] }));
+
+  const result = await helper.runSync({ enabled, archives });
+  // We don't hand off to a phone here, so tear the single-use LAN server down immediately and
+  // swallow its done promise (it would otherwise reject/settle with no listener).
+  try {
+    if (result.server) result.server.close();
+  } catch {
+    // A close failure is harmless — the server idles out on its own timeout.
+  }
+  if (result.done && typeof result.done.catch === 'function') result.done.catch(() => {});
+  const csv = fs.readFileSync(result.csvPath, 'utf8');
+  return { csv, perSource: result.perSource, people: result.people, rows: result.rows };
+});
+
 // Phase 2 — full-DB sync (phone → desktop). Fetch the phone's whole dunbar.db over the LAN using the
 // host/port/token from its QR, then re-hydrate the sql.js instance from those bytes (schema migrated
 // idempotently). The renderer reloads the app <webview> on success so the app view reflects the

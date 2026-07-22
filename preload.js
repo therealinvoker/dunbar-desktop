@@ -21,6 +21,10 @@ contextBridge.exposeInMainWorld('dunbar', {
   /** Run the pipeline + start the handoff → { rows, people, perSource, deepLink, qrDataUrl, ... }. */
   syncToPhone: (payload) => ipcRenderer.invoke('sync-to-phone', payload),
 
+  /** Read THIS Mac's selected sources and return the merged CSV text for a direct desktop import →
+   *  { csv, perSource, people, rows }. (No LAN handoff — the renderer imports it into the app view.) */
+  importFromMac: (payload) => ipcRenderer.invoke('import-from-mac', payload),
+
   /** Pick + parse a Meta DYI archive for a platform → { canceled, count, empty? }. */
   pickArchive: (platform) => ipcRenderer.invoke('pick-archive', platform),
 

@@ -71,19 +71,21 @@
       </section>
     </div>
 
-    <!-- Connect & Sync overlay: import sources / FDA / QR handoff, layered OVER the app view. -->
+    <!-- Connections: the desktop connect SCREEN (reached from the app's Settings ▸ Connect sources
+         via the guest→host bridge). Covers the window over the app view; dismiss returns to the app.
+         Desktop-framed: import THIS Mac's sources directly into Dunbar (no phone/QR needed to pull
+         data), plus outbound "Mirror to my phone" and inbound full-DB pull. -->
     <div id="connect-overlay" class="overlay" hidden>
-      <div class="overlay-backdrop" id="overlay-backdrop"></div>
-      <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Connect and Sync">
+      <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Connections">
         <header class="overlay-header">
-          <h2 class="overlay-title">Connect &amp; Sync</h2>
-          <button id="close-connect" class="icon-btn" type="button" aria-label="Close">✕</button>
+          <h2 class="overlay-title">Connections</h2>
+          <button id="close-connect" class="icon-btn" type="button" aria-label="Back to app">✕</button>
         </header>
         <div class="overlay-body">
           <main class="app">
             <p class="subtitle">
-              Pick the message sources on this Mac and hand them off to the Dunbar app on your phone
-              over Wi-Fi. Everything stays local — the handoff is LAN-only and single-use.
+              Bring your history into Dunbar. Messages and WhatsApp are read locally on this Mac;
+              Instagram and Facebook import from a downloaded archive. Nothing leaves your Mac.
             </p>
 
             <!-- Full Disk Access guidance: hidden unless a source DB exists but can't be read. -->
@@ -102,7 +104,7 @@
       </section>
 
       <section class="panel">
-        <h2>Sources</h2>
+        <h2>Import from this Mac</h2>
         <ul id="source-list" class="sources">
           <!-- rows injected by renderer.js -->
         </ul>
@@ -111,36 +113,41 @@
           archive (JSON). They're <strong>name-keyed</strong>, so they fold into an iMessage/WhatsApp
           person only when a Contact name matches — otherwise they appear as their own rows.
         </p>
-      </section>
-
-      <section class="panel">
         <div class="sync-row">
-          <button id="sync" class="btn primary" type="button">Sync to phone</button>
+          <button id="import-mac" class="btn primary" type="button">Import to Dunbar</button>
           <span id="status" class="status" role="status" aria-live="polite"></span>
         </div>
         <ul id="counts" class="counts"></ul>
       </section>
 
-      <section id="handoff" class="panel handoff" hidden>
-        <h2>Scan to import</h2>
-        <p class="hint">Scan this in the Dunbar app on your iPhone — phone and Mac on the same Wi-Fi.</p>
-        <img id="qr" class="qr" alt="QR code linking to the one-time import URL" />
-        <p id="no-lan" class="hint warn-text" hidden>
-          No Wi-Fi/LAN address found — connect to Wi-Fi and sync again.
+      <section class="panel">
+        <h2>Mirror to my phone</h2>
+        <p class="hint">
+          Send the people from your selected Mac sources to Dunbar on your phone. Create a one-time
+          code, then scan it with your iPhone Camera — phone and Mac on the same Wi-Fi.
         </p>
-        <div class="deeplink-row">
-          <code id="deeplink" class="deeplink"></code>
+        <div class="sync-row">
+          <button id="mirror-phone" class="btn secondary" type="button">Create phone QR</button>
+          <span id="mirror-status" class="status" role="status" aria-live="polite"></span>
         </div>
+        <section id="handoff" class="handoff" hidden>
+          <img id="qr" class="qr" alt="QR code linking to the one-time import URL" />
+          <p id="no-lan" class="hint warn-text" hidden>
+            No Wi-Fi/LAN address found — connect to Wi-Fi and try again.
+          </p>
+          <div class="deeplink-row">
+            <code id="deeplink" class="deeplink"></code>
+          </div>
+        </section>
       </section>
 
-      <!-- Phase 2 — full-DB sync (phone → desktop). Mirrors the phone's whole dunbar.db onto this
-           Mac: paste the dunbar:// link from the phone's Sync screen, pull the DB, hydrate. -->
+      <!-- Phase 2 — full-DB sync (phone → desktop): pull the phone's whole dunbar.db onto this Mac. -->
       <section class="panel">
         <h2>Mirror from phone (full database)</h2>
         <p class="hint">
-          Pull your phone's entire Dunbar database onto this Mac — circles, notes, touchpoints, and
-          settings. On your phone open <strong>Sync → Full database</strong>, then paste its
-          <code>dunbar://</code> link here. Both devices must be on the same Wi-Fi.
+          Already using Dunbar on your phone? Pull its entire database onto this Mac — circles, notes,
+          touchpoints, and settings. On your phone open <strong>Sync → Full database</strong>, then
+          paste its <code>dunbar://</code> link here. Both devices must be on the same Wi-Fi.
         </p>
         <div class="fulldb-row">
           <input
@@ -152,7 +159,7 @@
             spellcheck="false"
             placeholder="dunbar://import?host=…&port=…&token=…&mode=fulldb"
           />
-          <button id="fulldb-sync" class="btn primary" type="button">Mirror to this Mac</button>
+          <button id="fulldb-sync" class="btn primary" type="button">Pull to this Mac</button>
         </div>
         <span id="fulldb-status" class="status" role="status" aria-live="polite"></span>
       </section>
