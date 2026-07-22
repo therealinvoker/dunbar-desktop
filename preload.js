@@ -13,6 +13,12 @@ contextBridge.exposeInMainWorld('dunbar', {
   checkSources: () => ipcRenderer.invoke('check-sources'),
 
   /**
+   * App-wide Full Disk Access probe (decided from definitively TCC-gated paths, not app source DBs).
+   * → { granted, blocked, evidence, checked }.
+   */
+  checkFullDiskAccess: () => ipcRenderer.invoke('check-fda'),
+
+  /**
    * User clicked/enabled a local-DB source. Re-probes readability and, if FDA is missing, opens the
    * Full Disk Access pane once → { id, available, exists, needsFullDiskAccess, reason, openedFda }.
    */

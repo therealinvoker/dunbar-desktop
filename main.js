@@ -10,7 +10,12 @@ const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme } = require('ele
 const QRCode = require('qrcode');
 
 const helper = require('./lib/helper');
-const { FDA_SETTINGS_URL, FDA_SETTINGS_FALLBACK_URL, fdaDecision } = require('./lib/fda');
+const {
+  FDA_SETTINGS_URL,
+  FDA_SETTINGS_FALLBACK_URL,
+  fdaDecision,
+  probeFullDiskAccess,
+} = require('./lib/fda');
 const appdb = require('./lib/appdb');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
@@ -353,9 +358,13 @@ ipcMain.handle('get-app-view-config', async () => {
 
 // ── IPC ─────────────────────────────────────────────────────────────────────
 
-// Probe each Phase-1 source's availability (reused isAvailable()). Drives the checklist + the
-// Full Disk Access panel in the UI.
+// Probe each Phase-1 source's availability (reused isAvailable()). Drives the per-source checklist.
 ipcMain.handle('check-sources', async () => helper.checkSources());
+
+// App-wide Full Disk Access probe. Decided ONLY from definitively TCC-gated paths (Safari / Messages
+// / the TCC store) — NOT from app source DBs, since WhatsApp's group container reads without FDA and
+// would false-positive. Drives the single section-level FDA indicator/grant control in the UI.
+ipcMain.handle('check-fda', async () => probeFullDiskAccess());
 
 // The user clicked/enabled a local-DB source (iMessage/WhatsApp). Re-probe THAT source's
 // readability and, when it's an FDA gate, auto-open the Full Disk Access pane exactly once for this

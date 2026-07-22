@@ -56,12 +56,18 @@ function reloadAppView() {
 // id -> availability info from the last checkSources() probe (DB sources only).
 let availabilityById = {};
 // App-wide Full Disk Access state. FDA is a single macOS (TCC) permission for this process, NOT
-// per-source: if we can read ANY FDA-gated DB, the app already has FDA (so a source that's still
-// unreadable simply has no usable DB on this Mac — it is not an FDA problem). We never render
-// contradictory per-source "grant FDA" buttons; one section-level control governs the whole group.
+// per-source, and it's decided in main by probing DEFINITIVELY TCC-gated paths (Safari / Messages /
+// the TCC store) — never an app source DB. That matters because WhatsApp's group container reads
+// WITHOUT FDA, so "any source readable ⇒ granted" false-positives. We never render contradictory
+// per-source "grant FDA" buttons; one section-level control governs the whole group.
 let fdaGranted = false;
-function recomputeFda() {
-  fdaGranted = Object.values(availabilityById).some((s) => s && s.available);
+async function refreshFda() {
+  try {
+    const fda = await window.dunbar.checkFullDiskAccess();
+    fdaGranted = Boolean(fda && fda.granted);
+  } catch {
+    fdaGranted = false;
+  }
   return fdaGranted;
 }
 // platform -> { count } for a picked+parsed archive (Instagram/Facebook).
@@ -152,12 +158,13 @@ async function onRequestSource(id) {
     } else if (info.reason === 'not-installed') {
       els.status.textContent = `${label} isn't installed or synced on this Mac.`;
     } else {
-      // fda-missing
+      // fda-missing. In dev (npm start) FDA is attributed to the RESPONSIBLE PARENT process — the
+      // terminal that launched the app, not a "Dunbar Desktop" entry (which only exists once packaged).
       els.status.textContent = info.openedFda
-        ? 'Opened Full Disk Access — add & enable Dunbar Desktop (or your terminal), then relaunch this app.'
-        : 'Open Privacy & Security → Full Disk Access, enable Dunbar Desktop, then relaunch.';
+        ? 'Opened Full Disk Access — enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch.'
+        : 'Open Privacy & Security → Full Disk Access and enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch.';
     }
-    recomputeFda();
+    await refreshFda();
     renderFdaSection();
     renderSources();
     setActionsEnabled();
@@ -286,7 +293,7 @@ async function refreshAvailability() {
   } catch {
     availabilityById = {};
   }
-  recomputeFda();
+  await refreshFda();
   renderFdaSection();
   renderSources();
   const anyReady = setActionsEnabled();
