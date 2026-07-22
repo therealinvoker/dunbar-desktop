@@ -369,6 +369,31 @@ body {
   color: var(--c-ink);
 }
 
+/* Brand/system logo badge beside each source label — a colored rounded square with the white mark
+   inside, mirroring the mobile connect-source rows (dunbar-app connect-sources.tsx). The SVGs are
+   vendored locally (renderer/assets/logos/) and already white-filled, so they read on the color. */
+.source-logo {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+}
+
+.source-logo img {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+/* Dim the logo badge with its locked/disabled row so it doesn't draw the eye when the source can't
+   be selected (matches the row's reduced opacity). */
+.source.locked .source-logo {
+  opacity: 0.85;
+}
+
 .source .badge {
   margin-left: auto;
   font-size: 12px;

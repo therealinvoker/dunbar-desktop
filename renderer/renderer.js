@@ -66,6 +66,38 @@ const CATALOG = [
   },
 ];
 
+// Per-source brand/system logo shown in a colored rounded-square badge beside each row label, so the
+// desktop import panel matches the mobile connect-sources rows. The SVGs are vendored locally under
+// `renderer/assets/logos/` (no runtime network fetch) and the colors mirror the mobile badge palette
+// in `dunbar-app/src/app/onboarding/connect-sources.tsx`. Marks are Simple Icons v16.27.0 (WhatsApp,
+// Instagram, Facebook, Gmail→Email, Google Sheets→Spreadsheet, Google Calendar→Calendar); iMessage
+// and Contacts use generic system glyphs (no Apple marks) — see renderer/assets/logos/SOURCES.md.
+const SOURCE_LOGOS = {
+  imessage: { file: 'imessage.svg', color: '#34DA50' },
+  whatsapp: { file: 'whatsapp.svg', color: '#25D366' },
+  calendar: { file: 'googlecalendar.svg', color: '#7C8B6B' },
+  contacts: { file: 'contacts.svg', color: '#C0714B' },
+  instagram: { file: 'instagram.svg', color: '#E1306C' },
+  facebook: { file: 'facebook.svg', color: '#1877F2' },
+  spreadsheet: { file: 'googlesheets.svg', color: '#3F8E7D' },
+  email: { file: 'gmail.svg', color: '#B5635A' },
+};
+
+/** Build the colored rounded-square logo badge for a source row (decorative — the label names it). */
+function sourceLogo(src) {
+  const spec = SOURCE_LOGOS[src.id];
+  if (!spec) return null;
+  const badge = document.createElement('span');
+  badge.className = 'source-logo';
+  badge.style.backgroundColor = spec.color;
+  const img = document.createElement('img');
+  img.src = `assets/logos/${spec.file}`;
+  img.alt = '';
+  img.setAttribute('aria-hidden', 'true');
+  badge.append(img);
+  return badge;
+}
+
 const els = {
   sourceList: document.getElementById('source-list'),
   importMac: document.getElementById('import-mac'),
@@ -475,7 +507,10 @@ function renderSources() {
     label.setAttribute('for', checkbox.id);
     label.textContent = src.label;
 
-    li.append(checkbox, label);
+    // Brand/system logo badge beside the label (matches the mobile connect-source rows).
+    const logo = sourceLogo(src);
+    if (logo) li.append(checkbox, logo, label);
+    else li.append(checkbox, label);
 
     // Instruction copy (when a source has any) is revealed from an inline info popover so the row
     // stays a single line — see infoAffordance. Sits right after the label, before the controls.
