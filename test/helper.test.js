@@ -40,6 +40,41 @@ test('checkSources reports both Phase-1 sources available against fixtures', () 
   assert.equal(byId.imessage.available, true);
   assert.equal(byId.whatsapp.available, true);
   assert.equal(byId.imessage.needsFullDiskAccess, false);
+  // A readable source is never a driver error.
+  assert.equal(byId.imessage.driverError, null);
+});
+
+test('isNativeModuleError distinguishes a wrong-ABI addon load from data/permission errors', () => {
+  const abiErr = new Error(
+    "The module 'better_sqlite3.node' was compiled against a different Node.js version using\n" +
+      'NODE_MODULE_VERSION 127. This version of Node.js requires NODE_MODULE_VERSION 148.',
+  );
+  abiErr.code = 'ERR_DLOPEN_FAILED';
+  const cantOpen = new Error('unable to open database file');
+  const cantOpenCoded = Object.assign(new Error('SQLITE_CANTOPEN'), { code: 'SQLITE_CANTOPEN' });
+
+  const nativeByCode = helper.isNativeModuleError(abiErr);
+  const nativeByMessage = helper.isNativeModuleError(new Error('NODE_MODULE_VERSION 127'));
+  const fdaLikeError = helper.isNativeModuleError(cantOpen);
+  const fdaCodedError = helper.isNativeModuleError(cantOpenCoded);
+
+  assert.equal(nativeByCode, true);
+  assert.equal(nativeByMessage, true);
+  assert.equal(fdaLikeError, false);
+  assert.equal(fdaCodedError, false);
+});
+
+test('checkSources does not flag a genuinely absent DB as a driver error', () => {
+  const { chatDb, tmp } = buildFixtures();
+  const byId = Object.fromEntries(
+    helper
+      .checkSources({ chatDb, whatsappDb: path.join(tmp, 'nope.sqlite') })
+      .map((s) => [s.id, s]),
+  );
+
+  assert.equal(byId.whatsapp.available, false);
+  assert.equal(byId.whatsapp.exists, false);
+  assert.equal(byId.whatsapp.driverError, null); // absent ≠ broken driver
 });
 
 test('parseArchive parses a Meta DYI zip into name-keyed contacts (reused helper parser)', async () => {

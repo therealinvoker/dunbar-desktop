@@ -58,6 +58,13 @@ The helper reads SQLite via `better-sqlite3`, a **native** module. It must be re
 Electron's ABI (not the system Node ABI) before the app can open any database. The `rebuild` script
 does this with `@electron/rebuild`.
 
+> **Important:** at runtime the app loads the copy the helper resolves — `../dunbar-helper/node_modules/better-sqlite3`
+> (the linked `dunbar-app` package's own nested copy), **not** `dunbar-desktop`'s top-level copy. So
+> `npm run rebuild` rebuilds **both** copies for Electron (the second `electron-rebuild` invocation
+> targets `../dunbar-helper`). Rebuilding only the top-level copy leaves the nested one on the Node ABI,
+> which loads fine outside Electron but throws under Electron — and because `isAvailable()` swallows
+> that throw, a perfectly healthy `chat.db` then reports **"No Messages database found."**
+
 ## Run it (unsigned, Phase 1)
 
 ```sh
@@ -92,9 +99,10 @@ The exhaustive per-module tests (Meta parser, timestamp math, etc.) live in `dun
 not duplicated here.
 
 > `npm test` runs under **Node**, so it needs `better-sqlite3` on the **Node** ABI (the state right
-> after `npm install`). If you've already run `npm run rebuild` (Electron ABI, for `npm start`),
-> restore the Node ABI first with `npm rebuild better-sqlite3`, then run the tests. Rebuild for
-> Electron again before the next `npm start`.
+> after `npm install`). The tests load the helper's nested copy, so if you've already run
+> `npm run rebuild` (Electron ABI, for `npm start`), restore the Node ABI on that copy first with
+> `(cd ../dunbar-helper && npm rebuild better-sqlite3)`, then run the tests. Run `npm run rebuild`
+> again before the next `npm start`.
 
 ## Not yet
 

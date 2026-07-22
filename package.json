@@ -15,7 +15,7 @@
     "gen:theme": "node scripts/generate-theme.js",
     "prestart": "node scripts/generate-theme.js",
     "start": "electron .",
-    "rebuild": "electron-rebuild -f -w better-sqlite3",
+    "rebuild": "electron-rebuild -f -w better-sqlite3 && electron-rebuild -f -o better-sqlite3 -m ../dunbar-helper -v $(node -p \"require('electron/package.json').version\")",
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {

@@ -34,8 +34,10 @@ const els = {
   handoff: document.getElementById('handoff'),
   qr: document.getElementById('qr'),
   noLan: document.getElementById('no-lan'),
-  syncDevices: document.getElementById('sync-devices'),
   syncDevicesStatus: document.getElementById('sync-devices-status'),
+  syncError: document.getElementById('sync-error'),
+  syncErrorText: document.getElementById('sync-error-text'),
+  syncRetry: document.getElementById('sync-retry'),
   suppressionsSync: document.getElementById('suppressions-sync'),
   fdaIndicator: document.getElementById('fda-indicator'),
   fdaGrant: document.getElementById('fda-grant'),
@@ -394,38 +396,63 @@ async function onImportFromMac() {
 // screen pulls the snapshot, UNIONS it with the phone's DB (dedupe, keep-deleted-hidden, ask only on
 // circle conflicts), and applies the result. The phone then converges this Mac back to the union
 // automatically (see onSyncDevicesConverged). Nothing is deleted or duplicated on either side.
-async function onSyncDevices() {
-  els.syncDevices.disabled = true;
-  els.syncDevicesStatus.textContent = 'Preparing this Mac’s data and building the phone code…';
+//
+// There is NO "Sync devices" button anymore: startSyncDevices() runs automatically when the panel
+// becomes visible (the Connections overlay opens). Session lifecycle:
+//   - syncStarting  — a serve call is in flight (blocks concurrent double-starts within one open).
+//   - syncSessionActive — a QR is live on this Mac's single-use server; reopening the panel REUSES it
+//     instead of starting a second server. It's cleared the moment main reports the server torn down
+//     (fetched / timed out / converged), so the next open regenerates a fresh code.
+let syncStarting = false;
+let syncSessionActive = false;
+
+async function startSyncDevices({ force = false } = {}) {
+  // Double-start guard: don't spin up a second LAN server if one is already live or being started.
+  // A forced call (explicit retry after an error) bypasses the "already active" short-circuit.
+  if (syncStarting) return;
+  if (syncSessionActive && !force) return;
+
+  syncStarting = true;
+  els.syncError.hidden = true;
   els.handoff.hidden = true;
+  els.syncDevicesStatus.textContent = 'Preparing this Mac’s data and building the phone code…';
   try {
     const result = await window.dunbar.syncDevicesServe();
     renderHandoff(result);
+    syncSessionActive = true;
     els.syncDevicesStatus.textContent = result.deepLink
       ? 'Ready — scan the QR with your iPhone Camera. Your phone combines both, then brings this Mac to match automatically.'
       : 'Prepared the data, but no Wi-Fi/LAN address was found — connect to Wi-Fi and try again.';
   } catch (err) {
-    els.syncDevicesStatus.textContent = `Sync failed: ${err && err.message ? err.message : err}`;
+    // Inline error state (with a Try again affordance) instead of a silently blank panel.
+    syncSessionActive = false;
+    els.handoff.hidden = true;
+    els.syncErrorText.textContent = `Couldn’t start syncing this Mac: ${err && err.message ? err.message : err}`;
+    els.syncError.hidden = false;
+    els.syncDevicesStatus.textContent = '';
   } finally {
-    els.syncDevices.disabled = false;
+    syncStarting = false;
   }
 }
 
 // The single-use server tears down after the phone fetches (or times out); reflect that on the Sync
-// devices status line (the only outbound flow now).
+// devices status line (the only outbound flow now). Whatever the reason, the served QR is dead, so
+// clear the session flag — the next time the panel opens, startSyncDevices() regenerates a fresh one.
 window.dunbar.onHandoffDone(({ reason }) => {
+  syncSessionActive = false;
   if (reason === 'converged') {
     // Sync devices closed loop: `onSyncDevicesConverged` already set the success status + reloaded.
     // Nothing to do here.
   } else if (reason === 'fetched') {
     els.syncDevicesStatus.textContent = 'Combined on your phone ✓.';
   } else {
-    els.syncDevicesStatus.textContent = 'Phone code timed out — tap the button again to make a new one.';
+    els.syncDevicesStatus.textContent = 'Phone code timed out — reopen Connections to make a new one.';
   }
 });
 
 els.importMac.addEventListener('click', onImportFromMac);
-els.syncDevices.addEventListener('click', onSyncDevices);
+// The QR now auto-starts on panel open; the only manual trigger is retrying after a failed start.
+els.syncRetry.addEventListener('click', () => startSyncDevices({ force: true }));
 
 // Single app-wide "Grant Full Disk Access…" control for the local-import section. FDA is one
 // process-level macOS permission, so we open the pane via any FDA-gated source; the window-focus
@@ -437,8 +464,9 @@ els.fdaGrant.addEventListener('click', () => onRequestSource('imessage'));
 // both devices now show the combined data — no manual "copy back" step needed.
 window.dunbar.onSyncDevicesConverged((data) => {
   if (data && data.error) {
+    syncSessionActive = false;
     els.syncDevicesStatus.textContent =
-      'Combined on your phone ✓, but bringing it back to this Mac failed — tap Sync devices again to retry.';
+      'Combined on your phone ✓, but bringing it back to this Mac failed — reopen Connections to retry.';
     return;
   }
   const counts = (data && data.counts) || {};
@@ -534,6 +562,10 @@ refreshAvailability();
   function openConnect() {
     overlay.hidden = false;
     refreshAvailability(); // re-probe source readability each time the overlay opens
+    // The Sync devices panel is visible the moment this overlay opens, so build the QR immediately
+    // (no click). The guard inside startSyncDevices reuses a still-live session on reopen and only
+    // regenerates once the prior single-use server has been torn down.
+    startSyncDevices();
   }
   function closeConnect() {
     overlay.hidden = true;
