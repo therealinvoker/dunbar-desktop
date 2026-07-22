@@ -147,7 +147,7 @@ test('runSync merges iMessage + WhatsApp and serves the CSV over the phone contr
     assert.equal(result.rows, 4);
 
     const csv = fs.readFileSync(result.csvPath, 'utf8');
-    assert.match(csv, /^name,phone,email,source,message_count,last_contacted_at\r\n/);
+    assert.match(csv, /^name,phone,email,source,message_count,last_contacted_at,photo\r\n/);
     // Cross-source merge: the source column (quoted because it has a comma) proves both sources.
     assert.ok(csv.includes('Alice Anderson'));
     assert.ok(csv.includes('"imessage,whatsapp"'), 'Alice carries both sources');
