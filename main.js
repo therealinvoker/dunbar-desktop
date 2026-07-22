@@ -308,6 +308,20 @@ function startSyncAdvertisement(started) {
   syncAdvertisement = mdns.advertiseSyncService({ port: started.port, token: started.token });
   if (syncAdvertisement && syncAdvertisement.error) {
     console.warn('[sync] mDNS advertising unavailable; QR/deep-link only:', syncAdvertisement.error.message);
+    return;
+  }
+  // Log publish success/failure so it's clear from the desktop console whether the `_dunbarsync._tcp`
+  // fallback actually advertised (the phone's rescue path when the QR's baked-in IP is unroutable).
+  const svc = syncAdvertisement && syncAdvertisement.service;
+  if (svc && typeof svc.on === 'function') {
+    svc.on('up', () =>
+      console.log(`[sync] mDNS advertised _dunbarsync._tcp on port ${started.port}; hosts=${(started.hosts || []).join(',') || '(none)'}`),
+    );
+    svc.on('error', (err) =>
+      console.warn('[sync] mDNS publish error:', err && err.message ? err.message : err),
+    );
+  } else {
+    console.log(`[sync] mDNS advertising _dunbarsync._tcp on port ${started.port}`);
   }
 }
 

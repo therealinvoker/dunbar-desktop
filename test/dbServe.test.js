@@ -7,15 +7,34 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const os = require('node:os');
 
 const {
   buildDeepLink,
   buildSyncDevicesDeepLink,
+  detectLanIPv4,
+  detectLanIPv4Candidates,
   generateToken,
+  isExcludedInterfaceName,
+  isLinkLocalIPv4,
+  isPrivateIPv4,
   parseConvergeParams,
   startFullDbServer,
   SYNC_CONVERGE_PATH,
 } = require('../lib/dbServe');
+
+/** Run `fn` with `os.networkInterfaces()` stubbed to `ifaces`, restoring the real one afterwards. */
+function withNetworkInterfaces(ifaces, fn) {
+  const real = os.networkInterfaces;
+  os.networkInterfaces = () => ifaces;
+  try {
+    return fn();
+  } finally {
+    os.networkInterfaces = real;
+  }
+}
+
+const V4 = (address, extra = {}) => ({ family: 'IPv4', internal: false, address, ...extra });
 
 /** Minimal GET helper returning { status, body:Buffer }. */
 function get(port, pathAndQuery) {
@@ -43,6 +62,101 @@ test('buildDeepLink reuses the import contract with mode=fulldb', () => {
 
 test('generateToken returns 32 hex chars', () => {
   assert.match(generateToken(), /^[0-9a-f]{32}$/);
+});
+
+test('buildDeepLink embeds the candidate list as a comma-joined hosts= param', () => {
+  const link = buildDeepLink({
+    host: '192.168.1.9',
+    port: 5051,
+    token: 'tok',
+    hosts: ['192.168.1.9', '10.0.0.5'],
+  });
+  const q = new URLSearchParams(link.split('?')[1]);
+
+  assert.equal(q.get('host'), '192.168.1.9'); // back-compat single host preserved
+  assert.equal(q.get('hosts'), '192.168.1.9,10.0.0.5');
+});
+
+test('buildSyncDevicesDeepLink omits hosts= when no candidate list is supplied (back-compat)', () => {
+  const link = buildSyncDevicesDeepLink({ host: '192.168.1.9', port: 5051, token: 'tok' });
+  const q = new URLSearchParams(link.split('?')[1]);
+
+  assert.equal(q.get('hosts'), null);
+});
+
+test('interface/range classifiers exclude virtual adapters and non-routable ranges', () => {
+  // Names: virtual/VPN/container adapters are excluded; real Wi-Fi/Ethernet are not.
+  assert.equal(isExcludedInterfaceName('utun3'), true);
+  assert.equal(isExcludedInterfaceName('ipsec0'), true);
+  assert.equal(isExcludedInterfaceName('bridge100'), true);
+  assert.equal(isExcludedInterfaceName('awdl0'), true);
+  assert.equal(isExcludedInterfaceName('en0'), false);
+  assert.equal(isExcludedInterfaceName('en1'), false);
+
+  // Ranges: RFC1918 private is preferred/allowed; link-local is skipped.
+  assert.equal(isPrivateIPv4('192.168.1.9'), true);
+  assert.equal(isPrivateIPv4('10.1.2.3'), true);
+  assert.equal(isPrivateIPv4('172.16.5.5'), true);
+  assert.equal(isPrivateIPv4('8.8.8.8'), false);
+  assert.equal(isLinkLocalIPv4('169.254.10.10'), true);
+  assert.equal(isLinkLocalIPv4('192.168.1.9'), false);
+});
+
+test('detectLanIPv4Candidates skips utun/docker/link-local and orders private en0 first', () => {
+  const candidates = withNetworkInterfaces(
+    {
+      lo0: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+      utun0: [V4('10.212.134.9')], // VPN — must be excluded by name even though it's private-looking
+      docker0: [V4('172.17.0.1')], // container bridge — excluded by name
+      en5: [V4('169.254.5.5')], // self-assigned link-local — excluded by range
+      en3: [V4('203.0.113.7')], // public IP on a secondary adapter — kept but ranked below private
+      en0: [V4('192.168.1.20'), { family: 'IPv6', internal: false, address: 'fe80::1' }],
+      en1: [V4('10.0.0.5')],
+    },
+    () => detectLanIPv4Candidates(),
+  );
+
+  // utun/docker/link-local/loopback/IPv6 all gone; private en0 first, then private en1, public last.
+  assert.deepEqual(candidates, ['192.168.1.20', '10.0.0.5', '203.0.113.7']);
+  // Back-compat single pick is the top candidate.
+  const best = withNetworkInterfaces(
+    { en0: [V4('192.168.1.20')], utun0: [V4('10.9.9.9')] },
+    () => detectLanIPv4(),
+  );
+  assert.equal(best, '192.168.1.20');
+});
+
+test('detectLanIPv4Candidates returns [] and detectLanIPv4 null when only virtual/loopback exist', () => {
+  const result = withNetworkInterfaces(
+    {
+      lo0: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+      utun0: [V4('10.1.1.1')],
+      en0: [V4('169.254.1.1')],
+    },
+    () => ({ candidates: detectLanIPv4Candidates(), best: detectLanIPv4() }),
+  );
+
+  assert.deepEqual(result.candidates, []);
+  assert.equal(result.best, null);
+});
+
+test('startFullDbServer embeds the injected candidate hosts in the deep link, host first', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    token: 'secret',
+    host: '192.168.1.20',
+    hosts: ['192.168.1.20', '10.0.0.5'],
+  });
+
+  const q = new URLSearchParams(srv.deepLink.split('?')[1]);
+
+  assert.equal(q.get('host'), '192.168.1.20');
+  assert.equal(q.get('hosts'), '192.168.1.20,10.0.0.5');
+  assert.deepEqual(srv.hosts, ['192.168.1.20', '10.0.0.5']);
+
+  srv.stop();
+  await srv.done;
 });
 
 test('serves the DB bytes for GET /db.sqlite with the matching token, then tears down', async () => {
