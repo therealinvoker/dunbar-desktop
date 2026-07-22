@@ -19,7 +19,8 @@
   "dependencies": {
     "better-sqlite3": "^12.11.1",
     "dunbar-app": "file:../dunbar-helper",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "sql.js": "^1.14.1"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.0",

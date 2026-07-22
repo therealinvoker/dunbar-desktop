@@ -10,6 +10,38 @@ const QRCode = require('qrcode');
 
 const helper = require('./lib/helper');
 const { FDA_SETTINGS_URL, FDA_SETTINGS_FALLBACK_URL, fdaDecision } = require('./lib/fda');
+const appdb = require('./lib/appdb');
+const { startAppServer } = require('./lib/appServer');
+
+/** Serialize any thrown value (Error or not) into a readable string with stack when available. */
+function describeError(err) {
+  if (err instanceof Error) return `${err.name}: ${err.message}\n${err.stack || ''}`;
+  try {
+    return `non-Error thrown: ${String(err)} :: ${JSON.stringify(err)}`;
+  } catch {
+    return `non-Error thrown: ${String(err)}`;
+  }
+}
+
+// Surface (don't swallow) main-process failures — the default handler prints "undefined: undefined"
+// for non-Error throws/rejections. Log the FULL detail, then show a safe dialog with real content.
+process.on('uncaughtException', (err) => {
+  const detail = describeError(err);
+  console.error('[main] uncaughtException:\n' + detail);
+  try {
+    dialog.showErrorBox('Dunbar Desktop error', detail || 'Unknown error (no message)');
+  } catch {
+    // dialog may be unavailable very early; the console log above is the source of truth.
+  }
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[main] unhandledRejection:\n' + describeError(reason));
+});
+
+// The Expo Web export of dunbar-app (produced by `cd ../dunbar-app && npx expo export --platform web`).
+const APP_DIST_DIR = path.join(__dirname, '..', 'dunbar-app', 'dist');
+let appWindow = null;
+let appServer = null;
 
 /**
  * Deep-link to System Settings ▸ Privacy & Security ▸ Full Disk Access. macOS cannot pop the grant
@@ -54,6 +86,53 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
+const fs = require('node:fs');
+
+/**
+ * Open the desktop "app view" — the real dunbar-app UI (Expo Web build) in an Electron window,
+ * backed by the main-process sql.js DB via the synchronous sendSync proxy (preload-app.js). Shows
+ * the same Today/Circles/Insights/Settings/person screens against a real local database.
+ */
+async function createAppWindow() {
+  if (appWindow && !appWindow.isDestroyed()) {
+    appWindow.focus();
+    return;
+  }
+  if (!fs.existsSync(path.join(APP_DIST_DIR, 'index.html'))) {
+    dialog.showErrorBox(
+      'Dunbar app build missing',
+      `No Expo Web build found at:\n${APP_DIST_DIR}\n\nRun:\n  cd ../dunbar-app && npx expo export --platform web`,
+    );
+    return;
+  }
+  if (!appServer) appServer = await startAppServer(APP_DIST_DIR);
+
+  appWindow = new BrowserWindow({
+    width: 430,
+    height: 900,
+    title: 'Dunbar (desktop app view)',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-app.js'),
+      // Spike: same-realm preload so we can install the synchronous DB client on `window` before the
+      // app bundle evaluates. Loads only our own trusted local build over 127.0.0.1.
+      contextIsolation: false,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  appWindow.on('closed', () => {
+    appWindow = null;
+  });
+  // Spike diagnostics: surface renderer console + load failures in the main terminal.
+  appWindow.webContents.on('console-message', (_e, _level, message) => {
+    console.log('[appview]', message);
+  });
+  appWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    console.log('[appview] did-fail-load', code, desc, url);
+  });
+  appWindow.loadURL(appServer.url);
+}
+
 function closeActiveServer() {
   if (activeServer) {
     try {
@@ -65,8 +144,25 @@ function closeActiveServer() {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  // Bring up the desktop app DB before any window that might read it. Canonical file in userData.
+  await appdb.initAppDb(path.join(app.getPath('userData'), 'dunbar.db'));
+  // Synchronous DB channel for the app-view renderer proxy (preload-app.js → appdb).
+  ipcMain.on('sqljs', (event, msg) => {
+    // Synchronous reply (sendSync). Never let a bad query fatally crash the main process — log the
+    // real error and hand back an empty-but-shaped result so the app degrades gracefully.
+    try {
+      event.returnValue = appdb.handle(msg);
+    } catch (err) {
+      console.error('[sqljs] op failed:', msg && msg.op, '\n' + describeError(err));
+      event.returnValue = { rows: [], changes: 0, lastInsertRowId: 0, error: describeError(err) };
+    }
+  });
+
   createWindow();
+  // Spike: also open the app view automatically so the desktop UI is visible on launch.
+  createAppWindow().catch((err) => dialog.showErrorBox('App view failed to open', String(err)));
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -74,10 +170,27 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   closeActiveServer();
+  if (appServer) {
+    try {
+      appServer.server.close();
+    } catch {
+      // already closed
+    }
+    appServer = null;
+  }
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', closeActiveServer);
+app.on('before-quit', () => {
+  closeActiveServer();
+  appdb.flush();
+});
+
+// Let the renderer (or a menu) reopen the app view.
+ipcMain.handle('open-app-view', async () => {
+  await createAppWindow();
+  return true;
+});
 
 // ── IPC ─────────────────────────────────────────────────────────────────────
 

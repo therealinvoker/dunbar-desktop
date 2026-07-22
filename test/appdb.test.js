@@ -1,0 +1,68 @@
+'use strict';
+
+// Regression tests for the sql.js synchronous bridge (lib/appdb.js) that backs the desktop app view.
+// Covers the two crashes hit during the spike:
+//   1. "no such table: touchpoints" — the handle must be schema-complete on open.
+//   2. "Statement closed" — db.export() (our persist) frees sql.js statements, so we must never
+//      cache/reuse a Statement across calls; the next op after a persist must still work.
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const appdb = require('../lib/appdb');
+
+test('appdb: schema-complete on open (tables + migration-only columns)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const tables = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
+    .rows.map((r) => r.name);
+  const peopleCols = appdb.handle({ op: 'all', sql: 'PRAGMA table_info(people)' }).rows.map((r) => r.name);
+
+  assert.ok(tables.includes('touchpoints'), 'touchpoints table exists');
+  assert.ok(tables.includes('people') && tables.includes('circles'), 'core tables exist');
+  // mailing_address only exists as an ensureColumn migration (not in the CREATE TABLE) — must apply.
+  assert.ok(peopleCols.includes('mailing_address'), 'migration-only column applied');
+});
+
+test('appdb: CRUD + transaction via the bridge ops', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Drizzle-style object-mode statement.
+  appdb.handle({ op: 'exec', sql: 'INSERT INTO settings (key, value) VALUES (?, ?)', params: ['a', '1'] });
+  const obj = appdb.handle({ op: 'all', sql: 'SELECT value FROM settings WHERE key = ?', params: ['a'] }).rows;
+  // Array-mode (Drizzle field-mapped select).
+  const arr = appdb.handle({ op: 'rawAll', sql: 'SELECT key, value FROM settings' }).rows;
+
+  assert.deepStrictEqual(obj, [{ value: '1' }]);
+  assert.deepStrictEqual(arr, [['a', '1']]);
+
+  appdb.handle({ op: 'begin' });
+  appdb.handle({ op: 'exec', sql: 'INSERT INTO settings (key, value) VALUES (?, ?)', params: ['b', '2'] });
+  appdb.handle({ op: 'commit' });
+
+  const count = appdb.handle({ op: 'all', sql: 'SELECT COUNT(*) AS n FROM settings' }).rows[0].n;
+  assert.strictEqual(count, 2);
+});
+
+test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  appdb.handle({ op: 'exec', sql: 'INSERT INTO settings (key, value) VALUES (?, ?)', params: ['x', 'y'] });
+  // export() frees ALL sql.js statements internally — the regression that crashed the app.
+  appdb.flush();
+  // The next op after a persist must still succeed (prepare-per-call, no cached handles).
+  const afterPersist = appdb.handle({ op: 'all', sql: 'SELECT value FROM settings WHERE key = ?', params: ['x'] }).rows;
+  assert.deepStrictEqual(afterPersist, [{ value: 'y' }]);
+
+  // Restart: reopen the same file — data persists and schema is still complete.
+  await appdb.initAppDb(file);
+  const persisted = appdb.handle({ op: 'all', sql: 'SELECT COUNT(*) AS n FROM settings' }).rows[0].n;
+  assert.strictEqual(persisted, 1);
+});
