@@ -70,6 +70,48 @@ const client = {
 // Install synchronously, before the app bundle evaluates, so db.ts finds it at module-eval time.
 globalThis.__DUNBAR_SQLJS_CLIENT__ = client;
 
+// ── External URL schemes (Text / Call / Email / Maps) ────────────────────────────────────────────
+// The app's "Text" action calls react-native-web's Linking.openURL('sms:…'), which dispatches via
+// `window.open(...)`. Our host embeds the app in a <webview> WITHOUT `allowpopups`, so Chromium drops
+// that window.open before Electron's setWindowOpenHandler can ever see it — the button silently does
+// nothing. We run with contextIsolation:false, so this preload's `window` IS the app's window; we
+// override window.open to catch OS-handled schemes and forward them to main (→ shell.openExternal),
+// which launches the real macOS app (Messages / dialer / Mail / Maps). A capture-phase click handler
+// covers any real <a href="sms:…"> anchors too. In-app http(s)/localhost navigation is untouched.
+const EXTERNAL_SCHEME_RE = /^(sms|imessage|tel|facetime|facetime-audio|mailto|maps|geo):/i;
+
+function handOffExternal(rawUrl, via) {
+  const url = String(rawUrl || '').trim();
+  if (!EXTERNAL_SCHEME_RE.test(url)) return false;
+  console.log(`[dunbar] external scheme (${via}) ->`, url);
+  try {
+    ipcRenderer.send('dunbar-open-external', url);
+  } catch (err) {
+    console.log('[dunbar] failed to forward external scheme:', String(err));
+  }
+  return true;
+}
+
+const nativeWindowOpen = typeof globalThis.open === 'function' ? globalThis.open.bind(globalThis) : null;
+globalThis.open = function dunbarWindowOpen(url, target, features) {
+  if (handOffExternal(url, 'window.open')) return null;
+  return nativeWindowOpen ? nativeWindowOpen(url, target, features) : null;
+};
+
+// Belt-and-suspenders: intercept clicks on real anchors pointing at an external scheme, before the
+// app (or the browser) handles them. Capture phase so we win regardless of app-level handlers.
+globalThis.addEventListener(
+  'click',
+  (event) => {
+    const anchor = event.target && event.target.closest && event.target.closest('a[href]');
+    if (!anchor) return;
+    if (handOffExternal(anchor.getAttribute('href'), 'anchor click')) {
+      event.preventDefault();
+    }
+  },
+  true,
+);
+
 // Spike diagnostics: surface any renderer error to the main terminal (console-message forwards it).
 globalThis.addEventListener('error', (e) => {
   console.log('[appview:error]', e.message, e.filename, e.lineno, e.error && e.error.stack);

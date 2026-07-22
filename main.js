@@ -88,35 +88,47 @@ function openExternally(url) {
  * from a guest webContents to the OS, so the embedded app's Text/Call/Email/Maps actions actually
  * launch the native app instead of silently no-op'ing inside the <webview>.
  *
+ * WHY THE FIRST ATTEMPT MISSED: react-native-web's Linking.openURL dispatches `sms:` (and every
+ * scheme except `tel:`) via `window.open(...)`, and `tel:` via `window.location = …`. But a <webview>
+ * WITHOUT the `allowpopups` attribute (ours has none) silently DROPS `window.open` — it returns null
+ * and `setWindowOpenHandler` is NEVER invoked. So the "Text" (sms:) button hit no hook at all. The
+ * real interception now happens in preload-app.js (it overrides window.open in the guest and forwards
+ * external schemes over IPC — see the `dunbar-open-external` handler). The handlers below remain as
+ * defense-in-depth for the navigation-based paths (`tel:` via window.location, redirects, popups if
+ * `allowpopups` is ever added). All are logged so the intercept is observable in the terminal.
+ *
  * IMPORTANT: this must NOT hijack in-app navigation. The app is served from http://127.0.0.1:<port>/
- * and expo-router routes with the history API (no full navigation), so we only ever divert:
- *   - window.open() targets (setWindowOpenHandler) — sms:/imessage:/mailto: come through here, and
- *     any http(s) popup is sent to the default browser rather than spawning an Electron window;
- *   - full navigations (will-navigate/will-frame-navigate) to a non-http external scheme — tel: comes
- *     through here (react-native-web sets window.location for tel:). http(s) navigations (the local
- *     app server + route loads) are left untouched.
+ * and expo-router routes with the history API (no full navigation), so we only ever divert non-http
+ * external schemes; http(s) navigations (the local app server + route loads) are left untouched.
  */
 function wireExternalSchemeHandling(contents) {
   contents.setWindowOpenHandler(({ url }) => {
     if (isExternalScheme(url)) {
+      console.log('[dunbar] external scheme (window-open handler) ->', url);
       openExternally(url);
     } else if (/^https?:/i.test(url)) {
       // A real external link opened in a new window/tab — send it to the default browser rather than
       // popping an in-app Electron window.
+      console.log('[dunbar] http(s) popup -> default browser ->', url);
       openExternally(url);
     }
     // Never let the webview spawn its own child window; the app is single-view.
     return { action: 'deny' };
   });
 
-  const divertExternalNavigation = (event, url) => {
+  const divertExternalNavigation = (hook) => (event, url) => {
     if (isExternalScheme(url)) {
+      console.log(`[dunbar] external scheme (${hook}) ->`, url);
       event.preventDefault();
       openExternally(url);
     }
   };
-  contents.on('will-navigate', (event, url) => divertExternalNavigation(event, url));
-  contents.on('will-frame-navigate', (event) => divertExternalNavigation(event, event.url));
+  contents.on('will-navigate', divertExternalNavigation('will-navigate'));
+  contents.on('will-redirect', divertExternalNavigation('will-redirect'));
+  // will-frame-navigate carries the url on the event object rather than a 2nd arg.
+  contents.on('will-frame-navigate', (event) =>
+    divertExternalNavigation('will-frame-navigate')(event, event.url),
+  );
 }
 
 /**
@@ -292,6 +304,19 @@ app.whenReady().then(async () => {
     } catch (err) {
       console.error('[sqljs] op failed:', msg && msg.op, '\n' + describeError(err));
       event.returnValue = { rows: [], changes: 0, lastInsertRowId: 0, error: describeError(err) };
+    }
+  });
+
+  // The embedded app view (preload-app.js) forwards OS-handled URL schemes here. This is the PRIMARY
+  // path for the "Text" button: react-native-web opens `sms:` via window.open, which a <webview>
+  // without `allowpopups` drops before any main-process navigation hook fires — so the guest preload
+  // intercepts window.open and sends the URL over this channel to reach macOS via shell.openExternal.
+  ipcMain.on('dunbar-open-external', (_event, url) => {
+    if (typeof url === 'string' && isExternalScheme(url)) {
+      console.log('[dunbar] external scheme (ipc from app view) ->', url);
+      openExternally(url);
+    } else {
+      console.log('[dunbar] ignored non-external dunbar-open-external ->', url);
     }
   });
 
