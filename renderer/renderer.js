@@ -42,6 +42,10 @@ const els = {
   fdaIndicator: document.getElementById('fda-indicator'),
   fdaGrant: document.getElementById('fda-grant'),
   fdaNote: document.getElementById('fda-note'),
+  importContacts: document.getElementById('import-contacts'),
+  contactsStatus: document.getElementById('contacts-status'),
+  importSpreadsheet: document.getElementById('import-spreadsheet'),
+  spreadsheetStatus: document.getElementById('spreadsheet-status'),
 };
 
 // The embedded app <webview>, shared across the shell so the full-DB sync can reload it after a
@@ -391,6 +395,93 @@ async function onImportFromMac() {
   }
 }
 
+// ── Contacts & spreadsheet: independent per-row imports (not part of the checkbox batch above) ─────
+// Both feed the embedded app the SAME way onImportFromMac does — hand a CSV string to the guest's
+// __dunbarImportCsv bridge (→ importCsvText → the on-device spreadsheet parser) and await its
+// {added, updated}. Keeping this in one helper means Contacts + Spreadsheet reuse the exact import
+// path with no forked logic.
+
+/** Set a per-row status badge's text + tone ('ok' green / 'warn' amber / neutral when kind omitted). */
+function setRowStatus(el, text, kind) {
+  el.className = `badge${kind ? ' ' + kind : ''}`;
+  el.textContent = text;
+}
+
+/** Hand CSV text to the embedded app's import bridge; resolves to its {added, updated} or null. */
+function importCsvIntoApp(csv) {
+  const csvLiteral = JSON.stringify(csv);
+  return appWebview.executeJavaScript(
+    `window.__dunbarImportCsv ? window.__dunbarImportCsv(${csvLiteral}) : null`,
+  );
+}
+
+/** Format the guest import result onto a row's status badge (shared by Contacts + Spreadsheet). */
+function reportRowImport(statusEl, imported, emptyMessage) {
+  if (imported && (imported.added || imported.updated)) {
+    setRowStatus(statusEl, `Imported ✓ — ${imported.added} added, ${imported.updated} updated`, 'ok');
+    reloadAppView();
+  } else if (imported) {
+    setRowStatus(statusEl, emptyMessage, 'ok');
+  } else {
+    setRowStatus(statusEl, 'Read it, but the app import bridge wasn’t ready — try again.', 'warn');
+  }
+}
+
+// Read this Mac's Contacts (AddressBook) and import them straight into Dunbar. AddressBook is
+// Full-Disk-Access-gated, so an empty result almost always means FDA isn't granted — say so.
+async function onImportContacts() {
+  if (!appWebview || !appWebviewReady) {
+    setRowStatus(els.contactsStatus, 'The app view is still loading — try again in a moment.', 'warn');
+    return;
+  }
+  els.importContacts.disabled = true;
+  setRowStatus(els.contactsStatus, 'Reading your contacts…');
+  try {
+    const res = await window.dunbar.importContacts();
+    if (!res || !res.count) {
+      setRowStatus(
+        els.contactsStatus,
+        'No contacts found — grant Full Disk Access above, then relaunch and try again.',
+        'warn',
+      );
+      return;
+    }
+    const imported = await importCsvIntoApp(res.csv);
+    reportRowImport(els.contactsStatus, imported, `Imported ✓ — ${res.count} already up to date.`);
+  } catch (err) {
+    setRowStatus(els.contactsStatus, `Import failed: ${err && err.message ? err.message : err}`, 'warn');
+  } finally {
+    els.importContacts.disabled = false;
+  }
+}
+
+// Pick a CSV the user exported elsewhere and fold it into Dunbar via the same import bridge.
+async function onImportSpreadsheet() {
+  if (!appWebview || !appWebviewReady) {
+    setRowStatus(els.spreadsheetStatus, 'The app view is still loading — try again in a moment.', 'warn');
+    return;
+  }
+  els.importSpreadsheet.disabled = true;
+  try {
+    const res = await window.dunbar.pickSpreadsheet();
+    if (!res || res.canceled) {
+      setRowStatus(els.spreadsheetStatus, 'CSV — name, email, phone, birthday, notes');
+      return;
+    }
+    if (res.error) {
+      setRowStatus(els.spreadsheetStatus, `Couldn’t read that file: ${res.error}`, 'warn');
+      return;
+    }
+    setRowStatus(els.spreadsheetStatus, 'Importing…');
+    const imported = await importCsvIntoApp(res.csv);
+    reportRowImport(els.spreadsheetStatus, imported, 'Imported ✓ — no new people (already up to date).');
+  } catch (err) {
+    setRowStatus(els.spreadsheetStatus, `Import failed: ${err && err.message ? err.message : err}`, 'warn');
+  } finally {
+    els.importSpreadsheet.disabled = false;
+  }
+}
+
 // PRIMARY (and now only) device-to-device action: "Sync devices" (non-destructive union). Serve THIS
 // Mac's DB as the JSON snapshot (mode=syncdevices) and show a QR; the phone scans it and its /import
 // screen pulls the snapshot, UNIONS it with the phone's DB (dedupe, keep-deleted-hidden, ask only on
@@ -451,6 +542,10 @@ window.dunbar.onHandoffDone(({ reason }) => {
 });
 
 els.importMac.addEventListener('click', onImportFromMac);
+// Contacts + Spreadsheet are independent one-click imports (their own action buttons), not part of
+// the source-checkbox batch that "Import to Dunbar" drives.
+els.importContacts.addEventListener('click', onImportContacts);
+els.importSpreadsheet.addEventListener('click', onImportSpreadsheet);
 // The QR now auto-starts on panel open; the only manual trigger is retrying after a failed start.
 els.syncRetry.addEventListener('click', () => startSyncDevices({ force: true }));
 

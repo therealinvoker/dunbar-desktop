@@ -147,6 +147,46 @@ test('runSync folds a Meta archive into the SAME merge and CSV as the DB sources
   }
 });
 
+test('parseArchive parses a Facebook DYI zip via the meta-archive parser (the Facebook row path)', async () => {
+  const { tmp } = buildFixtures();
+  const fbZip = makeFixture.writeArchiveZip(
+    path.join(tmp, 'facebook.zip'),
+    makeFixture.buildFacebookArchiveFiles(),
+  );
+
+  // The desktop Facebook row → pickArchive('facebook') → IPC → helper.parseArchive('facebook', …),
+  // which must reach parseMetaArchive and tag rows source=facebook (same pipeline as Instagram).
+  const { contacts } = await helper.parseArchive('facebook', fbZip);
+  const byName = Object.fromEntries(contacts.map((c) => [c.handle, c]));
+
+  assert.ok('Dana Doe' in byName); // Messenger DM dyad
+  assert.equal(byName['Dana Doe'].source, 'facebook');
+  assert.ok('Renée Léon' in byName); // friends.json, mojibake repaired
+});
+
+test('buildContactsCsv emits the local AddressBook as a name/phone/email/photo CSV', () => {
+  const { abDb } = buildFixtures();
+
+  const { csv, count } = helper.buildContactsCsv({ dbPaths: [abDb] });
+
+  // Fixture AddressBook has Alice Anderson (phone + email + embedded photo) and Bob Brown (phone).
+  assert.equal(count, 2);
+  // Lean header: no message_count / last_contacted_at (contacts carry no conversation signal).
+  assert.match(csv, /^name,phone,email,source,photo\r\n/);
+  // Alice: normalized phone + lowercased email + a data: photo URI (quoted for its commas).
+  assert.match(csv, /Alice Anderson,5551112222,alice@icloud\.com,contacts,"data:image\/jpeg;base64,/);
+  // Bob: phone only, no email/photo, still tagged source=contacts.
+  assert.match(csv, /Bob Brown,\+15553334444,,contacts,\r\n/);
+});
+
+test('buildContactsCsv returns a header-only CSV (count 0) when no AddressBook is readable', () => {
+  // An empty dbPaths list disables discovery entirely — mimics the no-Full-Disk-Access case.
+  const { csv, count } = helper.buildContactsCsv({ dbPaths: [] });
+
+  assert.equal(count, 0);
+  assert.equal(csv, 'name,phone,email,source,photo\r\n');
+});
+
 test('checkSources flags a missing WhatsApp DB as unavailable, not FDA', () => {
   const { chatDb, tmp } = buildFixtures();
   const byId = Object.fromEntries(

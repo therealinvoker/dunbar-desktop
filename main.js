@@ -597,6 +597,34 @@ ipcMain.handle('open-export-url', async (_event, platform) => {
   }
 });
 
+// Read this Mac's local Contacts (AddressBook) as importable people and return the CSV text so the
+// renderer can feed it into the embedded app's import (guest __dunbarImportCsv → importCsvText) — the
+// SAME pipeline the Mac→app handoff uses. Reading AddressBook is Full-Disk-Access-gated (like
+// Messages), so no access degrades to count:0 and the UI hints at granting FDA. No file/LAN handoff.
+ipcMain.handle('import-contacts', async () => {
+  const { csv, count } = helper.buildContactsCsv();
+  return { csv, count };
+});
+
+// Let the user pick a spreadsheet (CSV) they exported elsewhere and return its text so the renderer
+// can fold it into Dunbar through the same __dunbarImportCsv bridge (which parses it with the exact
+// on-device spreadsheet parser). CSV only for now — the desktop bundles no XLSX reader, so .xls/.xlsx
+// are out of scope here (the picker asks the user to save as CSV first). See the follow-up note.
+ipcMain.handle('pick-spreadsheet', async () => {
+  const picked = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose a spreadsheet (CSV)',
+    properties: ['openFile'],
+    filters: [{ name: 'CSV', extensions: ['csv'] }],
+  });
+  if (picked.canceled || picked.filePaths.length === 0) return { canceled: true };
+  try {
+    const csv = fs.readFileSync(picked.filePaths[0], 'utf8');
+    return { canceled: false, csv };
+  } catch (err) {
+    return { canceled: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
 ipcMain.handle('sync-to-phone', async (_event, payload = {}) => {
   const enabled = Array.isArray(payload.enabled) ? payload.enabled : ['imessage', 'whatsapp'];
   const years = Number.isFinite(payload.years) ? payload.years : helper.DEFAULT_LOOKBACK_YEARS;

@@ -37,6 +37,12 @@ contextBridge.exposeInMainWorld('dunbar', {
   /** Open a platform's "Download Your Information" export page in the default browser. */
   openExportUrl: (platform) => ipcRenderer.invoke('open-export-url', platform),
 
+  /** Read this Mac's Contacts (AddressBook) as importable people → { csv, count }. */
+  importContacts: () => ipcRenderer.invoke('import-contacts'),
+
+  /** Pick a CSV spreadsheet and return its text → { canceled? , csv? , error? }. */
+  pickSpreadsheet: () => ipcRenderer.invoke('pick-spreadsheet'),
+
   /**
    * Phase 2 full-DB sync (inbound): fetch the phone's whole dunbar.db over the LAN ({ host, port,
    * token }) and re-hydrate the desktop's sql.js instance from it → { ok, bytes, counts }. Rejects
