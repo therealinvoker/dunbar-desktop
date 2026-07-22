@@ -71,6 +71,9 @@ const els = {
   importMac: document.getElementById('import-mac'),
   status: document.getElementById('status'),
   counts: document.getElementById('counts'),
+  syncPanel: document.getElementById('sync-panel'),
+  postImport: document.getElementById('post-import'),
+  continueCircles: document.getElementById('continue-circles'),
   handoff: document.getElementById('handoff'),
   qr: document.getElementById('qr'),
   noLan: document.getElementById('no-lan'),
@@ -706,6 +709,17 @@ function importCsvIntoApp(csv) {
   );
 }
 
+// Reveal the post-import affordances once data has landed in Dunbar: the Sync-to-Mobile QR panel
+// (kept hidden until now) and the "Continue" → Circles button. Building the QR is deferred to here —
+// startSyncDevices() serves THIS Mac's (now-imported) DB — so the phone code always reflects the
+// freshly imported data and never appears before there's anything to mirror. Idempotent: re-imports
+// just re-reveal (already visible) and reuse the live sync session via the guard in startSyncDevices.
+function revealPostImport() {
+  if (els.syncPanel) els.syncPanel.hidden = false;
+  if (els.postImport) els.postImport.hidden = false;
+  startSyncDevices();
+}
+
 // PRIMARY desktop action: read EVERY selected source in the card and import them together into THIS
 // app's DB. DB + archive sources are read+merged by the host (import-from-mac) into one CSV; Contacts
 // (AddressBook) and the picked Spreadsheet each produce their own CSV. Every CSV is fed to the embedded
@@ -797,11 +811,17 @@ async function onImportFromMac() {
 
     if (!anyBridge) {
       els.status.textContent = 'Read this Mac, but the app view import bridge wasn’t ready.';
-    } else if (added || updated) {
-      els.status.textContent = `Imported ✓ — ${added} added, ${updated} updated. Refreshing…`;
-      reloadAppView();
     } else {
-      els.status.textContent = 'Imported ✓ — no new people (already up to date).';
+      // Data has now been imported into Dunbar → reveal the Sync-to-Mobile QR panel (gated until this
+      // point) and the "Continue" → Circles button. Only reached on a completed import (the catch
+      // below skips this), so the phone-sync affordance never appears before there's data to mirror.
+      revealPostImport();
+      if (added || updated) {
+        els.status.textContent = `Imported ✓ — ${added} added, ${updated} updated. Refreshing…`;
+        reloadAppView();
+      } else {
+        els.status.textContent = 'Imported ✓ — no new people (already up to date).';
+      }
     }
   } catch (err) {
     els.status.textContent = `Import failed: ${err && err.message ? err.message : err}`;
@@ -1003,10 +1023,11 @@ refreshAvailability();
   function openConnect() {
     overlay.hidden = false;
     refreshAvailability(); // re-probe source readability each time the overlay opens
-    // The Sync devices panel is visible the moment this overlay opens, so build the QR immediately
-    // (no click). The guard inside startSyncDevices reuses a still-live session on reopen and only
-    // regenerates once the prior single-use server has been torn down.
-    startSyncDevices();
+    // The Sync-to-Mobile panel stays HIDDEN until an import completes (revealPostImport), so we do NOT
+    // build the QR on open anymore. Only if a prior import in this session already revealed the panel
+    // do we (re)build the code — startSyncDevices() reuses a still-live session and regenerates once
+    // the previous single-use server has been torn down.
+    if (els.syncPanel && !els.syncPanel.hidden) startSyncDevices();
   }
   function closeConnect() {
     overlay.hidden = true;
@@ -1015,6 +1036,15 @@ refreshAvailability();
   // there's no button to click. Not part of the normal UX — Settings ▸ Connect sources is the entry.
   window.__dunbarOpenConnect = openConnect;
   document.getElementById('close-connect').addEventListener('click', closeConnect);
+
+  // Post-import "Continue" → Circles (revealed by revealPostImport after an import completes). Dismiss
+  // the overlay and drive the embedded app view to Circles via the same nav bridge the top-bar uses.
+  if (els.continueCircles) {
+    els.continueCircles.addEventListener('click', () => {
+      closeConnect();
+      navigateApp('/(tabs)/circles');
+    });
+  }
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     // The Email connect modal layers above the Connections overlay — close it first if open, so

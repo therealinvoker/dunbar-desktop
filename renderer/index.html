@@ -132,8 +132,13 @@
       <!-- Sync devices — the SINGLE non-destructive device-to-device action. Combines both databases:
            unions people (deduped), keeps anyone deleted on either device hidden, and only asks about a
            person who's in different circles on the two devices. Simplified to a QR-scan-only flow: no
-           on-screen URL, no manual paste box, and no destructive "Advanced / fresh phone" replace. -->
-      <section class="panel">
+           on-screen URL, no manual paste box, and no destructive "Advanced / fresh phone" replace.
+
+           ONBOARDING GATE: this whole panel stays HIDDEN until data has actually been imported into
+           Dunbar (see onImportFromMac in renderer.js). Sync-to-Mobile only makes sense once there's
+           something on this Mac to mirror to the phone, so the QR is neither shown nor built on open —
+           it's revealed (and the QR built) the moment an "Import to Dunbar" completes. -->
+      <section id="sync-panel" class="panel" hidden>
         <h2>Sync to Mobile</h2>
         <!-- The QR builds AUTOMATICALLY when this panel becomes visible (the Connections overlay opens)
              — no button. renderer.js calls the same serve-start IPC on open, guards against a double
@@ -155,6 +160,13 @@
           anyone you deleted on either device hidden and doesn’t duplicate contacts.
         </p>
       </section>
+
+      <!-- Post-import "Continue" → Circles. Hidden until an "Import to Dunbar" completes; revealed
+           alongside the Sync-to-Mobile panel (see onImportFromMac). Clicking it dismisses the overlay
+           and drives the embedded app view to Circles via the top-bar nav bridge (navigateApp). -->
+      <div id="post-import" class="sync-row" hidden>
+        <button id="continue-circles" class="btn primary" type="button">Continue</button>
+      </div>
           </main>
         </div>
       </aside>
