@@ -74,6 +74,10 @@ body {
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--c-ink);
+  /* Nudge the wordmark down a touch so its serif optically centers with the bullseye mark
+     (the cap-height sits a hair high against the ring's midline in the flex row). */
+  position: relative;
+  top: 1px;
 }
 
 /* Primary nav: the app's tab items in the Electron left sidebar. Clicking drives the embedded app
