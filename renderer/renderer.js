@@ -71,11 +71,28 @@ function button(text, kind, onClick) {
   return b;
 }
 
+/**
+ * The per-source Full Disk Access control. The single button reflects state (no separate status
+ * badge): GRANTED (source readable) → a GREEN ✓ confirmation (sage 'ok' token), non-actionable;
+ * NOT granted → the actionable "Grant Full Disk Access…" button whose click opens the FDA pane.
+ * Flips automatically via the window-focus re-probe once the user grants access and returns.
+ */
+function fdaControl(src, granted) {
+  if (granted) {
+    const b = button('✓ Full Disk Access granted', 'ok', () => {});
+    b.disabled = true;
+    b.setAttribute('aria-label', `Full Disk Access granted for ${src.label || src.id}`);
+    return b;
+  }
+  return button('Grant Full Disk Access…', 'secondary', () => onRequestSource(src.id));
+}
+
 function renderDbRow(li, checkbox, src) {
   const info = availabilityById[src.id];
   if (info && info.available) {
+    // Access granted: the include checkbox is on and the FDA control shows the green ✓ confirmation.
     checkbox.checked = true;
-    li.append(badge('ready', 'ok'));
+    li.append(fdaControl(src, true));
     return;
   }
 
@@ -91,9 +108,8 @@ function renderDbRow(li, checkbox, src) {
     return;
   }
 
-  // FDA gate (DB present but unreadable, or iMessage). Offer a click that jumps to the FDA pane.
-  li.append(badge('needs Full Disk Access', 'warn'));
-  li.append(button('Grant Full Disk Access…', 'secondary', () => onRequestSource(src.id)));
+  // FDA gate (DB present but unreadable, or iMessage): the actionable grant button, no status badge.
+  li.append(fdaControl(src, false));
 }
 
 /**

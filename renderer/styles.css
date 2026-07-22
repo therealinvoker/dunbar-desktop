@@ -455,6 +455,19 @@ body {
   color: var(--c-ink);
 }
 
+/* Granted state for the per-source Full Disk Access control: a GREEN, non-actionable confirmation
+   using the shared sage 'ok' tokens (mirrors .badge.ok). Stays full-strength while disabled so the
+   ✓ reads clearly in light + dark. */
+.btn.ok,
+.btn.ok:disabled {
+  background: transparent;
+  border: 1px solid var(--c-sage);
+  color: var(--c-sage-ink);
+  cursor: default;
+  filter: none;
+  opacity: 1;
+}
+
 .status {
   color: var(--c-muted);
 }
