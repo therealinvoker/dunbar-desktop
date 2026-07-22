@@ -375,15 +375,38 @@ refreshAvailability();
     });
   }
 
-  function pollActiveRoute() {
+  // Guest→host: the last Connect-Sync open-request counter we've acted on. The app (guest) bumps
+  // `window.__dunbarConnectSyncRequests` from Settings ▸ Connect sources; when it climbs past this we
+  // open the overlay. Reset to 0 on each (re)load so a fresh guest window (counter back at 0) still
+  // triggers — see the dom-ready handler.
+  let lastConnectReq = 0;
+
+  // Single guest poll: read the current route (for top-bar highlight) AND the Connect-Sync open
+  // request in one round-trip. Opening Connect & Sync now lives ONLY here (Settings-driven) and in
+  // no top-bar button.
+  function pollGuestState() {
     if (!appWebview || !appWebviewReady) return;
     appWebview
-      .executeJavaScript('window.__dunbarPathname || (location && location.pathname) || ""')
-      .then(highlightActive)
+      .executeJavaScript(
+        '({ path: (window.__dunbarPathname || (location && location.pathname) || ""),' +
+          ' connectReq: (window.__dunbarConnectSyncRequests || 0) })',
+      )
+      .then((state) => {
+        if (!state) return;
+        highlightActive(state.path);
+        if (typeof state.connectReq === 'number' && state.connectReq > lastConnectReq) {
+          lastConnectReq = state.connectReq;
+          openConnect();
+        }
+      })
       .catch(() => {});
   }
 
   // ── Connect & Sync overlay ──────────────────────────────────────────────────────
+  // The overlay is the single connect/sync surface (sources + Full Disk Access + QR/LAN full-DB
+  // sync). It is opened only from the app's Settings ▸ Connect sources via the guest→host counter
+  // above — there is no top-bar button anymore. It's still dismissible via the close button,
+  // backdrop, or Escape.
   const overlay = document.getElementById('connect-overlay');
   function openConnect() {
     overlay.hidden = false;
@@ -392,7 +415,9 @@ refreshAvailability();
   function closeConnect() {
     overlay.hidden = true;
   }
-  document.getElementById('open-connect').addEventListener('click', openConnect);
+  // Host-side hook so the DUNBAR_OVERLAY QA screenshot path (main.js) can open the overlay now that
+  // there's no button to click. Not part of the normal UX — Settings ▸ Connect sources is the entry.
+  window.__dunbarOpenConnect = openConnect;
   document.getElementById('close-connect').addEventListener('click', closeConnect);
   document.getElementById('overlay-backdrop').addEventListener('click', closeConnect);
   document.addEventListener('keydown', (e) => {
@@ -430,7 +455,10 @@ refreshAvailability();
       if (loading) loading.remove();
       appWebview = wv;
       appWebviewReady = true;
-      pollActiveRoute();
+      // A fresh/reloaded guest window starts its request counter at 0; reset our watermark so the
+      // next Settings tap (counter → 1) is seen as new even after a full-DB-sync reload.
+      lastConnectReq = 0;
+      pollGuestState();
     });
     wv.addEventListener('did-fail-load', (e) => {
       if (loading) loading.textContent = `App view failed to load (${e.errorCode}). Is the build present?`;
@@ -440,6 +468,6 @@ refreshAvailability();
   }
   mountAppView();
 
-  // Poll the webview's route so the top-bar highlight tracks in-app navigation too.
-  setInterval(pollActiveRoute, 700);
+  // Poll the guest for its route (top-bar highlight) and any Connect & Sync open request from Settings.
+  setInterval(pollGuestState, 700);
 })();

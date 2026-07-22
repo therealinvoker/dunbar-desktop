@@ -20,11 +20,13 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <!-- Unified shell: the Electron top bar IS the app's primary nav (icons drive the embedded app
-         view via a postMessage/executeJavaScript bridge). Connect & Sync opens as an overlay. -->
-    <nav class="topnav">
+    <!-- Unified shell: a LEFT sidebar IS the app's primary nav (items drive the embedded app view via
+         a postMessage/executeJavaScript bridge); the app view fills the region to its right. Connect
+         & Sync is reached ONLY from the app's Settings ▸ Connect sources (guest→host bridge) and opens
+         as the overlay below — there is no nav item / button for it. -->
+    <nav class="sidenav">
       <div class="brand"><span class="brand-dot"></span> Dunbar</div>
-      <div class="topnav-tabs" role="tablist" aria-label="Primary">
+      <div class="sidenav-items" role="tablist" aria-label="Primary">
         <button class="navtab" type="button" data-name="circles" data-route="/(tabs)/circles" aria-label="Circles">
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
             <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="1.6" />
@@ -56,10 +58,8 @@
           <span>Settings</span>
         </button>
       </div>
-      <div class="topnav-right">
-        <button id="open-connect" class="btn small ghost" type="button">Connect &amp; Sync</button>
-      </div>
     </nav>
+
 
     <div id="views">
       <!-- The real dunbar-app UI (Expo Web) — <webview> is injected by renderer.js so it can attach

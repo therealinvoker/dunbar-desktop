@@ -19,28 +19,29 @@ body {
 
 body {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
 }
 
-/* ── Unified shell: one window, top nav, two swappable panes ─────────────────── */
+/* ── Unified shell: one window, LEFT sidebar nav + the app view filling the region to its right ── */
 
-.topnav {
-  display: flex;
-  align-items: center;
-  gap: var(--space-lg);
-  /* Extra left padding clears the macOS traffic-light buttons (titleBarStyle: hiddenInset). */
-  padding: var(--space-sm) var(--space-lg);
-  padding-left: 84px;
-  background: var(--c-surface);
-  border-bottom: 1px solid var(--c-border-strong);
+.sidenav {
   flex: 0 0 auto;
-  /* Let the empty nav area drag the frameless-ish window; interactive controls opt out below. */
+  width: 188px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  padding: var(--space-lg) var(--space-md);
+  /* Extra top padding clears the macOS traffic-light buttons (titleBarStyle: hiddenInset) so the
+     red/yellow/green controls stay visible and clickable above the wordmark. */
+  padding-top: 44px;
+  background: var(--c-surface);
+  border-right: 1px solid var(--c-border-strong);
+  /* Let the empty sidebar area drag the frameless-ish window; interactive controls opt out below. */
   -webkit-app-region: drag;
 }
 
-.topnav .navtab,
-.topnav .brand,
-.topnav-right {
+.sidenav .navtab,
+.sidenav .brand {
   -webkit-app-region: no-drag;
 }
 
@@ -48,8 +49,9 @@ body {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
+  padding: 0 var(--space-sm);
   font-family: var(--font-serif);
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--c-ink);
 }
@@ -61,25 +63,27 @@ body {
   background: var(--c-accent);
 }
 
-/* Primary nav: the app's tab-bar icons hoisted into the Electron top bar. Clicking drives the
-   embedded app view (via the DesktopNavBridge in the webview). */
-.topnav-tabs {
+/* Primary nav: the app's tab items in the Electron left sidebar. Clicking drives the embedded app
+   view (via the DesktopNavBridge in the webview); the active item tracks window.__dunbarPathname. */
+.sidenav-items {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--space-xs);
 }
 
 .navtab {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-sm);
+  width: 100%;
   border: 1px solid transparent;
   background: transparent;
-  border-radius: var(--radius-pill);
-  padding: 6px var(--space-md);
-  font: 600 13px/1 var(--font-sans);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md);
+  font: 600 14px/1 var(--font-sans);
   color: var(--c-muted);
   cursor: pointer;
+  text-align: left;
 }
 
 .navtab svg {
@@ -89,6 +93,7 @@ body {
 
 .navtab:hover {
   color: var(--c-ink);
+  background: var(--c-surface-alt);
 }
 
 .navtab.active {
@@ -97,17 +102,10 @@ body {
   border-color: var(--c-accent-soft);
 }
 
-/* Push the Connect & Sync affordance to the far right of the top bar. */
-.topnav-right {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-}
-
 #views {
   position: relative;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -121,7 +119,8 @@ body {
   display: none;
 }
 
-/* The embedded app view fills the FULL width and height of the pane under the nav (no letterbox). */
+/* The embedded app view fills the FULL width and height of the region right of the sidebar (no
+   letterbox). */
 #view-app {
   overflow: hidden;
   background: var(--c-bg);

@@ -130,7 +130,7 @@ function createWindow() {
         try {
           if (process.env.DUNBAR_OVERLAY) {
             await mainWindow.webContents.executeJavaScript(
-              "document.getElementById('open-connect').click()",
+              'window.__dunbarOpenConnect && window.__dunbarOpenConnect()',
             );
             await new Promise((r) => setTimeout(r, 600));
           }
