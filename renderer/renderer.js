@@ -2,9 +2,14 @@
 
 // Renderer: pure UI. All privileged work happens in main via the `window.dunbar` bridge.
 
-// The four sources the checklist shows. iMessage + WhatsApp read a local DB (Phase 1); Instagram +
-// Facebook are `archive` sources — the user picks a Meta "Download Your Information" ZIP/folder
-// (Phase 2). Archive rows carry short guided steps for the "Request my data" flow.
+// Every source the checklist shows, all inside the one "Import from this Mac" card:
+//   - `db`         iMessage + WhatsApp read a local DB (Phase 1), Full-Disk-Access-gated.
+//   - `archive`    Instagram + Facebook — the user picks a Meta "Download Your Information" ZIP/folder
+//                  (Phase 2). Archive rows carry short guided steps for the "Request my data" flow.
+//   - `contacts`   this Mac's AddressBook (Full-Disk-Access-gated like the DB sources).
+//   - `spreadsheet` a CSV the user exported elsewhere — needs a file pick before it can be included.
+//   - `soon`       Email + Calendar — present but disabled ("Coming soon"): there's no clean desktop
+//                  reader for either yet, so they're visible/not-functional (mirrors mobile).
 const CATALOG = [
   { id: 'imessage', label: 'iMessage / SMS', kind: 'db' },
   { id: 'whatsapp', label: 'WhatsApp', kind: 'db' },
@@ -21,8 +26,37 @@ const CATALOG = [
     label: 'Facebook',
     kind: 'archive',
     steps:
-      'Request my data → Facebook Accounts Center → Download your information. ' +
-      'Pick Messages, set format to JSON (not HTML) and date range to All time, then request.',
+      'Request my data → Facebook Settings & privacy → Accounts Center → Your information and ' +
+      'permissions → Download your information. Pick Messages, set format to JSON (not HTML) and ' +
+      'date range to All time, then request.',
+  },
+  {
+    id: 'contacts',
+    label: 'Contacts',
+    kind: 'contacts',
+    steps:
+      'Reads the names, phone numbers, emails and photos in your Mac’s Contacts app. Uses the same ' +
+      'Full Disk Access you grant above; nothing leaves your Mac.',
+  },
+  {
+    id: 'spreadsheet',
+    label: 'Spreadsheet',
+    kind: 'spreadsheet',
+    steps:
+      'Import a .csv you exported from another app (columns like name, email, phone, birthday, ' +
+      'mailing address, notes). Have an Excel file? Save it as CSV first.',
+  },
+  {
+    id: 'email',
+    label: 'Email',
+    kind: 'soon',
+    steps: 'Pull contacts from the people you email most. Coming soon to desktop.',
+  },
+  {
+    id: 'calendar',
+    label: 'Calendar',
+    kind: 'soon',
+    steps: 'Pull contacts from the people you meet with. Coming soon to desktop.',
   },
 ];
 
@@ -42,10 +76,6 @@ const els = {
   fdaIndicator: document.getElementById('fda-indicator'),
   fdaGrant: document.getElementById('fda-grant'),
   fdaNote: document.getElementById('fda-note'),
-  importContacts: document.getElementById('import-contacts'),
-  contactsStatus: document.getElementById('contacts-status'),
-  importSpreadsheet: document.getElementById('import-spreadsheet'),
-  spreadsheetStatus: document.getElementById('spreadsheet-status'),
 };
 
 // The embedded app <webview>, shared across the shell so the full-DB sync can reload it after a
@@ -75,6 +105,14 @@ async function refreshFda() {
 }
 // platform -> { count } for a picked+parsed archive (Instagram/Facebook).
 const pickedArchives = {};
+// The CSV the user picked for the Spreadsheet row, folded into the batch on "Import to Dunbar":
+// { csv } once chosen, else null. Kept in module state so it survives a renderSources() re-render.
+let pickedSpreadsheet = null;
+// User selection for the checkbox-only sources that carry no availability probe. Persisted across
+// re-renders (focus re-probe rebuilds the rows) so a manual check isn't lost: Contacts (opt-in) and
+// Spreadsheet (auto-selected the moment a file is chosen).
+let contactsSelected = false;
+let spreadsheetSelected = false;
 
 function badge(text, kind) {
   const span = document.createElement('span');
@@ -190,16 +228,41 @@ async function onRequestSource(id) {
 }
 
 /**
- * Enable the "Import to Dunbar" action once at least one source is readable / an archive is picked.
- * "Mirror to my phone" is NOT gated on sources — it serves the live app database (Phase 2 full-DB
- * sync), which always exists — so it stays enabled.
+ * Enable the "Import to Dunbar" action once at least one row is actually SELECTED — i.e. any enabled
+ * checkbox in the list is checked (DB sources auto-check when ready, archives/spreadsheet check once a
+ * file is picked, Contacts is a manual opt-in). Disabled/"Coming soon" rows can't be checked, so they
+ * never count. This drives the single batch import across every source in the card.
  */
 function setActionsEnabled() {
-  const anyReady =
-    Object.values(availabilityById).some((s) => s.available) ||
-    Object.keys(pickedArchives).length > 0;
-  els.importMac.disabled = !anyReady;
-  return anyReady;
+  const anySelected = [...els.sourceList.querySelectorAll('input[type="checkbox"]')].some(
+    (c) => c.checked && !c.disabled,
+  );
+  els.importMac.disabled = !anySelected;
+  return anySelected;
+}
+
+/**
+ * A right-aligned controls group for the header row: the action buttons FIRST, then the status
+ * badge(s). Buttons sit BESIDE the badge (no longer stacked below it). Returns the group so extra
+ * badges (e.g. the HTML-export nudge) can be appended by the caller.
+ */
+function controlsGroup(buttons, badges) {
+  const group = document.createElement('div');
+  group.className = 'source-controls';
+  for (const b of buttons) group.append(b);
+  for (const b of badges) group.append(b);
+  return group;
+}
+
+/** The full-width guided-steps line that sits below the header row (spans the whole card). */
+function stepsBody(text) {
+  const steps = document.createElement('p');
+  steps.className = 'steps';
+  steps.textContent = text;
+  const wrap = document.createElement('div');
+  wrap.className = 'archive-body';
+  wrap.append(steps);
+  return wrap;
 }
 
 function renderArchiveRow(li, checkbox, src) {
@@ -207,35 +270,83 @@ function renderArchiveRow(li, checkbox, src) {
   const picked = pickedArchives[src.id];
   checkbox.disabled = !picked; // can't include until a valid archive is parsed
   checkbox.checked = Boolean(picked);
-  // A parsed archive only lands in `pickedArchives` when count > 0 (empty archives are rejected in
-  // onPickArchive), so a picked archive is always a success → green 'ok' badge (sage token). Nothing
-  // picked yet stays neutral. Errors surface in the status line / the separate HTML-warn badge below.
-  li.append(
-    picked
-      ? badge(`${picked.count} people from archive`, 'ok')
-      : badge('no archive yet'),
-  );
+
+  // Action row order (left → right): "Request my data" | "I have the ZIP" | status badge. The ZIP
+  // button sits BESIDE the badge on the same right-aligned header row instead of stacked below it.
+  const badges = [
+    // A parsed archive only lands in `pickedArchives` when count > 0 (empty archives are rejected in
+    // onPickArchive), so a picked archive is always a success → green 'ok' badge (sage token).
+    picked ? badge(`${picked.count} people from archive`, 'ok') : badge('no archive yet'),
+  ];
   // Meta's DEFAULT export is HTML; it imports but is parsed best-effort. Nudge toward JSON.
   if (picked && picked.format === 'html') {
-    li.append(badge('HTML export — JSON is more reliable', 'warn'));
+    badges.push(badge('HTML export — JSON is more reliable', 'warn'));
   }
-
-  const actions = document.createElement('div');
-  actions.className = 'source-actions';
-  actions.append(
-    button('I have the ZIP', 'secondary', () => onPickArchive(src.id)),
-    button('Request my data', 'ghost', () => window.dunbar.openExportUrl(src.id)),
+  li.append(
+    controlsGroup(
+      [
+        button('Request my data', 'ghost', () => window.dunbar.openExportUrl(src.id)),
+        button('I have the ZIP', 'secondary', () => onPickArchive(src.id)),
+      ],
+      badges,
+    ),
   );
 
-  const steps = document.createElement('p');
-  steps.className = 'steps';
-  steps.textContent = src.steps;
+  // Full-width guided steps below the header row.
+  li.append(stepsBody(src.steps));
+}
 
-  // Archive rows stack the header row above the actions + guided steps.
-  const wrap = document.createElement('div');
-  wrap.className = 'archive-body';
-  wrap.append(actions, steps);
-  li.append(wrap);
+/**
+ * Contacts row — this Mac's AddressBook, Full-Disk-Access-gated like the DB sources, so it locks with
+ * them when FDA isn't granted. There's no cheap availability probe, so it's a plain opt-in checkbox
+ * (the import reports the real count). Its selection is folded into the "Import to Dunbar" batch.
+ */
+function renderContactsRow(li, checkbox, src) {
+  li.classList.add('archive');
+  if (!fdaGranted) {
+    li.classList.add('locked');
+    checkbox.checked = false;
+    checkbox.disabled = true;
+    li.append(controlsGroup([], [badge('Locked')]));
+    li.append(stepsBody(src.steps));
+    return;
+  }
+  checkbox.disabled = false;
+  checkbox.checked = contactsSelected;
+  li.append(controlsGroup([], [badge('Your Mac’s address book')]));
+  li.append(stepsBody(src.steps));
+}
+
+/**
+ * Spreadsheet row — a CSV the user exported elsewhere. Unlike the other rows it needs a FILE before it
+ * can be imported, so the checkbox stays disabled until "Choose a CSV…" picks one; picking auto-selects
+ * it (mirrors the archive "I have the ZIP" affordance). Not FDA-gated (it's a user-picked file). The
+ * picked CSV is folded into the "Import to Dunbar" batch alongside the other selected sources.
+ */
+function renderSpreadsheetRow(li, checkbox, src) {
+  li.classList.add('archive');
+  checkbox.disabled = !pickedSpreadsheet; // can't include until a file is chosen
+  checkbox.checked = Boolean(pickedSpreadsheet) && spreadsheetSelected;
+  li.append(
+    controlsGroup(
+      [button('Choose a CSV…', 'secondary', onPickSpreadsheet)],
+      [pickedSpreadsheet ? badge('CSV chosen ✓', 'ok') : badge('no file chosen')],
+    ),
+  );
+  li.append(stepsBody(src.steps));
+}
+
+/**
+ * "Coming soon" row (Email, Calendar) — present but disabled. There's no clean desktop importer for
+ * either yet (no Mac Calendar-store reader wired; email is interest-only on mobile), so we render the
+ * row visibly non-functional rather than stub a fake import. Checkbox is disabled → never counts.
+ */
+function renderSoonRow(li, checkbox, src) {
+  li.classList.add('archive', 'disabled');
+  checkbox.checked = false;
+  checkbox.disabled = true;
+  li.append(controlsGroup([], [badge('Coming soon')]));
+  li.append(stepsBody(src.steps));
 }
 
 function renderSources() {
@@ -258,6 +369,9 @@ function renderSources() {
     li.append(checkbox, label);
 
     if (src.kind === 'archive') renderArchiveRow(li, checkbox, src);
+    else if (src.kind === 'contacts') renderContactsRow(li, checkbox, src);
+    else if (src.kind === 'spreadsheet') renderSpreadsheetRow(li, checkbox, src);
+    else if (src.kind === 'soon') renderSoonRow(li, checkbox, src);
     else renderDbRow(li, checkbox, src);
 
     els.sourceList.append(li);
@@ -276,6 +390,12 @@ function selectedArchives() {
   return [...els.sourceList.querySelectorAll('input[data-kind="archive"]')]
     .filter((c) => c.checked && !c.disabled)
     .map((c) => c.dataset.sourceId);
+}
+
+/** Whether a given source id's checkbox is currently checked AND enabled. */
+function isSourceChecked(id) {
+  const cb = document.getElementById(`src-${id}`);
+  return Boolean(cb && cb.checked && !cb.disabled);
 }
 
 async function onPickArchive(platform) {
@@ -302,6 +422,31 @@ async function onPickArchive(platform) {
   }
 }
 
+// Pick a CSV the user exported elsewhere. Unlike an import-on-click, this only STAGES the file: we
+// keep its text in `pickedSpreadsheet` and auto-select the row, so it's folded into the batch when the
+// user presses "Import to Dunbar" (reconciling the checkbox pattern with the required file selection).
+async function onPickSpreadsheet() {
+  els.status.textContent = 'Choosing a spreadsheet…';
+  try {
+    const res = await window.dunbar.pickSpreadsheet();
+    if (!res || res.canceled) {
+      els.status.textContent = '';
+      return;
+    }
+    if (res.error) {
+      els.status.textContent = `Couldn’t read that file: ${res.error}`;
+      return;
+    }
+    pickedSpreadsheet = { csv: res.csv };
+    spreadsheetSelected = true;
+    els.status.textContent = 'Spreadsheet ready — it’ll import when you press Import to Dunbar.';
+    renderSources();
+    setActionsEnabled();
+  } catch (err) {
+    els.status.textContent = `Couldn’t read that file: ${err && err.message ? err.message : err}`;
+  }
+}
+
 async function refreshAvailability() {
   try {
     const sources = await window.dunbar.checkSources();
@@ -318,24 +463,28 @@ async function refreshAvailability() {
   }
 }
 
-function renderCounts(result) {
-  els.counts.replaceChildren();
+/** Append a single free-text line to the counts list (shared by Mac sources + Contacts/Spreadsheet). */
+function appendCountLine(text) {
+  const li = document.createElement('li');
+  li.textContent = text;
+  els.counts.append(li);
+}
+
+// Append the per-source count lines for a Mac import (DB + archive sources) plus its people/rows
+// total. Does NOT clear the list — the caller clears once so Contacts/Spreadsheet lines can follow.
+function appendMacCounts(result) {
   const labelFor = (id) => (CATALOG.find((s) => s.id === id) || {}).label || id;
   for (const s of result.perSource) {
-    const li = document.createElement('li');
     if (s.fromArchive) {
       const note = s.format === 'html' ? ' (HTML export — JSON is more reliable)' : '';
-      li.textContent = `${labelFor(s.id)}: ${s.count} people from archive${note}`;
+      appendCountLine(`${labelFor(s.id)}: ${s.count} people from archive${note}`);
     } else if (s.available) {
-      li.textContent = `${labelFor(s.id)}: ${s.count} 1:1 handles`;
+      appendCountLine(`${labelFor(s.id)}: ${s.count} 1:1 handles`);
     } else {
-      li.textContent = `${labelFor(s.id)}: unavailable, skipped`;
+      appendCountLine(`${labelFor(s.id)}: unavailable, skipped`);
     }
-    els.counts.append(li);
   }
-  const total = document.createElement('li');
-  total.textContent = `→ ${result.people} people (${result.rows} rows).`;
-  els.counts.append(total);
+  appendCountLine(`→ ${result.people} people (${result.rows} rows) from Mac sources.`);
 }
 
 // Show the scannable QR only. The QR image (result.qrDataUrl) still ENCODES the full
@@ -353,60 +502,6 @@ function renderHandoff(result) {
   }
 }
 
-// PRIMARY desktop action: read the selected Mac sources and import them straight into THIS app's DB.
-// The host reads + merges via the helper (import-from-mac) and hands the CSV text to the embedded app
-// (guest __dunbarImportCsv → importCsvText), then reloads the app view so Circles/Today reflect it.
-// No QR, no phone — the desktop reads the Mac directly.
-async function onImportFromMac() {
-  const enabled = selectedDbSources();
-  const archives = selectedArchives();
-  if (enabled.length === 0 && archives.length === 0) {
-    els.status.textContent = 'Select at least one source or pick an archive.';
-    return;
-  }
-  if (!appWebview || !appWebviewReady) {
-    els.status.textContent = 'The app view is still loading — try again in a moment.';
-    return;
-  }
-  els.importMac.disabled = true;
-  els.status.textContent = 'Reading this Mac and importing into Dunbar…';
-  try {
-    const result = await window.dunbar.importFromMac({ enabled, archives });
-    renderCounts(result);
-    // Hand the merged CSV to the embedded app to run the exact same import pipeline the phone uses,
-    // then await its {added, updated}. The guest bridge returns the promise; executeJavaScript resolves
-    // with its value.
-    const csvLiteral = JSON.stringify(result.csv);
-    const imported = await appWebview.executeJavaScript(
-      `window.__dunbarImportCsv ? window.__dunbarImportCsv(${csvLiteral}) : null`,
-    );
-    if (imported && (imported.added || imported.updated)) {
-      els.status.textContent = `Imported ✓ — ${imported.added} added, ${imported.updated} updated. Refreshing…`;
-      reloadAppView();
-    } else if (imported) {
-      els.status.textContent = 'Imported ✓ — no new people (already up to date).';
-    } else {
-      els.status.textContent = 'Read this Mac, but the app view import bridge wasn’t ready.';
-    }
-  } catch (err) {
-    els.status.textContent = `Import failed: ${err && err.message ? err.message : err}`;
-  } finally {
-    els.importMac.disabled = false;
-  }
-}
-
-// ── Contacts & spreadsheet: independent per-row imports (not part of the checkbox batch above) ─────
-// Both feed the embedded app the SAME way onImportFromMac does — hand a CSV string to the guest's
-// __dunbarImportCsv bridge (→ importCsvText → the on-device spreadsheet parser) and await its
-// {added, updated}. Keeping this in one helper means Contacts + Spreadsheet reuse the exact import
-// path with no forked logic.
-
-/** Set a per-row status badge's text + tone ('ok' green / 'warn' amber / neutral when kind omitted). */
-function setRowStatus(el, text, kind) {
-  el.className = `badge${kind ? ' ' + kind : ''}`;
-  el.textContent = text;
-}
-
 /** Hand CSV text to the embedded app's import bridge; resolves to its {added, updated} or null. */
 function importCsvIntoApp(csv) {
   const csvLiteral = JSON.stringify(csv);
@@ -415,70 +510,82 @@ function importCsvIntoApp(csv) {
   );
 }
 
-/** Format the guest import result onto a row's status badge (shared by Contacts + Spreadsheet). */
-function reportRowImport(statusEl, imported, emptyMessage) {
-  if (imported && (imported.added || imported.updated)) {
-    setRowStatus(statusEl, `Imported ✓ — ${imported.added} added, ${imported.updated} updated`, 'ok');
-    reloadAppView();
-  } else if (imported) {
-    setRowStatus(statusEl, emptyMessage, 'ok');
-  } else {
-    setRowStatus(statusEl, 'Read it, but the app import bridge wasn’t ready — try again.', 'warn');
-  }
-}
-
-// Read this Mac's Contacts (AddressBook) and import them straight into Dunbar. AddressBook is
-// Full-Disk-Access-gated, so an empty result almost always means FDA isn't granted — say so.
-async function onImportContacts() {
-  if (!appWebview || !appWebviewReady) {
-    setRowStatus(els.contactsStatus, 'The app view is still loading — try again in a moment.', 'warn');
+// PRIMARY desktop action: read EVERY selected source in the card and import them together into THIS
+// app's DB. DB + archive sources are read+merged by the host (import-from-mac) into one CSV; Contacts
+// (AddressBook) and the picked Spreadsheet each produce their own CSV. Every CSV is fed to the embedded
+// app via the SAME guest bridge (__dunbarImportCsv → importCsvText) and the {added, updated} counts are
+// summed. The app view reloads once at the end so Circles/Today reflect the whole batch. No QR, no
+// phone — the desktop reads the Mac directly.
+async function onImportFromMac() {
+  const enabled = selectedDbSources();
+  const archives = selectedArchives();
+  const wantContacts = isSourceChecked('contacts');
+  const wantSpreadsheet = isSourceChecked('spreadsheet') && Boolean(pickedSpreadsheet);
+  if (enabled.length === 0 && archives.length === 0 && !wantContacts && !wantSpreadsheet) {
+    els.status.textContent = 'Select at least one source, pick an archive or choose a CSV.';
     return;
   }
-  els.importContacts.disabled = true;
-  setRowStatus(els.contactsStatus, 'Reading your contacts…');
-  try {
-    const res = await window.dunbar.importContacts();
-    if (!res || !res.count) {
-      setRowStatus(
-        els.contactsStatus,
-        'No contacts found — grant Full Disk Access above, then relaunch and try again.',
-        'warn',
-      );
-      return;
-    }
-    const imported = await importCsvIntoApp(res.csv);
-    reportRowImport(els.contactsStatus, imported, `Imported ✓ — ${res.count} already up to date.`);
-  } catch (err) {
-    setRowStatus(els.contactsStatus, `Import failed: ${err && err.message ? err.message : err}`, 'warn');
-  } finally {
-    els.importContacts.disabled = false;
-  }
-}
-
-// Pick a CSV the user exported elsewhere and fold it into Dunbar via the same import bridge.
-async function onImportSpreadsheet() {
   if (!appWebview || !appWebviewReady) {
-    setRowStatus(els.spreadsheetStatus, 'The app view is still loading — try again in a moment.', 'warn');
+    els.status.textContent = 'The app view is still loading — try again in a moment.';
     return;
   }
-  els.importSpreadsheet.disabled = true;
+  els.importMac.disabled = true;
+  els.status.textContent = 'Reading this Mac and importing into Dunbar…';
+  els.counts.replaceChildren();
+  let added = 0;
+  let updated = 0;
+  let anyBridge = false;
   try {
-    const res = await window.dunbar.pickSpreadsheet();
-    if (!res || res.canceled) {
-      setRowStatus(els.spreadsheetStatus, 'CSV — name, email, phone, birthday, notes');
-      return;
+    // 1. DB + archive sources — read + merged by the host into one CSV, then imported.
+    if (enabled.length > 0 || archives.length > 0) {
+      const result = await window.dunbar.importFromMac({ enabled, archives });
+      appendMacCounts(result);
+      const imported = await importCsvIntoApp(result.csv);
+      if (imported) {
+        anyBridge = true;
+        added += imported.added || 0;
+        updated += imported.updated || 0;
+      }
     }
-    if (res.error) {
-      setRowStatus(els.spreadsheetStatus, `Couldn’t read that file: ${res.error}`, 'warn');
-      return;
+    // 2. Contacts (AddressBook) — its own CSV via the same import bridge. FDA-gated, so an empty
+    //    result almost always means FDA isn't granted.
+    if (wantContacts) {
+      const res = await window.dunbar.importContacts();
+      if (res && res.count) {
+        const imported = await importCsvIntoApp(res.csv);
+        if (imported) {
+          anyBridge = true;
+          added += imported.added || 0;
+          updated += imported.updated || 0;
+        }
+        appendCountLine(`Contacts: ${res.count} from your Mac’s address book`);
+      } else {
+        appendCountLine('Contacts: none found — grant Full Disk Access above, then relaunch');
+      }
     }
-    setRowStatus(els.spreadsheetStatus, 'Importing…');
-    const imported = await importCsvIntoApp(res.csv);
-    reportRowImport(els.spreadsheetStatus, imported, 'Imported ✓ — no new people (already up to date).');
+    // 3. Spreadsheet — the CSV the user staged earlier via "Choose a CSV…".
+    if (wantSpreadsheet) {
+      const imported = await importCsvIntoApp(pickedSpreadsheet.csv);
+      if (imported) {
+        anyBridge = true;
+        added += imported.added || 0;
+        updated += imported.updated || 0;
+      }
+      appendCountLine('Spreadsheet: imported the chosen CSV');
+    }
+
+    if (!anyBridge) {
+      els.status.textContent = 'Read this Mac, but the app view import bridge wasn’t ready.';
+    } else if (added || updated) {
+      els.status.textContent = `Imported ✓ — ${added} added, ${updated} updated. Refreshing…`;
+      reloadAppView();
+    } else {
+      els.status.textContent = 'Imported ✓ — no new people (already up to date).';
+    }
   } catch (err) {
-    setRowStatus(els.spreadsheetStatus, `Import failed: ${err && err.message ? err.message : err}`, 'warn');
+    els.status.textContent = `Import failed: ${err && err.message ? err.message : err}`;
   } finally {
-    els.importSpreadsheet.disabled = false;
+    els.importMac.disabled = false;
   }
 }
 
@@ -542,10 +649,17 @@ window.dunbar.onHandoffDone(({ reason }) => {
 });
 
 els.importMac.addEventListener('click', onImportFromMac);
-// Contacts + Spreadsheet are independent one-click imports (their own action buttons), not part of
-// the source-checkbox batch that "Import to Dunbar" drives.
-els.importContacts.addEventListener('click', onImportContacts);
-els.importSpreadsheet.addEventListener('click', onImportSpreadsheet);
+// Delegated: any checkbox toggle in the card updates the "Import to Dunbar" enabled state, and we
+// persist the user's manual selection for the probe-less rows (Contacts opt-in, Spreadsheet) so a
+// focus re-probe (which rebuilds the rows) doesn't drop it.
+els.sourceList.addEventListener('change', (e) => {
+  const cb = e.target;
+  if (cb && cb.dataset) {
+    if (cb.dataset.sourceId === 'contacts') contactsSelected = cb.checked;
+    if (cb.dataset.sourceId === 'spreadsheet') spreadsheetSelected = cb.checked;
+  }
+  setActionsEnabled();
+});
 // The QR now auto-starts on panel open; the only manual trigger is retrying after a failed start.
 els.syncRetry.addEventListener('click', () => startSyncDevices({ force: true }));
 

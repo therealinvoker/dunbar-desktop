@@ -98,7 +98,9 @@
           <main class="app">
             <p class="subtitle">
               Bring your history into Dunbar. Messages and WhatsApp are read locally on this Mac;
-              Instagram and Facebook import from a downloaded archive. Nothing leaves your Mac.
+              Instagram and Facebook import from a downloaded archive; your Mac’s Contacts and a CSV
+              you export elsewhere fold in too. Tick what you want and press Import to Dunbar —
+              nothing leaves your Mac.
             </p>
 
       <!-- Full Disk Access is reached inline from a locked Messages/WhatsApp row (the "Grant Full Disk
@@ -129,41 +131,9 @@
         <ul id="counts" class="counts"></ul>
       </section>
 
-      <!-- Contacts & spreadsheet — the desktop counterparts of the phone's Contacts and Spreadsheet
-           connectors. Each row imports on its OWN action (independent of the checkbox/Import-to-Dunbar
-           batch above): Contacts reads this Mac's address book; Spreadsheet folds in a CSV the user
-           exported elsewhere. Both feed the SAME on-device import the Mac→app handoff uses. -->
-      <section class="panel">
-        <h2>Contacts &amp; spreadsheet</h2>
-        <ul class="sources">
-          <li class="source archive" id="src-contacts">
-            <span class="label">Contacts</span>
-            <span id="contacts-status" class="badge">Your Mac’s address book</span>
-            <div class="archive-body">
-              <div class="source-actions">
-                <button id="import-contacts" class="btn small secondary" type="button">Import my contacts</button>
-              </div>
-              <p class="steps">
-                Reads the names, phone numbers, emails and photos in your Mac’s Contacts app. Uses the
-                same Full Disk Access you grant above; nothing leaves your Mac.
-              </p>
-            </div>
-          </li>
-          <li class="source archive" id="src-spreadsheet">
-            <span class="label">Spreadsheet</span>
-            <span id="spreadsheet-status" class="badge">CSV — name, email, phone, birthday, notes</span>
-            <div class="archive-body">
-              <div class="source-actions">
-                <button id="import-spreadsheet" class="btn small secondary" type="button">Choose a CSV…</button>
-              </div>
-              <p class="steps">
-                Import a .csv you exported from another app (columns like name, email, phone, birthday,
-                mailing address, notes). Have an Excel file? Save it as CSV first.
-              </p>
-            </div>
-          </li>
-        </ul>
-      </section>
+      <!-- Contacts, Spreadsheet, Email and Calendar now live INSIDE the "Import from this Mac" card
+           above as checkbox rows (injected by renderer.js from CATALOG), so they import together with
+           the other selected sources when "Import to Dunbar" is pressed. No separate panel. -->
 
       <!-- Sync devices — the SINGLE non-destructive device-to-device action. Combines both databases:
            unions people (deduped), keeps anyone deleted on either device hidden, and only asks about a

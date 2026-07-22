@@ -409,7 +409,8 @@ body {
   margin: 0;
 }
 
-/* Archive rows (Instagram/Facebook) stack a header row over the action buttons + guided steps. */
+/* Archive/contacts/spreadsheet rows put their controls on the header row and wrap the full-width
+   guided steps onto the line below. */
 .source.archive {
   flex-wrap: wrap;
 }
@@ -417,6 +418,24 @@ body {
 .archive-body {
   flex-basis: 100%;
   margin: var(--space-sm) 0 2px 27px; /* align under the label, past the checkbox */
+}
+
+/* Right-aligned controls group on the header row: action button(s) FIRST, then the status badge(s),
+   so buttons sit BESIDE the badge instead of stacked below it. `margin-left:auto` pushes the whole
+   group to the right edge of the row (past the label). Wraps gracefully on a narrow card. */
+.source-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-left: auto;
+}
+
+/* Badges inside the controls group are laid out by the group's flow — don't let the generic
+   `.source .badge { margin-left:auto }` shove them away from the buttons. */
+.source-controls .badge {
+  margin-left: 0;
 }
 
 .source-actions {
@@ -440,11 +459,12 @@ body {
   border-color: var(--c-accent);
 }
 
+/* Guided-steps copy spans the FULL card width (no clamp) so the whole instruction sentence shows on
+   its own line beneath the header row. */
 .steps {
   color: var(--c-muted);
   font-size: 12px;
   margin: var(--space-sm) 0 0;
-  max-width: 52ch;
 }
 
 .hint {
