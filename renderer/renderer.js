@@ -37,7 +37,18 @@ const els = {
   deeplink: document.getElementById('deeplink'),
   fdaPanel: document.getElementById('fda-panel'),
   openFda: document.getElementById('open-fda'),
+  fulldbLink: document.getElementById('fulldb-link'),
+  fulldbSync: document.getElementById('fulldb-sync'),
+  fulldbStatus: document.getElementById('fulldb-status'),
 };
+
+// The embedded app <webview>, shared across the shell so the full-DB sync can reload it after a
+// hydrate (assigned by initShell once the guest is dom-ready).
+let appWebview = null;
+let appWebviewReady = false;
+function reloadAppView() {
+  if (appWebview && appWebviewReady) appWebview.reload();
+}
 
 // id -> availability info from the last checkSources() probe (DB sources only).
 let availabilityById = {};
@@ -301,6 +312,30 @@ window.dunbar.onHandoffDone(({ reason }) => {
 els.sync.addEventListener('click', onSync);
 els.openFda.addEventListener('click', () => window.dunbar.openFullDiskAccess());
 
+// Phase 2 — full-DB sync (phone → desktop). Pull the phone's whole dunbar.db over the LAN using the
+// pasted dunbar:// link, hydrate the desktop's sql.js instance, then reload the app view so it shows
+// the phone's data. Distinct from the message-CSV path above (that serves FROM this Mac).
+async function onFullDbSync() {
+  const link = (els.fulldbLink.value || '').trim();
+  if (!link) {
+    els.fulldbStatus.textContent = 'Paste the dunbar:// link from your phone first.';
+    return;
+  }
+  els.fulldbSync.disabled = true;
+  els.fulldbStatus.textContent = 'Fetching database from your phone…';
+  try {
+    const result = await window.dunbar.syncFullDb({ link });
+    const { people, circles, touchpoints } = result.counts;
+    els.fulldbStatus.textContent = `Mirrored ✓ — ${people} people, ${circles} circles, ${touchpoints} touchpoints. Reloading…`;
+    reloadAppView();
+  } catch (err) {
+    els.fulldbStatus.textContent = `Sync failed: ${err && err.message ? err.message : err}`;
+  } finally {
+    els.fulldbSync.disabled = false;
+  }
+}
+els.fulldbSync.addEventListener('click', onFullDbSync);
+
 // Re-check readability when the user returns to the window (e.g. after granting FDA in Settings and
 // relaunching, or just tabbing back). This ONLY re-probes + updates the UI/guidance — it never opens
 // the FDA pane, so returning to the app can't trigger a settings-jump loop.
@@ -318,12 +353,10 @@ refreshAvailability();
 (function initShell() {
   const viewApp = document.getElementById('view-app');
   const navtabs = [...document.querySelectorAll('.navtab')];
-  let appWebview = null; // set once the <webview> is mounted + dom-ready
-  let webviewReady = false;
 
   // Drive the embedded app's router across the process boundary.
   function navigateApp(route) {
-    if (!appWebview || !webviewReady || !route) return;
+    if (!appWebview || !appWebviewReady || !route) return;
     const js = `window.dispatchEvent(new CustomEvent('dunbar:navigate', { detail: ${JSON.stringify(route)} }));`;
     appWebview.executeJavaScript(js).catch(() => {});
   }
@@ -343,7 +376,7 @@ refreshAvailability();
   }
 
   function pollActiveRoute() {
-    if (!appWebview || !webviewReady) return;
+    if (!appWebview || !appWebviewReady) return;
     appWebview
       .executeJavaScript('window.__dunbarPathname || (location && location.pathname) || ""')
       .then(highlightActive)
@@ -396,7 +429,7 @@ refreshAvailability();
     wv.addEventListener('dom-ready', () => {
       if (loading) loading.remove();
       appWebview = wv;
-      webviewReady = true;
+      appWebviewReady = true;
       pollActiveRoute();
     });
     wv.addEventListener('did-fail-load', (e) => {

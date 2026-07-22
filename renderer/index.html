@@ -132,6 +132,30 @@
           <code id="deeplink" class="deeplink"></code>
         </div>
       </section>
+
+      <!-- Phase 2 — full-DB sync (phone → desktop). Mirrors the phone's whole dunbar.db onto this
+           Mac: paste the dunbar:// link from the phone's Sync screen, pull the DB, hydrate. -->
+      <section class="panel">
+        <h2>Mirror from phone (full database)</h2>
+        <p class="hint">
+          Pull your phone's entire Dunbar database onto this Mac — circles, notes, touchpoints, and
+          settings. On your phone open <strong>Sync → Full database</strong>, then paste its
+          <code>dunbar://</code> link here. Both devices must be on the same Wi-Fi.
+        </p>
+        <div class="fulldb-row">
+          <input
+            id="fulldb-link"
+            class="fulldb-input"
+            type="text"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="dunbar://import?host=…&port=…&token=…&mode=fulldb"
+          />
+          <button id="fulldb-sync" class="btn primary" type="button">Mirror to this Mac</button>
+        </div>
+        <span id="fulldb-status" class="status" role="status" aria-live="polite"></span>
+      </section>
           </main>
         </div>
       </aside>

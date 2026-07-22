@@ -13,6 +13,7 @@ const helper = require('./lib/helper');
 const { FDA_SETTINGS_URL, FDA_SETTINGS_FALLBACK_URL, fdaDecision } = require('./lib/fda');
 const appdb = require('./lib/appdb');
 const { startAppServer } = require('./lib/appServer');
+const dbSync = require('./lib/dbSync');
 
 /** Serialize any thrown value (Error or not) into a readable string with stack when available. */
 function describeError(err) {
@@ -435,3 +436,18 @@ ipcMain.handle('sync-to-phone', async (_event, payload = {}) => {
 // Open the Full Disk Access settings pane so the guided panel's button actually helps. Reuses the
 // shared opener (specific FDA anchor → Privacy & Security root fallback).
 ipcMain.handle('open-full-disk-access', async () => Boolean(await openFullDiskAccessPane()));
+
+// Phase 2 — full-DB sync (phone → desktop). Fetch the phone's whole dunbar.db over the LAN using the
+// host/port/token from its QR, then re-hydrate the sql.js instance from those bytes (schema migrated
+// idempotently). The renderer reloads the app <webview> on success so the app view reflects the
+// phone's real circles/notes/touchpoints/settings. Errors reject with a readable message the overlay
+// shows verbatim.
+ipcMain.handle('sync-full-db', async (_event, params = {}) => {
+  // Accept either an explicit { host, port, token } or the raw `dunbar://…` link to parse.
+  const { host, port, token } = params.link
+    ? dbSync.parseHandoffLink(params.link)
+    : params;
+  const bytes = await dbSync.fetchFullDb({ host, port, token });
+  const counts = appdb.hydrateFromBytes(bytes);
+  return { ok: true, bytes: bytes.length, counts };
+});

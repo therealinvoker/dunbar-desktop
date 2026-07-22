@@ -408,6 +408,34 @@ body {
   gap: var(--space-md);
 }
 
+/* Phase 2 full-DB sync: paste-the-link row inside the Connect & Sync overlay. */
+.fulldb-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
+}
+
+.fulldb-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--c-surface-alt);
+  color: var(--c-ink);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  padding: 8px var(--space-md);
+  font: 13px/1.4 var(--font-mono, monospace);
+}
+
+.fulldb-input::placeholder {
+  color: var(--c-muted);
+}
+
+.fulldb-input:focus {
+  outline: none;
+  border-color: var(--c-accent-soft);
+}
+
 .btn {
   border: none;
   border-radius: var(--radius-sm);

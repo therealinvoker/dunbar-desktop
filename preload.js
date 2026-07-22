@@ -31,6 +31,13 @@ contextBridge.exposeInMainWorld('dunbar', {
   openFullDiskAccess: () => ipcRenderer.invoke('open-full-disk-access'),
 
   /**
+   * Phase 2 full-DB sync: fetch the phone's whole dunbar.db over the LAN ({ host, port, token }) and
+   * re-hydrate the desktop's sql.js instance from it → { ok, bytes, counts }. Rejects with a readable
+   * message on failure. The renderer reloads the app view on success.
+   */
+  syncFullDb: (payload) => ipcRenderer.invoke('sync-full-db', payload),
+
+  /**
    * Subscribe to handoff completion ('fetched' once the phone pulls the CSV, or 'timeout').
    * Returns an unsubscribe function.
    */
