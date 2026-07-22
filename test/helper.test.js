@@ -24,11 +24,46 @@ function buildFixtures() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar_desktop_test_'));
   const chatDb = path.join(tmp, 'chat.db');
   const whatsappDb = path.join(tmp, 'ChatStorage.sqlite');
+  const calendarDb = path.join(tmp, 'Calendar.sqlitedb');
   const abDb = path.join(tmp, 'ab', 'Sources', 'T', 'AddressBook-v22.abcddb');
   makeFixture.buildChatDb(chatDb);
   makeFixture.buildWhatsAppDb(whatsappDb);
+  makeFixture.buildCalendarDb(calendarDb);
   makeFixture.buildAddressbook(abDb);
-  return { tmp, chatDb, whatsappDb, abDb };
+  return { tmp, chatDb, whatsappDb, calendarDb, abDb };
+}
+
+// A mock imapflow-like client for the Email path: yields canned INBOX envelopes so buildEmailCsv can
+// be exercised end-to-end WITHOUT a real IMAP server. Passed as creds.clientFactory.
+function mockEmailClientFactory() {
+  return {
+    async connect() {},
+    async logout() {},
+    async list() {
+      return [{ path: 'INBOX' }];
+    },
+    async getMailboxLock() {
+      return { release() {} };
+    },
+    // eslint-disable-next-line require-yield
+    async *fetch() {
+      const msgs = [
+        {
+          date: new Date('2024-01-01T00:00:00Z'),
+          from: [{ address: 'alice@icloud.com' }],
+          to: [{ address: 'me@example.com' }],
+          cc: [],
+        },
+        {
+          date: new Date('2024-02-01T00:00:00Z'),
+          from: [{ address: 'zoe@example.com' }],
+          to: [{ address: 'me@example.com' }],
+          cc: [],
+        },
+      ];
+      for (const m of msgs) yield { envelope: m, internalDate: m.date };
+    },
+  };
 }
 
 test('checkSources reports both Phase-1 sources available against fixtures', () => {
@@ -42,6 +77,65 @@ test('checkSources reports both Phase-1 sources available against fixtures', () 
   assert.equal(byId.imessage.needsFullDiskAccess, false);
   // A readable source is never a driver error.
   assert.equal(byId.imessage.driverError, null);
+});
+
+test('checkSources reports Calendar available (green Ready) against a readable Calendar fixture', () => {
+  const { chatDb, whatsappDb, calendarDb } = buildFixtures();
+  const byId = Object.fromEntries(
+    helper.checkSources({ chatDb, whatsappDb, calendarDb }).map((s) => [s.id, s]),
+  );
+
+  // Calendar behaves like the other local-DB sources: readable fixture → available, no FDA hint.
+  assert.equal(byId.calendar.available, true);
+  assert.equal(byId.calendar.exists, true);
+  assert.equal(byId.calendar.needsFullDiskAccess, false);
+  assert.equal(byId.calendar.driverError, null);
+});
+
+test('runSync folds Calendar into the same merge/CSV as the other DB sources', async () => {
+  const { chatDb, whatsappDb, calendarDb, abDb } = buildFixtures();
+  const resolver = new ContactResolver([abDb]); // has "Alice Anderson" (alice@icloud.com)
+
+  const result = await helper.runSync({
+    enabled: ['imessage', 'calendar'],
+    opts: { chatDb, calendarDb, whatsappDb },
+    resolver,
+    timeoutMs: 10_000,
+  });
+
+  try {
+    const bySource = Object.fromEntries(result.perSource.map((s) => [s.id, s]));
+    assert.equal(bySource.calendar.available, true);
+    assert.ok(bySource.calendar.count >= 2); // Alice + Dana (+ Erin via Identity fallback)
+
+    const csv = fs.readFileSync(result.csvPath, 'utf8');
+    // Alice's email ties her Calendar co-attendance to her iMessage person → one row, both sources.
+    assert.ok(csv.includes('Alice Anderson'));
+    assert.ok(csv.includes('"imessage,calendar"'), 'Alice carries both imessage + calendar');
+  } finally {
+    try {
+      result.server.close();
+    } catch {
+      // already closed
+    }
+  }
+});
+
+test('buildEmailCsv reads IMAP headers via an injected client and tags rows source=email', async () => {
+  const { csv, count } = await helper.buildEmailCsv({
+    host: 'imap.example.com',
+    user: 'me@example.com',
+    password: 'app-specific-secret',
+    clientFactory: mockEmailClientFactory,
+  });
+
+  // Two correspondents (alice, zoe); self is never emitted.
+  assert.equal(count, 2);
+  assert.match(csv, /^name,phone,email,source,message_count,last_contacted_at,photo\r\n/);
+  assert.ok(csv.includes('alice@icloud.com'));
+  assert.ok(csv.includes('zoe@example.com'));
+  assert.ok(csv.includes('email'), 'rows tagged source=email');
+  assert.ok(!csv.includes('me@example.com'), 'the account owner is not a correspondent');
 });
 
 test('isNativeModuleError distinguishes a wrong-ABI addon load from data/permission errors', () => {

@@ -8,11 +8,20 @@
 //                  (Phase 2). Archive rows carry short guided steps for the "Request my data" flow.
 //   - `contacts`   this Mac's AddressBook (Full-Disk-Access-gated like the DB sources).
 //   - `spreadsheet` a CSV the user exported elsewhere — needs a file pick before it can be included.
-//   - `soon`       Email + Calendar — present but disabled ("Coming soon"): there's no clean desktop
-//                  reader for either yet, so they're visible/not-functional (mirrors mobile).
+//   - `email`      IMAP (headers-only, on-device): the user connects with server + email + an
+//                  app-specific password; staged in-session and folded into the batch import.
+//   - Calendar is a `db` source: it reads the local macOS Calendar store read-only (FDA-gated).
 const CATALOG = [
   { id: 'imessage', label: 'iMessage / SMS', kind: 'db' },
   { id: 'whatsapp', label: 'WhatsApp', kind: 'db' },
+  {
+    id: 'calendar',
+    label: 'Calendar',
+    kind: 'db',
+    steps:
+      'Reads the people you meet with from your Mac’s Calendar (small meetings only, never big ' +
+      'all-hands). Uses the same Full Disk Access you grant above; nothing leaves your Mac.',
+  },
   {
     id: 'instagram',
     label: 'Instagram',
@@ -49,14 +58,11 @@ const CATALOG = [
   {
     id: 'email',
     label: 'Email',
-    kind: 'soon',
-    steps: 'Pull contacts from the people you email most. Coming soon to desktop.',
-  },
-  {
-    id: 'calendar',
-    label: 'Calendar',
-    kind: 'soon',
-    steps: 'Pull contacts from the people you meet with. Coming soon to desktop.',
+    kind: 'email',
+    steps:
+      'Connect an email account to pull contacts from the people you email most. Reads only ' +
+      'message headers (who and when) over a secure connection — never message contents. Use an ' +
+      'app-specific password; it’s used only for this session and never saved.',
   },
 ];
 
@@ -76,6 +82,16 @@ const els = {
   fdaIndicator: document.getElementById('fda-indicator'),
   fdaGrant: document.getElementById('fda-grant'),
   fdaNote: document.getElementById('fda-note'),
+  emailConnect: document.getElementById('email-connect'),
+  emailForm: document.getElementById('email-form'),
+  emailProvider: document.getElementById('email-provider'),
+  emailHost: document.getElementById('email-host'),
+  emailPort: document.getElementById('email-port'),
+  emailUser: document.getElementById('email-user'),
+  emailPass: document.getElementById('email-pass'),
+  emailError: document.getElementById('email-error'),
+  emailCancel: document.getElementById('email-cancel'),
+  emailCancel2: document.getElementById('email-cancel-2'),
 };
 
 // The embedded app <webview>, shared across the shell so the full-DB sync can reload it after a
@@ -113,6 +129,13 @@ let pickedSpreadsheet = null;
 // Spreadsheet (auto-selected the moment a file is chosen).
 let contactsSelected = false;
 let spreadsheetSelected = false;
+// Email (IMAP) connect state. Creds are staged in the renderer ONLY for the session (never written
+// to disk); they're sent to main per-import and never logged there. `emailSelected` mirrors the
+// other opt-in rows so a focus re-probe (which rebuilds the rows) doesn't drop the selection.
+let stagedEmailCreds = null;
+let emailSelected = false;
+// Cache of provider presets (host/port/secure only — no credentials) from main, loaded on demand.
+let emailPresets = null;
 
 function badge(text, kind) {
   const span = document.createElement('span');
@@ -192,7 +215,9 @@ function renderDbRow(li, checkbox, src) {
   // absent chat.db / WhatsApp not synced). This is the case the old code mislabeled as "needs FDA".
   checkbox.checked = false;
   checkbox.disabled = true;
-  const msg = src.id === 'imessage' ? 'No Messages database found' : 'Not installed or synced';
+  let msg = 'Not installed or synced';
+  if (src.id === 'imessage') msg = 'No Messages database found';
+  else if (src.id === 'calendar') msg = 'No Calendar data found';
   li.append(badge(msg, 'warn'));
 }
 
@@ -355,15 +380,22 @@ function renderSpreadsheetRow(li, checkbox, src) {
 }
 
 /**
- * "Coming soon" row (Email, Calendar) — present but disabled. There's no clean desktop importer for
- * either yet (no Mac Calendar-store reader wired; email is interest-only on mobile), so we render the
- * row visibly non-functional rather than stub a fake import. Checkbox is disabled → never counts.
+ * Email (IMAP) row — needs credentials before it can import, so (like the Spreadsheet row) the
+ * checkbox stays disabled until the user connects via the "Connect" button. Connecting stages the
+ * creds in-session and auto-selects the row; it's then folded into the "Import to Dunbar" batch.
+ * Not FDA-gated (it's a network account, not a local file). The app-specific password never leaves
+ * the session and is never persisted.
  */
-function renderSoonRow(li, checkbox, src) {
-  li.classList.add('archive', 'disabled');
-  checkbox.checked = false;
-  checkbox.disabled = true;
-  li.append(controlsGroup([], [badge('Coming soon')]));
+function renderEmailRow(li, checkbox, src) {
+  li.classList.add('archive');
+  checkbox.disabled = !stagedEmailCreds; // can't include until an account is connected
+  checkbox.checked = Boolean(stagedEmailCreds) && emailSelected;
+  li.append(
+    controlsGroup(
+      [button(stagedEmailCreds ? 'Reconnect…' : 'Connect…', 'secondary', openEmailForm)],
+      [stagedEmailCreds ? badge(`Connected: ${stagedEmailCreds.user}`, 'ok') : badge('not connected')],
+    ),
+  );
   li.append(stepsBody(src.steps));
 }
 
@@ -389,7 +421,7 @@ function renderSources() {
     if (src.kind === 'archive') renderArchiveRow(li, checkbox, src);
     else if (src.kind === 'contacts') renderContactsRow(li, checkbox, src);
     else if (src.kind === 'spreadsheet') renderSpreadsheetRow(li, checkbox, src);
-    else if (src.kind === 'soon') renderSoonRow(li, checkbox, src);
+    else if (src.kind === 'email') renderEmailRow(li, checkbox, src);
     else renderDbRow(li, checkbox, src);
 
     els.sourceList.append(li);
@@ -463,6 +495,82 @@ async function onPickSpreadsheet() {
   } catch (err) {
     els.status.textContent = `Couldn’t read that file: ${err && err.message ? err.message : err}`;
   }
+}
+
+// ── Email (IMAP) connect form ─────────────────────────────────────────────────────
+// A small modal collects server + email + an app-specific password. Submitting STAGES the creds in
+// the renderer (session-only) and auto-selects the Email row; the actual headers-only fetch happens
+// in main when the user presses "Import to Dunbar". The password is never persisted or logged.
+
+/** Populate the provider dropdown from main's presets (host/port/secure only — no credentials). */
+async function ensureEmailPresets() {
+  if (emailPresets) return emailPresets;
+  try {
+    emailPresets = (await window.dunbar.emailPresets()) || {};
+  } catch {
+    emailPresets = {};
+  }
+  els.emailProvider.replaceChildren();
+  const custom = document.createElement('option');
+  custom.value = '';
+  custom.textContent = 'Custom / other';
+  els.emailProvider.append(custom);
+  for (const [key, preset] of Object.entries(emailPresets)) {
+    const opt = document.createElement('option');
+    opt.value = key;
+    opt.textContent = preset.label || key;
+    els.emailProvider.append(opt);
+  }
+  return emailPresets;
+}
+
+/** Prefill host/port from the chosen provider preset (leaves the address/password untouched). */
+function applyEmailPreset() {
+  const preset = emailPresets && emailPresets[els.emailProvider.value];
+  if (preset) {
+    els.emailHost.value = preset.host || '';
+    els.emailPort.value = preset.port || 993;
+  }
+}
+
+async function openEmailForm() {
+  await ensureEmailPresets();
+  els.emailError.hidden = true;
+  // Prefill from any previously-staged creds (password intentionally NOT restored into the field).
+  if (stagedEmailCreds) {
+    els.emailHost.value = stagedEmailCreds.host || '';
+    els.emailPort.value = stagedEmailCreds.port || 993;
+    els.emailUser.value = stagedEmailCreds.user || '';
+  }
+  els.emailPass.value = '';
+  els.emailConnect.hidden = false;
+  els.emailUser.focus();
+}
+
+function closeEmailForm() {
+  els.emailConnect.hidden = true;
+  // Clear the password field the moment the modal closes so it doesn't linger in the DOM.
+  els.emailPass.value = '';
+}
+
+/** Stage the entered creds (session-only) and select the Email row; import happens on the batch. */
+function onEmailSubmit(event) {
+  event.preventDefault();
+  const host = els.emailHost.value.trim();
+  const user = els.emailUser.value.trim();
+  const password = els.emailPass.value; // not trimmed — passwords may include spaces
+  const port = Number(els.emailPort.value) || 993;
+  if (!host || !user || !password) {
+    els.emailError.textContent = 'Enter the IMAP server, your email address and an app-specific password.';
+    els.emailError.hidden = false;
+    return;
+  }
+  stagedEmailCreds = { host, port, secure: true, user, password };
+  emailSelected = true;
+  closeEmailForm();
+  els.status.textContent = `Email connected (${user}) — it’ll import when you press Import to Dunbar.`;
+  renderSources();
+  setActionsEnabled();
 }
 
 async function refreshAvailability() {
@@ -539,8 +647,15 @@ async function onImportFromMac() {
   const archives = selectedArchives();
   const wantContacts = isSourceChecked('contacts');
   const wantSpreadsheet = isSourceChecked('spreadsheet') && Boolean(pickedSpreadsheet);
-  if (enabled.length === 0 && archives.length === 0 && !wantContacts && !wantSpreadsheet) {
-    els.status.textContent = 'Select at least one source, pick an archive or choose a CSV.';
+  const wantEmail = isSourceChecked('email') && Boolean(stagedEmailCreds);
+  if (
+    enabled.length === 0 &&
+    archives.length === 0 &&
+    !wantContacts &&
+    !wantSpreadsheet &&
+    !wantEmail
+  ) {
+    els.status.textContent = 'Select at least one source, connect email, pick an archive or choose a CSV.';
     return;
   }
   if (!appWebview || !appWebviewReady) {
@@ -590,6 +705,24 @@ async function onImportFromMac() {
         updated += imported.updated || 0;
       }
       appendCountLine('Spreadsheet: imported the chosen CSV');
+    }
+    // 4. Email (IMAP, headers-only) — main connects with the staged session creds, aggregates
+    //    correspondents, and returns CSV text for the same import bridge. Creds never persist.
+    if (wantEmail) {
+      const res = await window.dunbar.importEmail(stagedEmailCreds);
+      if (res && res.error) {
+        appendCountLine(`Email: couldn’t connect — ${res.error}`);
+      } else if (res && res.count) {
+        const imported = await importCsvIntoApp(res.csv);
+        if (imported) {
+          anyBridge = true;
+          added += imported.added || 0;
+          updated += imported.updated || 0;
+        }
+        appendCountLine(`Email: ${res.count} correspondents from your inbox + sent mail`);
+      } else {
+        appendCountLine('Email: no correspondents found in the lookback window');
+      }
     }
 
     if (!anyBridge) {
@@ -675,8 +808,19 @@ els.sourceList.addEventListener('change', (e) => {
   if (cb && cb.dataset) {
     if (cb.dataset.sourceId === 'contacts') contactsSelected = cb.checked;
     if (cb.dataset.sourceId === 'spreadsheet') spreadsheetSelected = cb.checked;
+    if (cb.dataset.sourceId === 'email') emailSelected = cb.checked;
   }
   setActionsEnabled();
+});
+
+// Email connect modal wiring: provider preset prefill, submit (stage creds), and cancel/close.
+els.emailProvider.addEventListener('change', applyEmailPreset);
+els.emailForm.addEventListener('submit', onEmailSubmit);
+els.emailCancel.addEventListener('click', closeEmailForm);
+els.emailCancel2.addEventListener('click', closeEmailForm);
+els.emailConnect.addEventListener('click', (e) => {
+  // Click on the dimmed backdrop (outside the card) closes the modal.
+  if (e.target === els.emailConnect) closeEmailForm();
 });
 // The QR now auto-starts on panel open; the only manual trigger is retrying after a failed start.
 els.syncRetry.addEventListener('click', () => startSyncDevices({ force: true }));
@@ -802,7 +946,14 @@ refreshAvailability();
   window.__dunbarOpenConnect = openConnect;
   document.getElementById('close-connect').addEventListener('click', closeConnect);
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !overlay.hidden) closeConnect();
+    if (e.key !== 'Escape') return;
+    // The Email connect modal layers above the Connections overlay — close it first if open, so
+    // Escape dismisses one layer at a time rather than jumping straight back to the app view.
+    if (els.emailConnect && !els.emailConnect.hidden) {
+      closeEmailForm();
+    } else if (!overlay.hidden) {
+      closeConnect();
+    }
   });
 
   // Embed the real app view: attach preload-app.js (the synchronous sql.js client) + the local URL.

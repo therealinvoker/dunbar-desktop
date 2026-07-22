@@ -164,6 +164,51 @@
           </main>
         </div>
       </aside>
+
+      <!-- Email (IMAP) connect form — opened from the Email row's "Connect" button. Collects the
+           server + email + an APP-SPECIFIC password, staged in the renderer (session-only, never
+           persisted) and folded into the "Import to Dunbar" batch. Headers-only, on-device: this is
+           IMAP with an app password, NOT Google OAuth / the Gmail API. -->
+      <div id="email-connect" class="overlay email-modal" hidden>
+        <div class="email-card" role="dialog" aria-modal="true" aria-label="Connect email">
+          <header class="overlay-header">
+            <h2 class="overlay-title">Connect email</h2>
+            <button id="email-cancel" class="icon-btn" type="button" aria-label="Cancel">✕</button>
+          </header>
+          <form id="email-form" class="email-form">
+            <label class="email-field">
+              <span>Provider</span>
+              <select id="email-provider" class="fulldb-input"></select>
+            </label>
+            <label class="email-field">
+              <span>IMAP server</span>
+              <input id="email-host" class="fulldb-input" type="text" autocomplete="off" spellcheck="false" placeholder="imap.example.com" />
+            </label>
+            <label class="email-field">
+              <span>Port</span>
+              <input id="email-port" class="fulldb-input" type="number" value="993" />
+            </label>
+            <label class="email-field">
+              <span>Email address</span>
+              <input id="email-user" class="fulldb-input" type="email" autocomplete="off" spellcheck="false" placeholder="you@example.com" />
+            </label>
+            <label class="email-field">
+              <span>App-specific password</span>
+              <input id="email-pass" class="fulldb-input" type="password" autocomplete="off" />
+            </label>
+            <p class="hint">
+              Use an <strong>app-specific password</strong>, not your login password. Dunbar reads
+              only message headers (who and when) over a secure connection — never message contents —
+              and the password is used only for this session and is never saved.
+            </p>
+            <p id="email-error" class="hint warn-text" hidden></p>
+            <div class="email-actions">
+              <button id="email-submit" class="btn primary" type="submit">Connect</button>
+              <button id="email-cancel-2" class="btn secondary" type="button">Cancel</button>
+            </div>
+          </form>
+        </div>
+      </div>
       </div>
     </div>
 

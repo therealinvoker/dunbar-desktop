@@ -40,6 +40,16 @@ contextBridge.exposeInMainWorld('dunbar', {
   /** Read this Mac's Contacts (AddressBook) as importable people → { csv, count }. */
   importContacts: () => ipcRenderer.invoke('import-contacts'),
 
+  /** IMAP provider presets (host/port/secure only, no credentials) → { gmail, icloud, outlook }. */
+  emailPresets: () => ipcRenderer.invoke('email-presets'),
+
+  /**
+   * Read Email over IMAP (headers only) with session-only creds { host, port, secure, user,
+   * password, years? } → { csv, count } or { error }. The password is used only to connect and is
+   * never persisted or logged in main.
+   */
+  importEmail: (creds) => ipcRenderer.invoke('import-email', creds),
+
   /** Pick a CSV spreadsheet and return its text → { canceled? , csv? , error? }. */
   pickSpreadsheet: () => ipcRenderer.invoke('pick-spreadsheet'),
 

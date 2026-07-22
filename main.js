@@ -617,6 +617,28 @@ ipcMain.handle('import-contacts', async () => {
   return { csv, count };
 });
 
+// Provider presets (Gmail/iCloud/Outlook) for the Email connect form: host/port/secure only — never
+// any credential. Lets the renderer prefill the form while staying provider-agnostic.
+ipcMain.handle('email-presets', async () => helper.PROVIDER_PRESETS);
+
+// Read the user's Email over IMAP (headers only, on-device) and return the merged CSV text so the
+// renderer can fold it into Dunbar through the same __dunbarImportCsv bridge as every other source.
+// SECURITY: the app-specific password arrives here per-call, is used only to connect, and is NEVER
+// logged or persisted (session-only, in-memory). On failure we return a readable message WITHOUT
+// echoing the credentials. Prefer keychain persistence as a follow-up (see the report).
+ipcMain.handle('import-email', async (_event, creds = {}) => {
+  try {
+    const { csv, count } = await helper.buildEmailCsv(creds);
+    return { csv, count };
+  } catch (err) {
+    // imapflow errors can carry host/user context but we never place the password in a message;
+    // still, scrub defensively so a thrown value can't surface the secret to the renderer/logs.
+    const raw = err && err.message ? err.message : String(err);
+    const safe = creds.password ? raw.split(creds.password).join('•••') : raw;
+    return { error: safe };
+  }
+});
+
 // Let the user pick a spreadsheet (CSV) they exported elsewhere and return its text so the renderer
 // can fold it into Dunbar through the same __dunbarImportCsv bridge (which parses it with the exact
 // on-device spreadsheet parser). CSV only for now — the desktop bundles no XLSX reader, so .xls/.xlsx
