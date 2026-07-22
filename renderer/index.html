@@ -20,36 +20,74 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <!-- Unified shell chrome: one window, one product. The app and the Connect & Sync helper are two
-         panes switched by this nav — all styled from the app's shared tokens. -->
+    <!-- Unified shell: the Electron top bar IS the app's primary nav (icons drive the embedded app
+         view via a postMessage/executeJavaScript bridge). Connect & Sync opens as an overlay. -->
     <nav class="topnav">
       <div class="brand"><span class="brand-dot"></span> Dunbar</div>
-      <div class="tabs" role="tablist">
-        <button id="tab-app" class="tab active" type="button" role="tab" aria-selected="true">App</button>
-        <button id="tab-connect" class="tab" type="button" role="tab" aria-selected="false">Connect &amp; Sync</button>
+      <div class="topnav-tabs" role="tablist" aria-label="Primary">
+        <button class="navtab" type="button" data-name="circles" data-route="/(tabs)/circles" aria-label="Circles">
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+            <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="10" cy="10" r="3.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+          </svg>
+          <span>Circles</span>
+        </button>
+        <button class="navtab" type="button" data-name="today" data-route="/(tabs)/today" aria-label="Today">
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+            <circle cx="10" cy="10" r="4" fill="currentColor" />
+          </svg>
+          <span>Today</span>
+        </button>
+        <button class="navtab" type="button" data-name="insights" data-route="/(tabs)/insights" aria-label="Insights">
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+            <rect x="2" y="9" width="3" height="9" rx="1.5" fill="currentColor" />
+            <rect x="8.5" y="3" width="3" height="15" rx="1.5" fill="currentColor" />
+            <rect x="15" y="6" width="3" height="12" rx="1.5" fill="currentColor" />
+          </svg>
+          <span>Insights</span>
+        </button>
+        <button class="navtab" type="button" data-name="settings" data-route="/(tabs)/settings" aria-label="Settings">
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+            <line x1="2" y1="6" x2="18" y2="6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            <circle cx="13" cy="6" r="2.4" fill="var(--c-surface)" stroke="currentColor" stroke-width="1.8" />
+            <line x1="2" y1="14" x2="18" y2="14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            <circle cx="7" cy="14" r="2.4" fill="var(--c-surface)" stroke="currentColor" stroke-width="1.8" />
+          </svg>
+          <span>Settings</span>
+        </button>
+      </div>
+      <div class="topnav-right">
+        <button id="open-connect" class="btn small ghost" type="button">Connect &amp; Sync</button>
       </div>
     </nav>
 
     <div id="views">
       <!-- The real dunbar-app UI (Expo Web) — <webview> is injected by renderer.js so it can attach
-           preload-app.js (the synchronous sql.js client) and the local server URL. -->
+           preload-app.js (the synchronous sql.js client) and the local server URL. Fills full W/H. -->
       <section id="view-app" class="view active" aria-label="Dunbar app">
-        <div id="app-loading" class="app-loading">Loading Dunbar…</div>
+        <div id="app-frame" class="app-frame">
+          <div id="app-loading" class="app-loading">Loading Dunbar…</div>
+        </div>
       </section>
+    </div>
 
-      <!-- Connect & Sync: the import-source checklist, Full Disk Access flow, and phone handoff. -->
-      <section id="view-connect" class="view" aria-label="Connect &amp; Sync" hidden>
-        <main class="app">
-          <header class="hero">
-        <h1>Connect &amp; Sync</h1>
-        <p class="subtitle">
-          Pick the message sources on this Mac and hand them off to the Dunbar app on your phone over
-          Wi-Fi. Everything stays local — the handoff is LAN-only and single-use.
-        </p>
-      </header>
+    <!-- Connect & Sync overlay: import sources / FDA / QR handoff, layered OVER the app view. -->
+    <div id="connect-overlay" class="overlay" hidden>
+      <div class="overlay-backdrop" id="overlay-backdrop"></div>
+      <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Connect and Sync">
+        <header class="overlay-header">
+          <h2 class="overlay-title">Connect &amp; Sync</h2>
+          <button id="close-connect" class="icon-btn" type="button" aria-label="Close">✕</button>
+        </header>
+        <div class="overlay-body">
+          <main class="app">
+            <p class="subtitle">
+              Pick the message sources on this Mac and hand them off to the Dunbar app on your phone
+              over Wi-Fi. Everything stays local — the handoff is LAN-only and single-use.
+            </p>
 
-      <!-- Full Disk Access guidance: hidden unless a source DB exists but can't be read. -->
-      <section id="fda-panel" class="panel warn" hidden>
+            <!-- Full Disk Access guidance: hidden unless a source DB exists but can't be read. -->
+            <section id="fda-panel" class="panel warn" hidden>
         <h2>Grant Full Disk Access</h2>
         <p>
           This app can't read your Messages/WhatsApp database yet. macOS requires
@@ -94,8 +132,9 @@
           <code id="deeplink" class="deeplink"></code>
         </div>
       </section>
-        </main>
-      </section>
+          </main>
+        </div>
+      </aside>
     </div>
 
     <script src="renderer.js"></script>

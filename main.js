@@ -89,7 +89,9 @@ function createWindow() {
     height: 900,
     minWidth: 720,
     minHeight: 680,
-    title: 'Dunbar',
+    // No app-name text beside the traffic lights; the in-app nav carries the wordmark instead.
+    title: '',
+    titleBarStyle: 'hiddenInset',
     // Paint the window in the active theme's bg (from the shared tokens) so there's no white flash
     // in dark mode / cream flash in light mode before the renderer paints.
     backgroundColor: themeBg(),
@@ -103,6 +105,21 @@ function createWindow() {
       webviewTag: true,
     },
   });
+  // Keep the title empty: stop the document <title> ("Dunbar") from bleeding into the title bar.
+  mainWindow.webContents.on('page-title-updated', (e) => e.preventDefault());
+  mainWindow.setTitle('');
+
+  // Authoritatively pin the embedded app <webview>'s preferences. The <webview preload="…"> ATTRIBUTE
+  // alone does NOT reliably attach preload-app.js (the synchronous sql.js client) — Electron only
+  // honors a preload set here on the embedder's will-attach-webview. Without this the app finds no
+  // client, falls back to mock data, and never touches the real DB. Preload must be a plain path.
+  mainWindow.webContents.on('will-attach-webview', (_event, webPreferences) => {
+    webPreferences.preload = path.join(__dirname, 'preload-app.js');
+    webPreferences.contextIsolation = false;
+    webPreferences.sandbox = false;
+    webPreferences.nodeIntegration = false;
+  });
+
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   // Spike QA hook: DUNBAR_SNAP=/path.png captures the window a few seconds after load.
@@ -110,6 +127,12 @@ function createWindow() {
     mainWindow.webContents.once('did-finish-load', () => {
       setTimeout(async () => {
         try {
+          if (process.env.DUNBAR_OVERLAY) {
+            await mainWindow.webContents.executeJavaScript(
+              "document.getElementById('open-connect').click()",
+            );
+            await new Promise((r) => setTimeout(r, 600));
+          }
           fs.writeFileSync(process.env.DUNBAR_SNAP, (await mainWindow.webContents.capturePage()).toPNG());
           console.log('[snap] wrote', process.env.DUNBAR_SNAP);
         } catch (err) {
@@ -186,6 +209,92 @@ app.whenReady().then(async () => {
     if (contents.getType() === 'webview') {
       contents.on('console-message', (_e, _level, message) => console.log('[appview]', message));
       contents.on('did-fail-load', (_e, code, desc, url) => console.log('[appview] did-fail-load', code, desc, url));
+      contents.on('preload-error', (_e, preloadPath, error) =>
+        console.log('[appview] preload-error', preloadPath, error && error.stack ? error.stack : String(error)),
+      );
+
+      if (process.env.DUNBAR_PROBE) {
+        contents.on('did-finish-load', () => {
+          setTimeout(async () => {
+            try {
+              const out = await contents.executeJavaScript(`(() => {
+                const c = window.__DUNBAR_SQLJS_CLIENT__;
+                const info = { hasClient: !!c, landedPath: location.pathname, bridgePath: window.__dunbarPathname };
+                if (c) {
+                  try {
+                    info.peopleCount = c.getAllSync("SELECT COUNT(*) AS n FROM people");
+                  } catch (e) { info.clientErr = String(e); }
+                }
+                return JSON.stringify(info);
+              })()`);
+              console.log('[probe]', out);
+              // Exercise the top-bar → webview nav bridge exactly as a top-bar icon click would.
+              await contents.executeJavaScript(
+                `window.dispatchEvent(new CustomEvent('dunbar:navigate', { detail: '/(tabs)/insights' }));`,
+              );
+              await new Promise((r) => setTimeout(r, 1200));
+              const after = await contents.executeJavaScript(
+                'JSON.stringify({ afterNavPath: location.pathname, bridgePath: window.__dunbarPathname })',
+              );
+              console.log('[probe:nav]', after);
+            } catch (e) { console.log('[probe] err', String(e)); }
+          }, 5000);
+        });
+      }
+
+      if (process.env.DUNBAR_MEASURE) {
+        contents.on('did-finish-load', () => {
+          setTimeout(async () => {
+            try {
+              const m = await contents.executeJavaScript(`JSON.stringify({
+                innerH: window.innerHeight, innerW: window.innerWidth,
+                rootH: (document.getElementById('root')||{}).offsetHeight,
+                bodyH: document.body.offsetHeight,
+                path: location.pathname,
+                tabs: [...document.querySelectorAll('[role="button"]')].map(e=>e.getAttribute('aria-label')).filter(l=>['Today','Circles','Where','Insights','Settings'].includes(l)),
+              })`);
+              console.log('[measure]', m);
+            } catch (e) { console.log('[measure] err', String(e)); }
+          }, 4000);
+        });
+      }
+
+      if (process.env.DUNBAR_AUTOCLICK) {
+        contents.on('did-finish-load', () => {
+          setTimeout(async () => {
+            // Return the on-screen center of a button by its label (after scrolling it into view).
+            const rectOf = (label) => `(() => {
+              const els=[...document.querySelectorAll('[role="button"],button')];
+              const el=els.find(e=>e.textContent && e.textContent.trim()===${JSON.stringify(label)});
+              if(!el) return null;
+              el.scrollIntoView({block:'center'});
+              const r = el.getBoundingClientRect();
+              const cs = getComputedStyle(el);
+              return JSON.stringify({x:Math.round(r.left+r.width/2), y:Math.round(r.top+r.height/2), pe:cs.pointerEvents});
+            })()`;
+            const loc = '(() => location.pathname)()';
+            const realClick = (x, y) => {
+              contents.sendInputEvent({ type: 'mouseMove', x, y });
+              contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+              contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+            };
+            try {
+              for (const step of ['Next', 'Continue', 'See my circles']) {
+                console.log('[auto] at', await contents.executeJavaScript(loc));
+                const raw = await contents.executeJavaScript(rectOf(step));
+                if (!raw) { console.log('[auto] NOT FOUND', step); continue; }
+                const { x, y, pe } = JSON.parse(raw);
+                console.log('[auto] realClick', step, 'at', x, y, 'pe=' + pe);
+                realClick(x, y);
+                await new Promise((r) => setTimeout(r, 2800));
+              }
+              console.log('[auto] final', await contents.executeJavaScript(loc));
+            } catch (err) {
+              console.log('[auto] error', String(err));
+            }
+          }, 3500);
+        });
+      }
     }
   });
 

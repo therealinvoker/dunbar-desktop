@@ -310,28 +310,61 @@ window.addEventListener('focus', () => {
 
 refreshAvailability();
 
-// ── Unified shell: tab switching + the embedded app <webview> ────────────────────
-// The window hosts two panes — the real Dunbar app (Expo Web) and this Connect & Sync helper —
-// switched by the top nav, so it reads as one cohesive product.
+// ── Unified shell: top-bar tab nav (drives the embedded app) + Connect & Sync overlay ─────────────
+// The Electron top bar IS the app's primary nav. Clicking a top-bar icon posts a `dunbar:navigate`
+// event into the <webview>, where the DesktopNavBridge inside dunbar-app calls expo-router. The
+// webview publishes its current route on `window.__dunbarPathname`, which we poll to highlight the
+// active tab. Connect & Sync opens as a dismissible overlay layered over the app view.
 (function initShell() {
-  const tabApp = document.getElementById('tab-app');
-  const tabConnect = document.getElementById('tab-connect');
   const viewApp = document.getElementById('view-app');
-  const viewConnect = document.getElementById('view-connect');
+  const navtabs = [...document.querySelectorAll('.navtab')];
+  let appWebview = null; // set once the <webview> is mounted + dom-ready
+  let webviewReady = false;
 
-  function activate(which) {
-    const isApp = which === 'app';
-    tabApp.classList.toggle('active', isApp);
-    tabConnect.classList.toggle('active', !isApp);
-    tabApp.setAttribute('aria-selected', String(isApp));
-    tabConnect.setAttribute('aria-selected', String(!isApp));
-    viewApp.hidden = !isApp;
-    viewConnect.hidden = isApp;
-    // The helper re-probes source readability whenever it becomes visible.
-    if (!isApp) refreshAvailability();
+  // Drive the embedded app's router across the process boundary.
+  function navigateApp(route) {
+    if (!appWebview || !webviewReady || !route) return;
+    const js = `window.dispatchEvent(new CustomEvent('dunbar:navigate', { detail: ${JSON.stringify(route)} }));`;
+    appWebview.executeJavaScript(js).catch(() => {});
   }
-  tabApp.addEventListener('click', () => activate('app'));
-  tabConnect.addEventListener('click', () => activate('connect'));
+
+  navtabs.forEach((tab) => {
+    tab.addEventListener('click', () => navigateApp(tab.dataset.route));
+  });
+
+  // Highlight the active tab from the webview's current route (group-stripped, e.g. "/circles").
+  function highlightActive(path) {
+    if (typeof path !== 'string') return;
+    navtabs.forEach((tab) => {
+      const name = tab.dataset.name;
+      const active = path === `/${name}` || path.endsWith(`/${name}`);
+      tab.classList.toggle('active', active);
+    });
+  }
+
+  function pollActiveRoute() {
+    if (!appWebview || !webviewReady) return;
+    appWebview
+      .executeJavaScript('window.__dunbarPathname || (location && location.pathname) || ""')
+      .then(highlightActive)
+      .catch(() => {});
+  }
+
+  // ── Connect & Sync overlay ──────────────────────────────────────────────────────
+  const overlay = document.getElementById('connect-overlay');
+  function openConnect() {
+    overlay.hidden = false;
+    refreshAvailability(); // re-probe source readability each time the overlay opens
+  }
+  function closeConnect() {
+    overlay.hidden = true;
+  }
+  document.getElementById('open-connect').addEventListener('click', openConnect);
+  document.getElementById('close-connect').addEventListener('click', closeConnect);
+  document.getElementById('overlay-backdrop').addEventListener('click', closeConnect);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !overlay.hidden) closeConnect();
+  });
 
   // Embed the real app view: attach preload-app.js (the synchronous sql.js client) + the local URL.
   async function mountAppView() {
@@ -355,11 +388,25 @@ refreshAvailability();
     // Spike parity with the standalone app window: same-realm guest so the preload can install the
     // sync client on the guest window before the app bundle evaluates.
     wv.setAttribute('webpreferences', 'contextIsolation=no,sandbox=no,nodeIntegration=no');
-    wv.addEventListener('dom-ready', () => loading && loading.remove());
+    // Belt-and-suspenders sizing so the guest reports the real window height (not the 150px default).
+    wv.style.flex = '1 1 auto';
+    wv.style.width = '100%';
+    wv.style.height = '100%';
+    wv.style.minHeight = '0';
+    wv.addEventListener('dom-ready', () => {
+      if (loading) loading.remove();
+      appWebview = wv;
+      webviewReady = true;
+      pollActiveRoute();
+    });
     wv.addEventListener('did-fail-load', (e) => {
       if (loading) loading.textContent = `App view failed to load (${e.errorCode}). Is the build present?`;
     });
-    viewApp.appendChild(wv);
+    const frame = document.getElementById('app-frame') || viewApp;
+    frame.appendChild(wv);
   }
   mountAppView();
+
+  // Poll the webview's route so the top-bar highlight tracks in-app navigation too.
+  setInterval(pollActiveRoute, 700);
 })();
