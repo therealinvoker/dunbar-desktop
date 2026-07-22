@@ -50,6 +50,41 @@ test('appdb: CRUD + transaction via the bridge ops', async () => {
   assert.strictEqual(count, 2);
 });
 
+test('appdb: readSnapshotJson emits the versioned camelCase envelope the app-view unions', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Seed a person + a circle exercising snake_case columns that must surface as camelCase.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,circle_locked,mailing_address) " +
+      "VALUES ('p1','Ada Lovelace','AL','inner','weekly','',0,0,1,'1 Analytical Ave')",
+  });
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO circles (key,label,short_label,position,cadence_days,created_at) VALUES ('inner','Inner','In',0,7,0)",
+  });
+
+  const payload = JSON.parse(appdb.readSnapshotJson());
+
+  assert.strictEqual(payload.v, appdb.SYNC_SNAPSHOT_VERSION);
+  // Envelope holds every synced table as an array.
+  for (const t of ['people', 'suppressed', 'touchpoints', 'circles', 'settings']) {
+    assert.ok(Array.isArray(payload[t]), `${t} is an array`);
+  }
+  // snake_case → camelCase mapping matches the app's Drizzle row shape.
+  const ada = payload.people[0];
+  assert.strictEqual(ada.id, 'p1');
+  assert.strictEqual(ada.channelLabel, '');
+  assert.strictEqual(ada.circleLocked, 1);
+  assert.strictEqual(ada.lastContactAt, 0);
+  assert.strictEqual(ada.mailingAddress, '1 Analytical Ave');
+  assert.strictEqual(payload.circles[0].shortLabel, 'In');
+  assert.strictEqual(payload.circles[0].cadenceDays, 7);
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);

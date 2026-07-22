@@ -668,3 +668,33 @@ ipcMain.handle('mirror-full-db-to-phone', async () => {
 
   return { host: started.host, port: started.port, deepLink: started.deepLink, qrDataUrl };
 });
+
+// "Sync devices" (non-destructive union), DESKTOP as the code-shower. Serve THIS Mac's DB as the JSON
+// snapshot (mode=syncdevices) so the PHONE — which owns the tested merge engine in its app-view —
+// pulls it, unions it with the phone DB, resolves any circle conflicts, and applies the union. The
+// desktop deliberately does NOT run the merge itself (no Node re-implementation): after the phone holds
+// the union, the desktop converges by pulling the phone's (now-merged) DB via the existing full-DB
+// hydrate, which is non-destructive in effect since the phone's DB is a superset of this Mac's.
+ipcMain.handle('sync-devices-serve', async () => {
+  closeFullDbMirrorServer();
+  const started = await dbServe.startFullDbServer({
+    getBytes: () => appdb.exportBytes(),
+    getSnapshotJson: () => appdb.readSnapshotJson(),
+  });
+  fullDbMirrorServer = started;
+
+  const qrDataUrl = started.deepLink
+    ? await QRCode.toDataURL(started.deepLink, { margin: 1, width: 320 })
+    : null;
+
+  started.done
+    .then((reason) => {
+      fullDbMirrorServer = null;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('handoff-done', { reason });
+      }
+    })
+    .catch(() => {});
+
+  return { host: started.host, port: started.port, deepLink: started.deepLink, qrDataUrl };
+});

@@ -51,6 +51,15 @@ contextBridge.exposeInMainWorld('dunbar', {
   mirrorFullDbToPhone: () => ipcRenderer.invoke('mirror-full-db-to-phone'),
 
   /**
+   * "Sync devices" (non-destructive union): start a single-use LAN server serving THIS Mac's DB as the
+   * JSON snapshot (mode=syncdevices) and get the QR/deep-link the phone scans → { host, port, deepLink,
+   * qrDataUrl }. The phone pulls it, unions it with its DB, resolves circle conflicts, and applies —
+   * nothing is deleted or duplicated. Converge this Mac afterward with `syncFullDb` (pull the now-merged
+   * phone DB, which is a superset).
+   */
+  syncDevicesServe: () => ipcRenderer.invoke('sync-devices-serve'),
+
+  /**
    * Phase 2 (B1) suppression-list sync: pull ONLY the phone's deleted-identity list from a pasted
    * `dunbar://…` link (same link as the full-DB pull) and apply it to this Mac → { ok, received,
    * applied, total }. Does NOT overwrite the whole DB; desktop imports/display then honour the same

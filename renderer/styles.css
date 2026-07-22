@@ -519,6 +519,33 @@ body {
   padding: 2px 0;
 }
 
+/* Advanced disclosure (destructive "set up a fresh phone" replace) — collapsed, out of the main flow. */
+.panel.advanced > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--c-muted);
+  list-style: none;
+}
+
+.panel.advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.panel.advanced > summary::before {
+  content: '▸ ';
+}
+
+.panel.advanced[open] > summary::before {
+  content: '▾ ';
+}
+
+.panel.advanced[open] > summary {
+  margin-bottom: var(--space-md);
+}
+
 .handoff {
   text-align: center;
   margin-top: var(--space-md);

@@ -37,6 +37,12 @@ const els = {
   qr: document.getElementById('qr'),
   noLan: document.getElementById('no-lan'),
   deeplink: document.getElementById('deeplink'),
+  syncDevices: document.getElementById('sync-devices'),
+  syncDevicesStatus: document.getElementById('sync-devices-status'),
+  mirrorHandoff: document.getElementById('mirror-handoff'),
+  mirrorQr: document.getElementById('mirror-qr'),
+  mirrorNoLan: document.getElementById('mirror-no-lan'),
+  mirrorDeeplink: document.getElementById('mirror-deeplink'),
   fulldbLink: document.getElementById('fulldb-link'),
   fulldbSync: document.getElementById('fulldb-sync'),
   fulldbStatus: document.getElementById('fulldb-status'),
@@ -380,10 +386,54 @@ async function onImportFromMac() {
   }
 }
 
-// SECONDARY (outbound) action: mirror THIS Mac's WHOLE Dunbar database to the phone (Phase 2 full-DB
-// sync). We start a single-use LAN server serving the desktop's dunbar.db and show a QR; the phone
-// scans it and its /import screen pulls the DB via mode=fulldb — replacing the phone's data with this
-// Mac's. Not tied to source selection (it's the live app DB, not a fresh source read).
+// Which outbound flow owns the single shared LAN server + the 'handoff-done' push right now, so we can
+// route the completion message to the correct status line ('sync' = Sync devices, 'mirror' = the
+// destructive Advanced replace). Only one outbound server runs at a time (see main.js).
+let activeOutbound = null;
+
+// Render the destructive replace flow's OWN QR (kept separate from the Sync devices QR above).
+function renderMirrorHandoff(result) {
+  els.mirrorHandoff.hidden = false;
+  if (result.deepLink && result.qrDataUrl) {
+    els.mirrorQr.src = result.qrDataUrl;
+    els.mirrorQr.hidden = false;
+    els.mirrorNoLan.hidden = true;
+    els.mirrorDeeplink.textContent = result.deepLink;
+  } else {
+    els.mirrorQr.hidden = true;
+    els.mirrorNoLan.hidden = false;
+    els.mirrorDeeplink.textContent = '';
+  }
+}
+
+// PRIMARY device-to-device action: "Sync devices" (non-destructive union). Serve THIS Mac's DB as the
+// JSON snapshot (mode=syncdevices) and show a QR; the phone scans it and its /import screen pulls the
+// snapshot, UNIONS it with the phone's DB (dedupe, keep-deleted-hidden, ask only on circle conflicts),
+// and applies the result. Afterward the phone holds the combined data; the user copies it back to this
+// Mac with "Copy combined data to this Mac" below (a plain full-DB pull, since the phone is now a
+// superset). Nothing is deleted or duplicated on either side.
+async function onSyncDevices() {
+  els.syncDevices.disabled = true;
+  els.syncDevicesStatus.textContent = 'Preparing this Mac’s data and building the phone code…';
+  els.handoff.hidden = true;
+  try {
+    const result = await window.dunbar.syncDevicesServe();
+    activeOutbound = 'sync';
+    renderHandoff(result);
+    els.syncDevicesStatus.textContent = result.deepLink
+      ? 'Ready — scan the QR with your iPhone Camera. Your phone will combine both, then copy it back here.'
+      : 'Prepared the data, but no Wi-Fi/LAN address was found — connect to Wi-Fi and try again.';
+  } catch (err) {
+    els.syncDevicesStatus.textContent = `Sync failed: ${err && err.message ? err.message : err}`;
+  } finally {
+    els.syncDevices.disabled = false;
+  }
+}
+
+// ADVANCED (outbound, destructive): mirror THIS Mac's WHOLE Dunbar database to the phone (Phase 2
+// full-DB sync). We start a single-use LAN server serving the desktop's dunbar.db and show a QR; the
+// phone scans it and its /import screen pulls the DB via mode=fulldb — replacing the phone's data with
+// this Mac's. Not tied to source selection (it's the live app DB, not a fresh source read).
 async function onMirrorToPhone() {
   // DESTRUCTIVE: mirroring REPLACES the phone's entire database (contacts, circles, notes,
   // touchpoints). Gate it behind an explicit confirmation so it's never a one-click accident, clearly
@@ -401,10 +451,11 @@ async function onMirrorToPhone() {
   }
   els.mirrorPhone.disabled = true;
   els.mirrorStatus.textContent = 'Preparing this Mac’s database and building the phone code…';
-  els.handoff.hidden = true;
+  els.mirrorHandoff.hidden = true;
   try {
     const result = await window.dunbar.mirrorFullDbToPhone();
-    renderHandoff(result);
+    activeOutbound = 'mirror';
+    renderMirrorHandoff(result);
     els.mirrorStatus.textContent = result.deepLink
       ? 'Ready — scan the QR with your iPhone Camera. Your phone will mirror this Mac’s database.'
       : 'Prepared the database, but no Wi-Fi/LAN address was found — connect to Wi-Fi and try again.';
@@ -415,16 +466,23 @@ async function onMirrorToPhone() {
   }
 }
 
-// The single-use server tears down after the phone fetches (or times out); reflect that.
+// The single-use server tears down after the phone fetches (or times out); reflect that on whichever
+// outbound flow started it.
 window.dunbar.onHandoffDone(({ reason }) => {
+  const statusEl = activeOutbound === 'mirror' ? els.mirrorStatus : els.syncDevicesStatus;
   if (reason === 'fetched') {
-    els.mirrorStatus.textContent = 'Sent ✓ — imported on your phone.';
+    statusEl.textContent =
+      activeOutbound === 'mirror'
+        ? 'Sent ✓ — mirrored on your phone.'
+        : 'Combined on your phone ✓ — now paste its link below to copy the result back here.';
   } else {
-    els.mirrorStatus.textContent = 'Phone code timed out. Click “Create phone QR” to try again.';
+    statusEl.textContent = 'Phone code timed out — tap the button again to make a new one.';
   }
+  activeOutbound = null;
 });
 
 els.importMac.addEventListener('click', onImportFromMac);
+els.syncDevices.addEventListener('click', onSyncDevices);
 els.mirrorPhone.addEventListener('click', onMirrorToPhone);
 
 // Single app-wide "Grant Full Disk Access…" control for the local-import section. FDA is one
@@ -432,9 +490,10 @@ els.mirrorPhone.addEventListener('click', onMirrorToPhone);
 // re-probe flips the whole section to the green granted indicator once access is returned.
 els.fdaGrant.addEventListener('click', () => onRequestSource('imessage'));
 
-// Phase 2 — full-DB sync (phone → desktop). Pull the phone's whole dunbar.db over the LAN using the
-// pasted dunbar:// link, hydrate the desktop's sql.js instance, then reload the app view so it shows
-// the phone's data. Distinct from the message-CSV path above (that serves FROM this Mac).
+// Sync devices — CONVERGENCE step (phone → this Mac). After the phone has combined both databases, its
+// DB is a superset of this Mac's, so copying it back is non-destructive in effect: paste the phone's
+// dunbar:// link, pull its whole DB over the LAN, hydrate this Mac's sql.js instance, and reload the
+// app view. Reuses the tested full-DB pull; the union itself always ran on the phone.
 async function onFullDbSync() {
   const link = (els.fulldbLink.value || '').trim();
   if (!link) {
@@ -442,43 +501,19 @@ async function onFullDbSync() {
     return;
   }
   els.fulldbSync.disabled = true;
-  els.fulldbStatus.textContent = 'Fetching database from your phone…';
+  els.fulldbStatus.textContent = 'Copying the combined data from your phone…';
   try {
     const result = await window.dunbar.syncFullDb({ link });
     const { people, circles, touchpoints } = result.counts;
-    els.fulldbStatus.textContent = `Mirrored ✓ — ${people} people, ${circles} circles, ${touchpoints} touchpoints. Reloading…`;
+    els.fulldbStatus.textContent = `Combined ✓ — ${people} people, ${circles} circles, ${touchpoints} touchpoints. Reloading…`;
     reloadAppView();
   } catch (err) {
-    els.fulldbStatus.textContent = `Sync failed: ${err && err.message ? err.message : err}`;
+    els.fulldbStatus.textContent = `Copy failed: ${err && err.message ? err.message : err}`;
   } finally {
     els.fulldbSync.disabled = false;
   }
 }
 els.fulldbSync.addEventListener('click', onFullDbSync);
-
-// Phase 2 (B1) — suppression-list sync (phone → desktop). Pull ONLY the phone's deleted-contact list
-// using the SAME pasted dunbar:// link, and apply it here — WITHOUT replacing this Mac's database.
-// After this, desktop imports + display honour the contacts you deleted on your phone. Non-destructive
-// and the recommended companion to routine imports (unlike "Pull to this Mac", which overwrites).
-async function onSyncSuppressions() {
-  const link = (els.fulldbLink.value || '').trim();
-  if (!link) {
-    els.fulldbStatus.textContent = 'Paste the dunbar:// link from your phone first.';
-    return;
-  }
-  els.suppressionsSync.disabled = true;
-  els.fulldbStatus.textContent = 'Syncing your deleted-contacts list from your phone…';
-  try {
-    const result = await window.dunbar.syncSuppressionsFromPhone({ link });
-    els.fulldbStatus.textContent = `Deleted-contacts list synced ✓ — ${result.applied} new (${result.total} total). Refreshing…`;
-    reloadAppView();
-  } catch (err) {
-    els.fulldbStatus.textContent = `Sync failed: ${err && err.message ? err.message : err}`;
-  } finally {
-    els.suppressionsSync.disabled = false;
-  }
-}
-if (els.suppressionsSync) els.suppressionsSync.addEventListener('click', onSyncSuppressions);
 
 // Re-check readability when the user returns to the window (e.g. after granting FDA in Settings and
 // relaunching, or just tabbing back). This ONLY re-probes + updates the UI/guidance — it never opens

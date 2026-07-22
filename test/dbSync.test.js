@@ -216,6 +216,71 @@ test('fetchSuppressedIdentities rejects a wrong/expired token (403)', async () =
   }
 });
 
+// ── Sync devices: JSON snapshot pull (transport only — the union runs in the app-view) ───────────
+
+/** Start a throwaway LAN server that serves `body` at /sync-snapshot.json when the token matches. */
+function startSnapshotServer(body, token) {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname !== '/sync-snapshot.json') {
+      res.writeHead(404).end('nope');
+      return;
+    }
+    if (url.searchParams.get('token') !== token) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+  });
+}
+
+test('buildSyncSnapshotUrl targets the /sync-snapshot.json endpoint with the token', () => {
+  const url = dbSync.buildSyncSnapshotUrl({ host: '10.0.0.4', port: '8080', token: 't ok' });
+
+  assert.strictEqual(url, 'http://10.0.0.4:8080/sync-snapshot.json?token=t%20ok');
+});
+
+test('fetchSyncSnapshot returns the raw JSON text for a valid token', async () => {
+  const body = JSON.stringify({ v: 1, people: [{ id: 'p1', name: 'Ada' }] });
+  const { server, port } = await startSnapshotServer(body, 'secret');
+  try {
+    const text = await dbSync.fetchSyncSnapshot({ host: '127.0.0.1', port, token: 'secret' });
+
+    assert.strictEqual(text, body);
+    assert.deepStrictEqual(JSON.parse(text).people[0].id, 'p1');
+  } finally {
+    server.close();
+  }
+});
+
+test('fetchSyncSnapshot rejects a wrong/expired token (403)', async () => {
+  const { server, port } = await startSnapshotServer({ v: 1, people: [] }, 'secret');
+  try {
+    await assert.rejects(
+      dbSync.fetchSyncSnapshot({ host: '127.0.0.1', port, token: 'WRONG' }),
+      /expired|already used/i,
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test('fetchSyncSnapshot rejects a non-JSON body (not a Dunbar snapshot)', async () => {
+  const { server, port } = await startSnapshotServer('<html>error</html>', 'secret');
+  try {
+    await assert.rejects(
+      dbSync.fetchSyncSnapshot({ host: '127.0.0.1', port, token: 'secret' }),
+      /wasn't a Dunbar sync snapshot/i,
+    );
+  } finally {
+    server.close();
+  }
+});
+
 test('applySuppressedIdentities inserts the phone list idempotently (no whole-DB overwrite)', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-supp-')), 'dunbar.db');
   await appdb.initAppDb(file);

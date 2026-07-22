@@ -129,21 +129,24 @@
         <ul id="counts" class="counts"></ul>
       </section>
 
+      <!-- Sync devices — the SINGLE non-destructive device-to-device action. Combines both databases:
+           unions people (deduped), keeps anyone deleted on either device hidden, and only asks about a
+           person who's in different circles on the two devices. Replaces the old destructive "Replace
+           phone data" + "Mirror from phone" + "Sync deleted contacts only" trio. -->
       <section class="panel">
-        <h2>Replace phone data with this Mac (destructive)</h2>
-        <p class="hint warn-text">
-          <strong>Destructive — for setting up a fresh phone only.</strong> This sends this Mac's
-          <strong>entire Dunbar database</strong> and <strong>ERASES and replaces</strong> everything on
-          your phone — contacts, circles, notes, and touchpoints. There is no undo. For ongoing
-          imports, use <strong>“Import to Dunbar”</strong> above instead — it only adds and enriches
-          people, and never overwrites your phone. You'll be asked to confirm before the code is created.
+        <h2>Sync devices</h2>
+        <p class="hint">
+          Combine this Mac and your phone into one. Nothing is deleted or duplicated — Dunbar merges the
+          two address books, keeps anyone you deleted on either device hidden, and only asks you to pick
+          a circle when the same person sits in different circles on each. Both devices must be on the
+          same Wi-Fi.
         </p>
         <div class="sync-row">
-          <button id="mirror-phone" class="btn secondary" type="button">Replace phone data…</button>
-          <span id="mirror-status" class="status" role="status" aria-live="polite"></span>
+          <button id="sync-devices" class="btn primary" type="button">Sync devices</button>
+          <span id="sync-devices-status" class="status" role="status" aria-live="polite"></span>
         </div>
         <section id="handoff" class="handoff" hidden>
-          <img id="qr" class="qr" alt="QR code linking to the one-time import URL" />
+          <img id="qr" class="qr" alt="QR code linking to the one-time sync URL" />
           <p id="no-lan" class="hint warn-text" hidden>
             No Wi-Fi/LAN address found — connect to Wi-Fi and try again.
           </p>
@@ -151,15 +154,9 @@
             <code id="deeplink" class="deeplink"></code>
           </div>
         </section>
-      </section>
-
-      <!-- Phase 2 — full-DB sync (phone → desktop): pull the phone's whole dunbar.db onto this Mac. -->
-      <section class="panel">
-        <h2>Mirror from phone (full database)</h2>
         <p class="hint">
-          Already using Dunbar on your phone? Pull its entire database onto this Mac — circles, notes,
-          touchpoints, and settings. On your phone open <strong>Sync → Full database</strong>, then
-          paste its <code>dunbar://</code> link here. Both devices must be on the same Wi-Fi.
+          Once your phone says it combined everything, finish here: paste the phone's
+          <code>dunbar://</code> link and copy the combined data back to this Mac.
         </p>
         <div class="fulldb-row">
           <input
@@ -169,21 +166,37 @@
             inputmode="url"
             autocomplete="off"
             spellcheck="false"
-            placeholder="dunbar://import?host=…&port=…&token=…&mode=fulldb"
+            placeholder="dunbar://import?host=…&port=…&token=…"
           />
-          <button id="fulldb-sync" class="btn primary" type="button">Pull to this Mac</button>
-        </div>
-        <p class="hint">
-          Or just sync the contacts you've <strong>deleted</strong> on your phone — so imports on this
-          Mac hide the same people, without pulling the whole database. Uses the same link above.
-        </p>
-        <div class="sync-row">
-          <button id="suppressions-sync" class="btn secondary" type="button">
-            Sync deleted contacts only
-          </button>
+          <button id="fulldb-sync" class="btn secondary" type="button">Copy combined data to this Mac</button>
         </div>
         <span id="fulldb-status" class="status" role="status" aria-live="polite"></span>
       </section>
+
+      <!-- Advanced: the destructive full-DB replace, kept only for setting up a brand-new phone. Out of
+           the main flow behind a disclosure so it's never a one-click accident. -->
+      <details class="panel advanced">
+        <summary>Advanced — set up a fresh phone</summary>
+        <p class="hint warn-text">
+          <strong>Destructive — for a brand-new phone only.</strong> This sends this Mac's
+          <strong>entire database</strong> and <strong>ERASES and replaces</strong> everything on your
+          phone — contacts, circles, notes, and touchpoints. There is no undo. For everything else use
+          <strong>“Sync devices”</strong> above, which combines both without deleting anything.
+        </p>
+        <div class="sync-row">
+          <button id="mirror-phone" class="btn secondary" type="button">Replace phone data…</button>
+          <span id="mirror-status" class="status" role="status" aria-live="polite"></span>
+        </div>
+        <section id="mirror-handoff" class="handoff" hidden>
+          <img id="mirror-qr" class="qr" alt="QR code linking to the one-time replace URL" />
+          <p id="mirror-no-lan" class="hint warn-text" hidden>
+            No Wi-Fi/LAN address found — connect to Wi-Fi and try again.
+          </p>
+          <div class="deeplink-row">
+            <code id="mirror-deeplink" class="deeplink"></code>
+          </div>
+        </section>
+      </details>
           </main>
         </div>
       </aside>

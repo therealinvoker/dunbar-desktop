@@ -8,7 +8,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 
-const { buildDeepLink, generateToken, startFullDbServer } = require('../lib/dbServe');
+const {
+  buildDeepLink,
+  buildSyncDevicesDeepLink,
+  generateToken,
+  startFullDbServer,
+} = require('../lib/dbServe');
 
 /** Minimal GET helper returning { status, body:Buffer }. */
 function get(port, pathAndQuery) {
@@ -74,6 +79,68 @@ test('rejects a wrong token (403), wrong path (404), and wrong method (404) with
 
   srv.stop();
   assert.equal(await srv.done, 'stopped');
+});
+
+test('buildSyncDevicesDeepLink reuses the import contract with mode=syncdevices', () => {
+  const link = buildSyncDevicesDeepLink({ host: '192.168.1.9', port: 5051, token: 'tok' });
+  const q = new URLSearchParams(link.split('?')[1]);
+
+  assert.ok(link.startsWith('dunbar://import?'));
+  assert.equal(q.get('mode'), 'syncdevices');
+  assert.equal(q.get('token'), 'tok');
+});
+
+test('serves the JSON snapshot for GET /sync-snapshot.json and the link is mode=syncdevices', async () => {
+  const json = JSON.stringify({ v: 1, people: [{ id: 'p1', name: 'Ada' }] });
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => json,
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  // The presence of getSnapshotJson flips the deep link to the non-destructive union mode.
+  assert.equal(new URLSearchParams(srv.deepLink.split('?')[1]).get('mode'), 'syncdevices');
+
+  const ok = await get(srv.port, '/sync-snapshot.json?token=secret');
+
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.toString('utf8'), json);
+
+  // Single-use: tears down after the snapshot is pulled.
+  assert.equal(await srv.done, 'fetched');
+});
+
+test('does NOT serve /sync-snapshot.json when no getSnapshotJson is provided (404)', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const res = await get(srv.port, '/sync-snapshot.json?token=secret');
+
+  assert.equal(res.status, 404);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('rejects a wrong token on /sync-snapshot.json (403)', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const res = await get(srv.port, '/sync-snapshot.json?token=nope');
+
+  assert.equal(res.status, 403);
+  assert.equal(res.body.length, 0);
+
+  srv.stop();
+  await srv.done;
 });
 
 test('deepLink is null when no LAN address is available', async () => {
