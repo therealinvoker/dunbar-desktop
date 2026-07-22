@@ -101,9 +101,13 @@ function createWindow() {
     // No app-name text beside the traffic lights; the in-app nav carries the wordmark instead.
     title: '',
     titleBarStyle: 'hiddenInset',
-    // Paint the window in the active theme's bg (from the shared tokens) so there's no white flash
-    // in dark mode / cream flash in light mode before the renderer paints.
-    backgroundColor: themeBg(),
+    // Frosted macOS vibrancy: the window renders a translucent material behind the content. The left
+    // sidebar/chrome is semi-transparent (see renderer/styles.css) so the frost reads through, while
+    // the opaque app <webview> keeps the main content solid and legible. backgroundColor MUST be
+    // transparent for vibrancy to show — an opaque bg would paint over the material.
+    vibrancy: 'under-window',
+    visualEffectState: 'active',
+    backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -202,8 +206,10 @@ app.whenReady().then(async () => {
   // Chromium updates prefers-color-scheme live on OS toggle (no push needed for the CSS/RN content);
   // we just repaint the native window chrome so it tracks too.
   nativeTheme.on('updated', () => {
-    const bg = themeBg();
-    for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor(bg);
+    // The window uses macOS vibrancy with a transparent bg; keep it transparent on theme toggle so
+    // the frost is never painted over. The renderer CSS + the RN app switch their own colors via
+    // prefers-color-scheme, so both panes still track the system scheme.
+    for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor('#00000000');
   });
 
   // Bring up the desktop app DB before any window that might read it. Canonical file in userData.

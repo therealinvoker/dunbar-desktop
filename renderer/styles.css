@@ -12,7 +12,10 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: var(--c-bg);
+  /* Transparent so the window's macOS vibrancy material shows through the chrome. The opaque app
+     <webview> and the overlay surfaces paint their own --c-bg, so only the translucent sidebar (and
+     any empty chrome) reveals the frost — main content stays solid and legible. */
+  background: transparent;
   color: var(--c-ink);
   font: 14px/1.5 var(--font-sans);
 }
@@ -34,7 +37,10 @@ body {
   /* Extra top padding clears the macOS traffic-light buttons (titleBarStyle: hiddenInset) so the
      red/yellow/green controls stay visible and clickable above the wordmark. */
   padding-top: 44px;
+  /* Translucent surface so the window's frosted vibrancy reads through the left nav (light + dark),
+     while text/icons stay legible. Falls back to the solid surface token if color-mix is unavailable. */
   background: var(--c-surface);
+  background: color-mix(in srgb, var(--c-surface) 72%, transparent);
   border-right: 1px solid var(--c-border-strong);
   /* Let the empty sidebar area drag the frameless-ish window; interactive controls opt out below. */
   -webkit-app-region: drag;
