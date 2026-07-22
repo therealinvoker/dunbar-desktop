@@ -50,17 +50,17 @@ body {
   align-items: center;
   gap: var(--space-sm);
   padding: 0 var(--space-sm);
-  font-family: var(--font-serif);
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--c-ink);
 }
 
-.brand-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: var(--radius-pill);
-  background: var(--c-accent);
+/* App icon (dunbar-app assets/images/icon.png) as the sidebar mark. Small rounded square, crisp on
+   retina (the source is 1024px). Themed border/tint come from tokens so it sits on light + dark. */
+.brand-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  display: block;
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
 }
 
 /* Primary nav: the app's tab items in the Electron left sidebar. Clicking drives the embedded app
@@ -161,10 +161,12 @@ body {
   font-size: 18px;
 }
 
-/* ── Connections: the desktop connect SCREEN, covering the window over the app view ──────────── */
+/* ── Connections: the desktop connect surface, layered over the app view in the CONTENT region ──
+   Absolute within #views (which is position:relative), so it covers the app view to the right of the
+   sidebar while the left nav stays visible and clickable. */
 
 .overlay {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 100;
 }
@@ -188,16 +190,8 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: var(--space-md) var(--space-lg);
-  /* Clear the macOS traffic-light buttons (hiddenInset) at the top-left of the window. */
-  padding-left: 84px;
   border-bottom: 1px solid var(--c-border);
   background: var(--c-surface);
-  /* Let the header drag the window; the close button opts out via .icon-btn. */
-  -webkit-app-region: drag;
-}
-
-.overlay-header .icon-btn {
-  -webkit-app-region: no-drag;
 }
 
 .overlay-title {

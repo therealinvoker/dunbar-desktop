@@ -25,7 +25,9 @@
          & Sync is reached ONLY from the app's Settings ▸ Connect sources (guest→host bridge) and opens
          as the overlay below — there is no nav item / button for it. -->
     <nav class="sidenav">
-      <div class="brand"><span class="brand-dot"></span> Dunbar</div>
+      <div class="brand">
+        <img class="brand-logo" src="app-icon.png" alt="Dunbar" width="28" height="28" />
+      </div>
       <div class="sidenav-items" role="tablist" aria-label="Primary">
         <button class="navtab" type="button" data-name="circles" data-route="/(tabs)/circles" aria-label="Circles">
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
@@ -69,13 +71,13 @@
           <div id="app-loading" class="app-loading">Loading Dunbar…</div>
         </div>
       </section>
-    </div>
 
-    <!-- Connections: the desktop connect SCREEN (reached from the app's Settings ▸ Connect sources
-         via the guest→host bridge). Covers the window over the app view; dismiss returns to the app.
-         Desktop-framed: import THIS Mac's sources directly into Dunbar (no phone/QR needed to pull
-         data), plus outbound "Mirror to my phone" and inbound full-DB pull. -->
-    <div id="connect-overlay" class="overlay" hidden>
+      <!-- Connections: the desktop connect surface (reached from the app's Settings ▸ Connect sources
+           via the guest→host bridge). Renders in the CONTENT region to the right of the left sidebar —
+           the sidebar stays visible/clickable — layered over the app view; dismiss returns to it.
+           Desktop-framed: import THIS Mac's sources directly into Dunbar (no phone/QR needed to pull
+           data), plus outbound "Mirror to my phone" and inbound full-DB pull. -->
+      <div id="connect-overlay" class="overlay" hidden>
       <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Connections">
         <header class="overlay-header">
           <h2 class="overlay-title">Connections</h2>
@@ -166,6 +168,7 @@
           </main>
         </div>
       </aside>
+      </div>
     </div>
 
     <script src="renderer.js"></script>
