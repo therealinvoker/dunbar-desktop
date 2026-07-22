@@ -1,0 +1,10 @@
+{
+  "light": {
+    "bg": "#F4EEE3",
+    "surface": "#FCFAF4"
+  },
+  "dark": {
+    "bg": "#1A1917",
+    "surface": "#252422"
+  }
+}

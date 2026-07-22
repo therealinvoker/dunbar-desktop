@@ -2,21 +2,49 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <!-- Lock the renderer down: no remote content, no inline eval; everything is local. -->
+    <!-- Local-only renderer. Remote allowances: Google Fonts for Newsreader (the app's editorial
+         serif). The embedded app runs in a <webview> loading the local static server. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none';"
+      content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'none'; child-src http://127.0.0.1:* http://localhost:*; frame-src http://127.0.0.1:* http://localhost:*;"
     />
-    <title>Dunbar Desktop</title>
+    <title>Dunbar</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Newsreader:ital,wght@0,500;0,600;1,500&display=swap"
+    />
+    <!-- Shared tokens generated from dunbar-app/src/constants/theme.ts (must load before styles.css). -->
+    <link rel="stylesheet" href="theme.generated.css" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <main class="app">
-      <header class="hero">
-        <h1>Dunbar Desktop</h1>
+    <!-- Unified shell chrome: one window, one product. The app and the Connect & Sync helper are two
+         panes switched by this nav — all styled from the app's shared tokens. -->
+    <nav class="topnav">
+      <div class="brand"><span class="brand-dot"></span> Dunbar</div>
+      <div class="tabs" role="tablist">
+        <button id="tab-app" class="tab active" type="button" role="tab" aria-selected="true">App</button>
+        <button id="tab-connect" class="tab" type="button" role="tab" aria-selected="false">Connect &amp; Sync</button>
+      </div>
+    </nav>
+
+    <div id="views">
+      <!-- The real dunbar-app UI (Expo Web) — <webview> is injected by renderer.js so it can attach
+           preload-app.js (the synchronous sql.js client) and the local server URL. -->
+      <section id="view-app" class="view active" aria-label="Dunbar app">
+        <div id="app-loading" class="app-loading">Loading Dunbar…</div>
+      </section>
+
+      <!-- Connect & Sync: the import-source checklist, Full Disk Access flow, and phone handoff. -->
+      <section id="view-connect" class="view" aria-label="Connect &amp; Sync" hidden>
+        <main class="app">
+          <header class="hero">
+        <h1>Connect &amp; Sync</h1>
         <p class="subtitle">
-          Export your local message frequency and send it to your phone over Wi-Fi. Everything stays
-          on this Mac — the handoff is LAN-only and single-use.
+          Pick the message sources on this Mac and hand them off to the Dunbar app on your phone over
+          Wi-Fi. Everything stays local — the handoff is LAN-only and single-use.
         </p>
       </header>
 
@@ -66,7 +94,9 @@
           <code id="deeplink" class="deeplink"></code>
         </div>
       </section>
-    </main>
+        </main>
+      </section>
+    </div>
 
     <script src="renderer.js"></script>
   </body>

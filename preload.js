@@ -6,6 +6,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('dunbar', {
+  /** Config for the embedded app <webview> → { url, available, preloadUrl, missingBuildDir }. */
+  getAppViewConfig: () => ipcRenderer.invoke('get-app-view-config'),
+
   /** Probe source availability → [{ id, label, available, exists, needsFullDiskAccess }]. */
   checkSources: () => ipcRenderer.invoke('check-sources'),
 

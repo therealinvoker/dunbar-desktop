@@ -309,3 +309,57 @@ window.addEventListener('focus', () => {
 });
 
 refreshAvailability();
+
+// ── Unified shell: tab switching + the embedded app <webview> ────────────────────
+// The window hosts two panes — the real Dunbar app (Expo Web) and this Connect & Sync helper —
+// switched by the top nav, so it reads as one cohesive product.
+(function initShell() {
+  const tabApp = document.getElementById('tab-app');
+  const tabConnect = document.getElementById('tab-connect');
+  const viewApp = document.getElementById('view-app');
+  const viewConnect = document.getElementById('view-connect');
+
+  function activate(which) {
+    const isApp = which === 'app';
+    tabApp.classList.toggle('active', isApp);
+    tabConnect.classList.toggle('active', !isApp);
+    tabApp.setAttribute('aria-selected', String(isApp));
+    tabConnect.setAttribute('aria-selected', String(!isApp));
+    viewApp.hidden = !isApp;
+    viewConnect.hidden = isApp;
+    // The helper re-probes source readability whenever it becomes visible.
+    if (!isApp) refreshAvailability();
+  }
+  tabApp.addEventListener('click', () => activate('app'));
+  tabConnect.addEventListener('click', () => activate('connect'));
+
+  // Embed the real app view: attach preload-app.js (the synchronous sql.js client) + the local URL.
+  async function mountAppView() {
+    const loading = document.getElementById('app-loading');
+    let cfg;
+    try {
+      cfg = await window.dunbar.getAppViewConfig();
+    } catch (err) {
+      if (loading) loading.textContent = `Couldn't start the app view: ${err && err.message ? err.message : err}`;
+      return;
+    }
+    if (!cfg || !cfg.available) {
+      if (loading) {
+        loading.textContent = 'Dunbar app build not found — run: cd ../dunbar-app && npx expo export --platform web';
+      }
+      return;
+    }
+    const wv = document.createElement('webview');
+    wv.setAttribute('src', cfg.url);
+    wv.setAttribute('preload', cfg.preloadUrl);
+    // Spike parity with the standalone app window: same-realm guest so the preload can install the
+    // sync client on the guest window before the app bundle evaluates.
+    wv.setAttribute('webpreferences', 'contextIsolation=no,sandbox=no,nodeIntegration=no');
+    wv.addEventListener('dom-ready', () => loading && loading.remove());
+    wv.addEventListener('did-fail-load', (e) => {
+      if (loading) loading.textContent = `App view failed to load (${e.errorCode}). Is the build present?`;
+    });
+    viewApp.appendChild(wv);
+  }
+  mountAppView();
+})();

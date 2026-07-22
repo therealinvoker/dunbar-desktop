@@ -12,6 +12,8 @@
     "node": ">=18"
   },
   "scripts": {
+    "gen:theme": "node scripts/generate-theme.js",
+    "prestart": "node scripts/generate-theme.js",
     "start": "electron .",
     "rebuild": "electron-rebuild -f -w better-sqlite3",
     "test": "node --test \"test/*.test.js\""

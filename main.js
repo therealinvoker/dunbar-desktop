@@ -5,7 +5,8 @@
 // it talks to us over a tiny, allow-listed IPC surface exposed through preload.js.
 
 const path = require('node:path');
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const fs = require('node:fs');
+const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme } = require('electron');
 const QRCode = require('qrcode');
 
 const helper = require('./lib/helper');
@@ -40,8 +41,21 @@ process.on('unhandledRejection', (reason) => {
 
 // The Expo Web export of dunbar-app (produced by `cd ../dunbar-app && npx expo export --platform web`).
 const APP_DIST_DIR = path.join(__dirname, '..', 'dunbar-app', 'dist');
-let appWindow = null;
 let appServer = null;
+
+/**
+ * Native window chrome color, read from the shared tokens (theme.generated.json ← theme.ts) so the
+ * window background matches the app's LightColors.bg / DarkColors.bg and never drifts. Falls back to
+ * the known token values if the generated file is somehow missing.
+ */
+function themeBg() {
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(__dirname, 'renderer', 'theme.generated.json'), 'utf8'));
+    return nativeTheme.shouldUseDarkColors ? meta.dark.bg : meta.light.bg;
+  } catch {
+    return nativeTheme.shouldUseDarkColors ? '#1A1917' : '#F4EEE3';
+  }
+}
 
 /**
  * Deep-link to System Settings ▸ Privacy & Security ▸ Full Disk Access. macOS cannot pop the grant
@@ -71,66 +85,56 @@ const pickedArchives = {};
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 760,
-    height: 860,
-    minWidth: 620,
+    width: 980,
+    height: 900,
+    minWidth: 720,
     minHeight: 680,
-    title: 'Dunbar Desktop',
+    title: 'Dunbar',
+    // Paint the window in the active theme's bg (from the shared tokens) so there's no white flash
+    // in dark mode / cream flash in light mode before the renderer paints.
+    backgroundColor: themeBg(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      // The unified shell embeds the real app view in a <webview> (its own preload-app.js gives it
+      // the synchronous sql.js client). Enable the tag here; the shell wires it up in renderer.js.
+      webviewTag: true,
     },
   });
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+
+  // Spike QA hook: DUNBAR_SNAP=/path.png captures the window a few seconds after load.
+  if (process.env.DUNBAR_SNAP) {
+    mainWindow.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        try {
+          fs.writeFileSync(process.env.DUNBAR_SNAP, (await mainWindow.webContents.capturePage()).toPNG());
+          console.log('[snap] wrote', process.env.DUNBAR_SNAP);
+        } catch (err) {
+          console.log('[snap] failed', String(err));
+        }
+      }, 9000);
+    });
+  }
 }
 
-const fs = require('node:fs');
+/** True when the Expo Web export exists so the embedded app view can be served. */
+function appBuildExists() {
+  return fs.existsSync(path.join(APP_DIST_DIR, 'index.html'));
+}
 
 /**
- * Open the desktop "app view" — the real dunbar-app UI (Expo Web build) in an Electron window,
- * backed by the main-process sql.js DB via the synchronous sendSync proxy (preload-app.js). Shows
- * the same Today/Circles/Insights/Settings/person screens against a real local database.
+ * Start (once) the local static server for the Expo Web build (dunbar-app/dist). The unified shell
+ * embeds this URL in a <webview> whose preload-app.js installs the synchronous sql.js client, so the
+ * real Today/Circles/Insights/Settings/person screens run against the local database.
+ * @returns {Promise<string | null>} the server URL, or null if the build is missing.
  */
-async function createAppWindow() {
-  if (appWindow && !appWindow.isDestroyed()) {
-    appWindow.focus();
-    return;
-  }
-  if (!fs.existsSync(path.join(APP_DIST_DIR, 'index.html'))) {
-    dialog.showErrorBox(
-      'Dunbar app build missing',
-      `No Expo Web build found at:\n${APP_DIST_DIR}\n\nRun:\n  cd ../dunbar-app && npx expo export --platform web`,
-    );
-    return;
-  }
+async function ensureAppServer() {
+  if (!appBuildExists()) return null;
   if (!appServer) appServer = await startAppServer(APP_DIST_DIR);
-
-  appWindow = new BrowserWindow({
-    width: 430,
-    height: 900,
-    title: 'Dunbar (desktop app view)',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload-app.js'),
-      // Spike: same-realm preload so we can install the synchronous DB client on `window` before the
-      // app bundle evaluates. Loads only our own trusted local build over 127.0.0.1.
-      contextIsolation: false,
-      nodeIntegration: false,
-      sandbox: false,
-    },
-  });
-  appWindow.on('closed', () => {
-    appWindow = null;
-  });
-  // Spike diagnostics: surface renderer console + load failures in the main terminal.
-  appWindow.webContents.on('console-message', (_e, _level, message) => {
-    console.log('[appview]', message);
-  });
-  appWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
-    console.log('[appview] did-fail-load', code, desc, url);
-  });
-  appWindow.loadURL(appServer.url);
+  return appServer.url;
 }
 
 function closeActiveServer() {
@@ -145,6 +149,20 @@ function closeActiveServer() {
 }
 
 app.whenReady().then(async () => {
+  // Follow the OS appearance (matches the mobile app's userInterfaceStyle: "automatic"). Light is the
+  // baseline — the generated CSS :root is LightColors and the prefers-color-scheme:dark block is
+  // DarkColors, and the embedded app (RN web) reads the same via Appearance. Both panes therefore
+  // switch together with the system. DUNBAR_THEME=light|dark overrides for QA only.
+  const forced = process.env.DUNBAR_THEME;
+  nativeTheme.themeSource = forced === 'light' || forced === 'dark' ? forced : 'system';
+
+  // Chromium updates prefers-color-scheme live on OS toggle (no push needed for the CSS/RN content);
+  // we just repaint the native window chrome so it tracks too.
+  nativeTheme.on('updated', () => {
+    const bg = themeBg();
+    for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor(bg);
+  });
+
   // Bring up the desktop app DB before any window that might read it. Canonical file in userData.
   await appdb.initAppDb(path.join(app.getPath('userData'), 'dunbar.db'));
   // Synchronous DB channel for the app-view renderer proxy (preload-app.js → appdb).
@@ -159,9 +177,19 @@ app.whenReady().then(async () => {
     }
   });
 
+  // Start the app-view server up front so the shell's <webview> has a URL to load immediately.
+  await ensureAppServer();
+
+  // Diagnostics for the embedded app <webview>: surface its console + load failures in the terminal,
+  // and (defensively) pin its preload/prefs regardless of the attributes the renderer sets.
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() === 'webview') {
+      contents.on('console-message', (_e, _level, message) => console.log('[appview]', message));
+      contents.on('did-fail-load', (_e, code, desc, url) => console.log('[appview] did-fail-load', code, desc, url));
+    }
+  });
+
   createWindow();
-  // Spike: also open the app view automatically so the desktop UI is visible on launch.
-  createAppWindow().catch((err) => dialog.showErrorBox('App view failed to open', String(err)));
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -186,10 +214,16 @@ app.on('before-quit', () => {
   appdb.flush();
 });
 
-// Let the renderer (or a menu) reopen the app view.
-ipcMain.handle('open-app-view', async () => {
-  await createAppWindow();
-  return true;
+// Config for the embedded app <webview>: the local server URL + the absolute preload path (as a
+// file:// URL) so the shell can attach preload-app.js (the synchronous sql.js client) to the guest.
+ipcMain.handle('get-app-view-config', async () => {
+  const url = await ensureAppServer();
+  return {
+    url,
+    available: Boolean(url),
+    preloadUrl: `file://${path.join(__dirname, 'preload-app.js')}`,
+    missingBuildDir: APP_DIST_DIR,
+  };
 });
 
 // ── IPC ─────────────────────────────────────────────────────────────────────

@@ -1,16 +1,7 @@
-:root {
-  --bg: #0f1115;
-  --panel: #191c23;
-  --panel-border: #262a33;
-  --text: #e9ecf1;
-  --muted: #9aa3b2;
-  --accent: #5b8cff;
-  --accent-press: #4a76e0;
-  --warn-bg: #2a2213;
-  --warn-border: #6b551f;
-  --ok: #46c07a;
-  --disabled: #565d6b;
-}
+/* Helper chrome, styled entirely from the app's shared design tokens
+   (renderer/theme.generated.css, derived from dunbar-app theme.ts). No hand-picked hex here — every
+   color/space/radius/font references a --c-* / --space-* / --radius-* / --font-* token so this UI
+   tracks the mobile app (Earthtone light + warm dark, terracotta accent, Newsreader headings). */
 
 * {
   box-sizing: border-box;
@@ -20,57 +11,161 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  height: 100%;
+  background: var(--c-bg);
+  color: var(--c-ink);
+  font: 14px/1.5 var(--font-sans);
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Unified shell: one window, top nav, two swappable panes ─────────────────── */
+
+.topnav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  padding: var(--space-sm) var(--space-lg);
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-border-strong);
+  flex: 0 0 auto;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-family: var(--font-serif);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--c-ink);
+}
+
+.brand-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--c-accent);
+}
+
+.tabs {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+.tab {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: var(--radius-pill);
+  padding: 6px var(--space-md);
+  font: 600 13px/1 var(--font-sans);
+  color: var(--c-muted);
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--c-ink);
+}
+
+.tab.active {
+  color: var(--c-accent);
+  background: var(--c-accent-wash);
+  border-color: var(--c-accent-soft);
+}
+
+#views {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.view {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+
+.view[hidden] {
+  display: none;
+}
+
+/* The embedded app view fills the pane; its own UI supplies the mobile chrome. */
+#view-app {
+  overflow: hidden;
+  background: var(--c-bg);
+}
+
+#view-app webview {
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.app-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--c-muted);
+  font-family: var(--font-serif);
+  font-size: 18px;
 }
 
 .app {
   max-width: 640px;
   margin: 0 auto;
-  padding: 28px 22px 48px;
+  padding: var(--space-xxl) var(--space-xl) var(--space-xxxl);
 }
 
 .hero h1 {
-  margin: 0 0 6px;
-  font-size: 26px;
-  letter-spacing: -0.02em;
+  margin: 0 0 var(--space-xs);
+  font-family: var(--font-serif);
+  font-weight: 500;
+  font-size: 30px;
+  letter-spacing: -0.01em;
+  color: var(--c-ink);
 }
 
 .subtitle {
-  margin: 0 0 20px;
-  color: var(--muted);
+  margin: 0 0 var(--space-xl);
+  color: var(--c-ink-secondary);
 }
 
 .panel {
-  background: var(--panel);
-  border: 1px solid var(--panel-border);
-  border-radius: 12px;
-  padding: 18px 18px;
-  margin-bottom: 16px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--card-shadow);
+  padding: var(--space-lg);
+  margin-bottom: var(--space-lg);
 }
 
 .panel h2 {
-  margin: 0 0 12px;
-  font-size: 15px;
+  margin: 0 0 var(--space-md);
+  font-size: 12px;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
+  letter-spacing: 0.08em;
+  color: var(--c-muted);
 }
 
+/* Attention panel (Full Disk Access) — warm accent wash, matching the app's callouts. */
 .panel.warn {
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
+  background: var(--c-accent-wash);
+  border-color: var(--c-accent-soft);
 }
 
 .panel.warn h2 {
-  color: #e8c66a;
+  color: var(--c-accent);
 }
 
 .panel.warn ol {
-  margin: 8px 0 14px;
-  padding-left: 20px;
-  color: var(--text);
+  margin: var(--space-sm) 0 var(--space-md);
+  padding-left: var(--space-xl);
+  color: var(--c-ink);
 }
 
 .sources {
@@ -82,9 +177,9 @@ body {
 .source {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 4px;
-  border-bottom: 1px solid var(--panel-border);
+  gap: var(--space-md);
+  padding: var(--space-md) var(--space-xs);
+  border-bottom: 1px solid var(--c-border);
 }
 
 .source:last-child {
@@ -94,37 +189,39 @@ body {
 .source input {
   width: 17px;
   height: 17px;
-  accent-color: var(--accent);
+  accent-color: var(--c-accent);
 }
 
 .source .label {
   font-weight: 600;
+  color: var(--c-ink);
 }
 
 .source .badge {
   margin-left: auto;
   font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--panel-border);
-  color: var(--muted);
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-surface-alt);
+  color: var(--c-muted);
   white-space: nowrap;
 }
 
 .source .badge.ok {
-  color: var(--ok);
-  border-color: #244b34;
-  background: #12251b;
+  color: var(--c-sage-ink);
+  border-color: var(--c-sage);
+  background: transparent;
 }
 
 .source .badge.warn {
-  color: #e8c66a;
-  border-color: var(--warn-border);
-  background: var(--warn-bg);
+  color: var(--c-accent);
+  border-color: var(--c-accent-soft);
+  background: var(--c-accent-wash);
 }
 
 .source.disabled .label {
-  color: var(--disabled);
+  color: var(--c-faint);
 }
 
 /* Archive rows (Instagram/Facebook) stack a header row over the action buttons + guided steps. */
@@ -134,92 +231,93 @@ body {
 
 .archive-body {
   flex-basis: 100%;
-  margin: 8px 0 2px 27px; /* align under the label, past the checkbox */
+  margin: var(--space-sm) 0 2px 27px; /* align under the label, past the checkbox */
 }
 
 .source-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 
 .btn.small {
-  padding: 5px 11px;
+  padding: 5px var(--space-md);
   font-size: 12.5px;
   font-weight: 600;
 }
 
 .btn.ghost {
   background: transparent;
-  border: 1px solid var(--panel-border);
-  color: var(--accent);
+  border: 1px solid var(--c-border-strong);
+  color: var(--c-accent);
 }
 
 .btn.ghost:hover {
-  border-color: var(--accent);
+  border-color: var(--c-accent);
 }
 
 .steps {
-  color: var(--muted);
+  color: var(--c-muted);
   font-size: 12px;
-  margin: 8px 0 0;
+  margin: var(--space-sm) 0 0;
   max-width: 52ch;
 }
 
 .hint {
-  color: var(--muted);
+  color: var(--c-muted);
   font-size: 13px;
-  margin: 12px 0 0;
+  margin: var(--space-md) 0 0;
 }
 
 .warn-text {
-  color: #e8c66a;
+  color: var(--c-accent);
 }
 
 .sync-row {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--space-md);
 }
 
 .btn {
   border: none;
-  border-radius: 9px;
-  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  padding: var(--space-md) var(--space-lg);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
-  color: #fff;
+  color: var(--c-white);
 }
 
 .btn.primary {
-  background: var(--accent);
+  background: var(--c-accent);
 }
 
 .btn.primary:hover {
-  background: var(--accent-press);
+  filter: brightness(0.94);
 }
 
 .btn.primary:disabled {
-  background: #33405e;
-  color: #97a4c4;
+  background: var(--c-faint);
+  color: var(--c-surface);
   cursor: default;
+  filter: none;
 }
 
 .btn.secondary {
   background: transparent;
-  border: 1px solid var(--panel-border);
-  color: var(--text);
+  border: 1px solid var(--c-border-strong);
+  color: var(--c-ink);
 }
 
 .status {
-  color: var(--muted);
+  color: var(--c-muted);
 }
 
 .counts {
   list-style: none;
-  margin: 12px 0 0;
+  margin: var(--space-md) 0 0;
   padding: 0;
-  color: var(--muted);
+  color: var(--c-ink-secondary);
   font-size: 13px;
 }
 
@@ -235,10 +333,11 @@ body {
   width: 260px;
   height: 260px;
   image-rendering: pixelated;
-  background: #fff;
-  border-radius: 10px;
-  padding: 10px;
-  margin: 6px auto 12px;
+  background: var(--c-white);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-md);
+  margin: var(--space-sm) auto var(--space-md);
   display: block;
 }
 
@@ -251,10 +350,10 @@ body {
   display: inline-block;
   max-width: 100%;
   overflow-wrap: anywhere;
-  background: #0c0e12;
-  border: 1px solid var(--panel-border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-sm) var(--space-md);
   font-size: 12px;
-  color: #b8c2d4;
+  color: var(--c-ink-secondary);
 }
