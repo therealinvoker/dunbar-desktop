@@ -476,6 +476,13 @@ refreshAvailability();
     });
   });
 
+  // Daily-nudge deep link: main sends the route (e.g. `/(tabs)/today?focusPerson=<id>`) when a
+  // notification is clicked. Dismiss any overlay and drive the app view to it, exactly like a tab.
+  window.dunbar.onNavigateAppView((route) => {
+    closeConnect();
+    navigateApp(route);
+  });
+
   // Highlight the active tab from the webview's current route (group-stripped, e.g. "/circles").
   function highlightActive(path) {
     if (typeof path !== 'string') return;

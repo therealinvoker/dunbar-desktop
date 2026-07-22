@@ -20,6 +20,7 @@ const appdb = require('./lib/appdb');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
+const { initDesktopNudges } = require('./lib/notifications');
 
 /** Serialize any thrown value (Error or not) into a readable string with stack when available. */
 function describeError(err) {
@@ -164,6 +165,9 @@ async function openFullDiskAccessPane() {
 }
 
 let mainWindow = null;
+// The desktop daily-nudge scheduler handle (native Notification + deep-link on click). Kept so we
+// can dispose its timer/power listener on quit.
+let desktopNudges = null;
 // The currently-live single-use handoff server, if any. Kept so a second "Sync" tears down the
 // first (never leak a port/server) and so we can close it on quit.
 let activeServer = null;
@@ -234,6 +238,18 @@ function createWindow() {
         }
       }, 9000);
     });
+  }
+}
+
+/**
+ * Deep-link the embedded app view to `route` (e.g. `/(tabs)/today?focusPerson=<id>`). The real app
+ * runs inside a <webview> (the guest), not the shell's top webContents, so we hand the route to the
+ * renderer which dispatches the SAME `dunbar:navigate` CustomEvent the top-bar tabs use — reaching
+ * the DesktopNavBridge inside dunbar-app, which calls expo-router (and Today's `focusPerson`).
+ */
+function navigateAppView(route) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('dunbar-navigate-app', route);
   }
 }
 
@@ -424,6 +440,16 @@ app.whenReady().then(async () => {
 
   createWindow();
 
+  // Daily reach-out nudge (desktop mirror of the mobile daily notification). Reads the SAME synced
+  // person data + settings (daily_reachout_hour / paused) as the app view, computes the SAME content
+  // (lib/nudge.js), fires a native Notification at the configured local hour, and on click focuses
+  // the window + deep-links the app view to Today (optionally focused on a person).
+  desktopNudges = initDesktopNudges({
+    appdb,
+    getMainWindow: () => mainWindow,
+    navigate: navigateAppView,
+  });
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -445,6 +471,10 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   closeActiveServer();
   closeFullDbMirrorServer();
+  if (desktopNudges) {
+    desktopNudges.dispose();
+    desktopNudges = null;
+  }
   appdb.flush();
 });
 

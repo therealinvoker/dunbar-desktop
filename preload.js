@@ -59,4 +59,15 @@ contextBridge.exposeInMainWorld('dunbar', {
     ipcRenderer.on('handoff-done', listener);
     return () => ipcRenderer.removeListener('handoff-done', listener);
   },
+
+  /**
+   * Subscribe to a main-process request to deep-link the embedded app view to a route (fired when a
+   * daily-nudge Notification is clicked). The renderer dispatches it into the app <webview> via the
+   * same `dunbar:navigate` bridge the top-bar tabs use. Returns an unsubscribe function.
+   */
+  onNavigateAppView: (callback) => {
+    const listener = (_event, route) => callback(route);
+    ipcRenderer.on('dunbar-navigate-app', listener);
+    return () => ipcRenderer.removeListener('dunbar-navigate-app', listener);
+  },
 });
