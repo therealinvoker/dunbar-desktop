@@ -463,6 +463,14 @@ body {
   gap: var(--space-md);
 }
 
+/* Inline error state for the auto-started Sync devices QR: message + a Try again affordance on one
+   row (shown only when the serve-start IPC fails, in place of the QR). */
+.sync-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
 /* Phase 2 full-DB sync: paste-the-link row inside the Connect & Sync overlay. */
 .fulldb-row {
   display: flex;
