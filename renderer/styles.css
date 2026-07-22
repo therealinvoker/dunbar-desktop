@@ -7,6 +7,16 @@
   box-sizing: border-box;
 }
 
+/* The `hidden` attribute is our single source of truth for show/hide across the chrome (renderer.js
+   toggles `element.hidden`). The UA rule `[hidden]{display:none}` has low precedence, so any author
+   rule that sets `display` on a hidden element (e.g. `.sync-error{display:flex}`, `.qr{display:block}`)
+   silently wins and the element stays visible — which made the Sync-devices panel show the default
+   "Couldn't start syncing this Mac." error line ON TOP of the Ready/QR state. Force `hidden` to win so
+   hide/show stays mutually exclusive regardless of an element's own `display`. */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
