@@ -14,7 +14,7 @@ const CATALOG = [
     kind: 'archive',
     steps:
       'Request my data → Instagram Accounts Center → Download your information. ' +
-      'Pick Messages, format JSON, then request. It arrives by email in a few hours — come back and pick the ZIP.',
+      'Pick Messages, set format to JSON (not HTML) and date range to All time, then request.',
   },
   {
     id: 'facebook',
@@ -22,7 +22,7 @@ const CATALOG = [
     kind: 'archive',
     steps:
       'Request my data → Facebook Accounts Center → Download your information. ' +
-      'Pick Messages, format JSON, then request. It arrives by email in a few hours — come back and pick the ZIP.',
+      'Pick Messages, set format to JSON (not HTML) and date range to All time, then request.',
   },
 ];
 
