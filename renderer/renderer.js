@@ -290,8 +290,12 @@ let infoPopSeq = 0;
  * keyboard-focusable <button> with an aria-label and aria-describedby wiring to the popover
  * (role="tooltip"); the popover shows on hover and on click/focus, and dismisses on blur or Escape.
  * Positioned absolutely so it overlays rather than growing the row, and isn't clipped by the card.
+ *
+ * Optional `link` ({ label, onClick }) appends an inline text link after the copy (used by the
+ * Spreadsheet row to offer the CSV template). Its click is handled in JS only — it never navigates
+ * the shell window; the caller routes it through the external-open IPC (shell.openExternal in main).
  */
-function infoAffordance(text) {
+function infoAffordance(text, link) {
   const wrap = document.createElement('span');
   wrap.className = 'source-info';
 
@@ -308,7 +312,22 @@ function infoAffordance(text) {
   pop.className = 'info-pop';
   pop.id = popId;
   pop.setAttribute('role', 'tooltip');
-  pop.textContent = text;
+  pop.append(document.createTextNode(text));
+
+  // Optional inline link (e.g. the Spreadsheet row's CSV template). Rendered as a <button> styled as
+  // a text link so it's a JS-only action — clicking runs `link.onClick` (which opens the URL in the
+  // default browser via main's open-export-url IPC) and NEVER navigates the Electron window.
+  if (link) {
+    const a = document.createElement('button');
+    a.type = 'button';
+    a.className = 'info-link';
+    a.textContent = link.label;
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      link.onClick();
+    });
+    pop.append(' ', a);
+  }
 
   const setOpen = (open) => {
     wrap.classList.toggle('open', open);
@@ -458,7 +477,16 @@ function renderSources() {
 
     // Instruction copy (when a source has any) is revealed from an inline info popover so the row
     // stays a single line — see infoAffordance. Sits right after the label, before the controls.
-    if (src.steps) li.append(infoAffordance(src.steps));
+    // The Spreadsheet row also gets a "Download the template" link inside that popover so users can
+    // grab the expected columns/format; it opens the SAME hosted CSV the mobile app links to, in the
+    // default browser via the external-open IPC ('spreadsheet-template') — never in the Electron window.
+    if (src.steps) {
+      const link =
+        src.kind === 'spreadsheet'
+          ? { label: 'Download the template', onClick: () => window.dunbar.openExportUrl('spreadsheet-template') }
+          : undefined;
+      li.append(infoAffordance(src.steps, link));
+    }
 
     if (src.kind === 'archive') renderArchiveRow(li, checkbox, src);
     else if (src.kind === 'contacts') renderContactsRow(li, checkbox, src);

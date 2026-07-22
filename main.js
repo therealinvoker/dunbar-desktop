@@ -596,9 +596,16 @@ ipcMain.handle('pick-archive', async (_event, platform) => {
   return { canceled: false, count: contacts.length, path: archivePath, format };
 });
 
-// Open a platform's "Download Your Information" page in the default browser.
+// The hosted Dunbar CSV template (columns: name, email, phone, birthday, mailing address, notes).
+// Kept identical to the mobile onboarding link (dunbar-app: connect.tsx / connect-sources.tsx →
+// SPREADSHEET_TEMPLATE_URL) so desktop and mobile hand users the SAME template.
+const SPREADSHEET_TEMPLATE_URL = 'https://thedunbar.app/spreadsheet-template.csv';
+
+// Open a platform's "Download Your Information" page — or the Dunbar CSV template — in the default
+// browser. Reused by the Spreadsheet row's "Download the template" link via the 'spreadsheet-template'
+// key, so external opening always goes through shell.openExternal (never the Electron window).
 ipcMain.handle('open-export-url', async (_event, platform) => {
-  const url = helper.META_DYI_URLS[platform];
+  const url = platform === 'spreadsheet-template' ? SPREADSHEET_TEMPLATE_URL : helper.META_DYI_URLS[platform];
   if (!url) return false;
   try {
     await shell.openExternal(url);

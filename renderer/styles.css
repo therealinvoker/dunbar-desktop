@@ -483,6 +483,25 @@ body {
   pointer-events: auto;
 }
 
+/* Inline text link inside an info popover (currently the Spreadsheet row's "Download the template").
+   It's a <button> reset to read as an accent-colored text link; clicking opens the hosted CSV in the
+   default browser (main's open-export-url IPC), never navigating the Electron window. */
+.info-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.info-link:hover,
+.info-link:focus-visible {
+  text-decoration: none;
+}
+
 /* Right-aligned controls group on the header row: action button(s) FIRST, then the status badge(s),
    so buttons sit BESIDE the badge instead of stacked below it. `margin-left:auto` pushes the whole
    group to the right edge of the row (past the label). Wraps gracefully on a narrow card. */
