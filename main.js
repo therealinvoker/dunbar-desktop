@@ -14,6 +14,7 @@ const { FDA_SETTINGS_URL, FDA_SETTINGS_FALLBACK_URL, fdaDecision } = require('./
 const appdb = require('./lib/appdb');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
+const dbServe = require('./lib/dbServe');
 
 /** Serialize any thrown value (Error or not) into a readable string with stack when available. */
 function describeError(err) {
@@ -80,6 +81,8 @@ let mainWindow = null;
 // The currently-live single-use handoff server, if any. Kept so a second "Sync" tears down the
 // first (never leak a port/server) and so we can close it on quit.
 let activeServer = null;
+// The single-use LAN server that mirrors THIS Mac's whole DB to a phone ("Mirror to my phone").
+let fullDbMirrorServer = null;
 // platform -> absolute path of the last Meta DYI archive the user picked. Held in main (not the
 // renderer) so filesystem paths never leak into the page; the sync reads from here.
 const pickedArchives = {};
@@ -169,6 +172,17 @@ function closeActiveServer() {
       // already closing / closed
     }
     activeServer = null;
+  }
+}
+
+function closeFullDbMirrorServer() {
+  if (fullDbMirrorServer) {
+    try {
+      fullDbMirrorServer.stop();
+    } catch {
+      // already torn down
+    }
+    fullDbMirrorServer = null;
   }
 }
 
@@ -321,6 +335,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   closeActiveServer();
+  closeFullDbMirrorServer();
   appdb.flush();
 });
 
@@ -433,10 +448,6 @@ ipcMain.handle('sync-to-phone', async (_event, payload = {}) => {
   };
 });
 
-// Open the Full Disk Access settings pane so the guided panel's button actually helps. Reuses the
-// shared opener (specific FDA anchor → Privacy & Security root fallback).
-ipcMain.handle('open-full-disk-access', async () => Boolean(await openFullDiskAccessPane()));
-
 // Desktop-direct import: read the selected local sources on THIS Mac and merge them into a CSV using
 // the EXACT same helper pipeline as the phone handoff — but instead of serving it over the LAN for a
 // phone to scan, return the CSV text so the renderer can feed it straight into the embedded app's
@@ -475,4 +486,30 @@ ipcMain.handle('sync-full-db', async (_event, params = {}) => {
   const bytes = await dbSync.fetchFullDb({ host, port, token });
   const counts = appdb.hydrateFromBytes(bytes);
   return { ok: true, bytes: bytes.length, counts };
+});
+
+// Phase 2 — full-DB sync, OUTBOUND ("Mirror to my phone"). Start a single-use LAN server that serves
+// THIS Mac's whole database at /db.sqlite?token=…, and return the QR/deep-link the phone scans. The
+// phone's existing /import screen pulls it via mode=fulldb (the same contract the desktop uses to pull
+// the phone). Bytes are exported live from the sql.js instance per request, so the phone always gets a
+// current snapshot. When the phone fetches (or the server times out) we push 'handoff-done'.
+ipcMain.handle('mirror-full-db-to-phone', async () => {
+  closeFullDbMirrorServer();
+  const started = await dbServe.startFullDbServer({ getBytes: () => appdb.exportBytes() });
+  fullDbMirrorServer = started;
+
+  const qrDataUrl = started.deepLink
+    ? await QRCode.toDataURL(started.deepLink, { margin: 1, width: 320 })
+    : null;
+
+  started.done
+    .then((reason) => {
+      fullDbMirrorServer = null;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('handoff-done', { reason });
+      }
+    })
+    .catch(() => {});
+
+  return { host: started.host, port: started.port, deepLink: started.deepLink, qrDataUrl };
 });

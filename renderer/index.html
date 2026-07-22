@@ -90,20 +90,8 @@
               Instagram and Facebook import from a downloaded archive. Nothing leaves your Mac.
             </p>
 
-            <!-- Full Disk Access guidance: hidden unless a source DB exists but can't be read. -->
-            <section id="fda-panel" class="panel warn" hidden>
-        <h2>Grant Full Disk Access</h2>
-        <p>
-          This app can't read your Messages/WhatsApp database yet. macOS requires
-          <strong>Full Disk Access</strong> for the app running Dunbar Desktop.
-        </p>
-        <ol>
-          <li>Click the button below to open <em>Privacy &amp; Security → Full Disk Access</em>.</li>
-          <li>Enable <strong>Dunbar Desktop</strong> (or your terminal, if you launched via <code>npm start</code>).</li>
-          <li>Fully quit and relaunch this app, then try again.</li>
-        </ol>
-        <button id="open-fda" class="btn secondary" type="button">Open Full Disk Access settings…</button>
-      </section>
+      <!-- Full Disk Access is reached inline from a locked Messages/WhatsApp row (the "Grant Full Disk
+           Access…" button on the source), not a standalone card — see the per-source affordance below. -->
 
       <section class="panel">
         <h2>Import from this Mac</h2>
@@ -125,8 +113,9 @@
       <section class="panel">
         <h2>Mirror to my phone</h2>
         <p class="hint">
-          Send the people from your selected Mac sources to Dunbar on your phone. Create a one-time
-          code, then scan it with your iPhone Camera — phone and Mac on the same Wi-Fi.
+          Send this Mac's <strong>entire Dunbar database</strong> — circles, notes, touchpoints, and
+          settings — to Dunbar on your phone. Create a one-time code, then scan it with your iPhone
+          Camera; phone and Mac on the same Wi-Fi. This <strong>replaces</strong> the data on your phone.
         </p>
         <div class="sync-row">
           <button id="mirror-phone" class="btn secondary" type="button">Create phone QR</button>

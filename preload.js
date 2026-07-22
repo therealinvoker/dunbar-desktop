@@ -31,15 +31,18 @@ contextBridge.exposeInMainWorld('dunbar', {
   /** Open a platform's "Download Your Information" export page in the default browser. */
   openExportUrl: (platform) => ipcRenderer.invoke('open-export-url', platform),
 
-  /** Open macOS Full Disk Access settings. */
-  openFullDiskAccess: () => ipcRenderer.invoke('open-full-disk-access'),
-
   /**
-   * Phase 2 full-DB sync: fetch the phone's whole dunbar.db over the LAN ({ host, port, token }) and
-   * re-hydrate the desktop's sql.js instance from it → { ok, bytes, counts }. Rejects with a readable
-   * message on failure. The renderer reloads the app view on success.
+   * Phase 2 full-DB sync (inbound): fetch the phone's whole dunbar.db over the LAN ({ host, port,
+   * token }) and re-hydrate the desktop's sql.js instance from it → { ok, bytes, counts }. Rejects
+   * with a readable message on failure. The renderer reloads the app view on success.
    */
   syncFullDb: (payload) => ipcRenderer.invoke('sync-full-db', payload),
+
+  /**
+   * Phase 2 full-DB sync (outbound, "Mirror to my phone"): start a single-use LAN server serving THIS
+   * Mac's whole DB and get the QR/deep-link the phone scans → { host, port, deepLink, qrDataUrl }.
+   */
+  mirrorFullDbToPhone: () => ipcRenderer.invoke('mirror-full-db-to-phone'),
 
   /**
    * Subscribe to handoff completion ('fetched' once the phone pulls the CSV, or 'timeout').

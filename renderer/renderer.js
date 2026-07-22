@@ -37,8 +37,6 @@ const els = {
   qr: document.getElementById('qr'),
   noLan: document.getElementById('no-lan'),
   deeplink: document.getElementById('deeplink'),
-  fdaPanel: document.getElementById('fda-panel'),
-  openFda: document.getElementById('open-fda'),
   fulldbLink: document.getElementById('fulldb-link'),
   fulldbSync: document.getElementById('fulldb-sync'),
   fulldbStatus: document.getElementById('fulldb-status'),
@@ -110,13 +108,11 @@ async function onRequestSource(id) {
     const info = await window.dunbar.requestSource(id);
     availabilityById[id] = info;
     if (info.reason === 'granted') {
-      els.fdaPanel.hidden = true;
       els.status.textContent = `${label} is ready.`;
     } else if (info.reason === 'not-installed') {
       els.status.textContent = `${label} isn't installed or synced on this Mac.`;
     } else {
       // fda-missing
-      els.fdaPanel.hidden = false;
       els.status.textContent = info.openedFda
         ? 'Opened Full Disk Access — add & enable Dunbar Desktop (or your terminal), then relaunch this app.'
         : 'Open Privacy & Security → Full Disk Access, enable Dunbar Desktop, then relaunch.';
@@ -128,13 +124,16 @@ async function onRequestSource(id) {
   }
 }
 
-/** Enable the import + mirror actions once at least one source is readable / an archive is picked. */
+/**
+ * Enable the "Import to Dunbar" action once at least one source is readable / an archive is picked.
+ * "Mirror to my phone" is NOT gated on sources — it serves the live app database (Phase 2 full-DB
+ * sync), which always exists — so it stays enabled.
+ */
 function setActionsEnabled() {
   const anyReady =
     Object.values(availabilityById).some((s) => s.available) ||
     Object.keys(pickedArchives).length > 0;
   els.importMac.disabled = !anyReady;
-  els.mirrorPhone.disabled = !anyReady;
   return anyReady;
 }
 
@@ -143,7 +142,14 @@ function renderArchiveRow(li, checkbox, src) {
   const picked = pickedArchives[src.id];
   checkbox.disabled = !picked; // can't include until a valid archive is parsed
   checkbox.checked = Boolean(picked);
-  li.append(badge(picked ? `${picked.count} people from archive` : 'no archive yet'));
+  // A parsed archive only lands in `pickedArchives` when count > 0 (empty archives are rejected in
+  // onPickArchive), so a picked archive is always a success → green 'ok' badge (sage token). Nothing
+  // picked yet stays neutral. Errors surface in the status line / the separate HTML-warn badge below.
+  li.append(
+    picked
+      ? badge(`${picked.count} people from archive`, 'ok')
+      : badge('no archive yet'),
+  );
   // Meta's DEFAULT export is HTML; it imports but is parsed best-effort. Nudge toward JSON.
   if (picked && picked.format === 'html') {
     li.append(badge('HTML export — JSON is more reliable', 'warn'));
@@ -235,8 +241,6 @@ async function refreshAvailability() {
   try {
     const sources = await window.dunbar.checkSources();
     availabilityById = Object.fromEntries(sources.map((s) => [s.id, s]));
-    const needsFda = sources.some((s) => s.needsFullDiskAccess);
-    els.fdaPanel.hidden = !needsFda;
   } catch {
     availabilityById = {};
   }
@@ -324,24 +328,20 @@ async function onImportFromMac() {
   }
 }
 
-// SECONDARY (outbound) action: mirror the selected Mac sources TO the phone via a one-time QR the
-// phone scans (the phone imports the CSV over the LAN). Framed from the Mac's perspective.
+// SECONDARY (outbound) action: mirror THIS Mac's WHOLE Dunbar database to the phone (Phase 2 full-DB
+// sync). We start a single-use LAN server serving the desktop's dunbar.db and show a QR; the phone
+// scans it and its /import screen pulls the DB via mode=fulldb — replacing the phone's data with this
+// Mac's. Not tied to source selection (it's the live app DB, not a fresh source read).
 async function onMirrorToPhone() {
-  const enabled = selectedDbSources();
-  const archives = selectedArchives();
-  if (enabled.length === 0 && archives.length === 0) {
-    els.mirrorStatus.textContent = 'Select at least one source or pick an archive.';
-    return;
-  }
   els.mirrorPhone.disabled = true;
-  els.mirrorStatus.textContent = 'Reading sources and building the phone code…';
+  els.mirrorStatus.textContent = 'Preparing this Mac’s database and building the phone code…';
   els.handoff.hidden = true;
   try {
-    const result = await window.dunbar.syncToPhone({ enabled, archives });
+    const result = await window.dunbar.mirrorFullDbToPhone();
     renderHandoff(result);
     els.mirrorStatus.textContent = result.deepLink
-      ? 'Ready — scan the QR with your iPhone Camera.'
-      : 'Built the export, but no Wi-Fi/LAN address was found.';
+      ? 'Ready — scan the QR with your iPhone Camera. Your phone will mirror this Mac’s database.'
+      : 'Prepared the database, but no Wi-Fi/LAN address was found — connect to Wi-Fi and try again.';
   } catch (err) {
     els.mirrorStatus.textContent = `Mirror failed: ${err && err.message ? err.message : err}`;
   } finally {
@@ -360,7 +360,6 @@ window.dunbar.onHandoffDone(({ reason }) => {
 
 els.importMac.addEventListener('click', onImportFromMac);
 els.mirrorPhone.addEventListener('click', onMirrorToPhone);
-els.openFda.addEventListener('click', () => window.dunbar.openFullDiskAccess());
 
 // Phase 2 — full-DB sync (phone → desktop). Pull the phone's whole dunbar.db over the LAN using the
 // pasted dunbar:// link, hydrate the desktop's sql.js instance, then reload the app view so it shows
@@ -412,7 +411,13 @@ refreshAvailability();
   }
 
   navtabs.forEach((tab) => {
-    tab.addEventListener('click', () => navigateApp(tab.dataset.route));
+    tab.addEventListener('click', () => {
+      // A left-nav click always returns to the app view: dismiss the Connections screen if it's open
+      // (so it can't stay layered on top / block interaction), then navigate the app to the tab. The
+      // guest's open-request counter is unchanged, so pollGuestState won't immediately reopen it.
+      closeConnect();
+      navigateApp(tab.dataset.route);
+    });
   });
 
   // Highlight the active tab from the webview's current route (group-stripped, e.g. "/circles").

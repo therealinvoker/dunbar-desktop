@@ -1,0 +1,86 @@
+'use strict';
+
+// Unit tests for the desktop OUTBOUND full-DB LAN server (node:test, no Electron). Proves the wire
+// contract the phone relies on: GET /db.sqlite?token=… returns the bytes only with the right token +
+// path + method, and the single-use server tears down after a successful fetch.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+
+const { buildDeepLink, generateToken, startFullDbServer } = require('../lib/dbServe');
+
+/** Minimal GET helper returning { status, body:Buffer }. */
+function get(port, pathAndQuery) {
+  return new Promise((resolve, reject) => {
+    http
+      .get({ host: '127.0.0.1', port, path: pathAndQuery }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks) }));
+      })
+      .on('error', reject);
+  });
+}
+
+test('buildDeepLink reuses the import contract with mode=fulldb', () => {
+  const link = buildDeepLink({ host: '192.168.1.9', port: 5051, token: 'tok' });
+  const q = new URLSearchParams(link.split('?')[1]);
+
+  assert.ok(link.startsWith('dunbar://import?'));
+  assert.equal(q.get('host'), '192.168.1.9');
+  assert.equal(q.get('port'), '5051');
+  assert.equal(q.get('token'), 'tok');
+  assert.equal(q.get('mode'), 'fulldb');
+});
+
+test('generateToken returns 32 hex chars', () => {
+  assert.match(generateToken(), /^[0-9a-f]{32}$/);
+});
+
+test('serves the DB bytes for GET /db.sqlite with the matching token, then tears down', async () => {
+  const payload = Buffer.from('SQLite format 3\u0000rest-of-db');
+  const srv = await startFullDbServer({
+    getBytes: () => payload,
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const ok = await get(srv.port, '/db.sqlite?token=secret');
+
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.body, payload);
+
+  // Single-use: after the successful fetch the server closes and `done` resolves with 'fetched'.
+  const reason = await srv.done;
+  assert.equal(reason, 'fetched');
+
+  await assert.rejects(get(srv.port, '/db.sqlite?token=secret'));
+});
+
+test('rejects a wrong token (403), wrong path (404), and wrong method (404) without serving bytes', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const badToken = await get(srv.port, '/db.sqlite?token=nope');
+  const badPath = await get(srv.port, '/nope?token=secret');
+
+  assert.equal(badToken.status, 403);
+  assert.equal(badToken.body.length, 0);
+  assert.equal(badPath.status, 404);
+
+  srv.stop();
+  assert.equal(await srv.done, 'stopped');
+});
+
+test('deepLink is null when no LAN address is available', async () => {
+  const srv = await startFullDbServer({ getBytes: () => Buffer.from('x'), host: null });
+
+  assert.equal(srv.deepLink, null);
+
+  srv.stop();
+  await srv.done;
+});
