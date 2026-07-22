@@ -40,6 +40,9 @@ const els = {
   fulldbLink: document.getElementById('fulldb-link'),
   fulldbSync: document.getElementById('fulldb-sync'),
   fulldbStatus: document.getElementById('fulldb-status'),
+  fdaIndicator: document.getElementById('fda-indicator'),
+  fdaGrant: document.getElementById('fda-grant'),
+  fdaNote: document.getElementById('fda-note'),
 };
 
 // The embedded app <webview>, shared across the shell so the full-DB sync can reload it after a
@@ -52,6 +55,15 @@ function reloadAppView() {
 
 // id -> availability info from the last checkSources() probe (DB sources only).
 let availabilityById = {};
+// App-wide Full Disk Access state. FDA is a single macOS (TCC) permission for this process, NOT
+// per-source: if we can read ANY FDA-gated DB, the app already has FDA (so a source that's still
+// unreadable simply has no usable DB on this Mac — it is not an FDA problem). We never render
+// contradictory per-source "grant FDA" buttons; one section-level control governs the whole group.
+let fdaGranted = false;
+function recomputeFda() {
+  fdaGranted = Object.values(availabilityById).some((s) => s && s.available);
+  return fdaGranted;
+}
 // platform -> { count } for a picked+parsed archive (Instagram/Facebook).
 const pickedArchives = {};
 
@@ -77,39 +89,51 @@ function button(text, kind, onClick) {
  * NOT granted → the actionable "Grant Full Disk Access…" button whose click opens the FDA pane.
  * Flips automatically via the window-focus re-probe once the user grants access and returns.
  */
-function fdaControl(src, granted) {
-  if (granted) {
-    const b = button('✓ Full Disk Access granted', 'ok', () => {});
-    b.disabled = true;
-    b.setAttribute('aria-label', `Full Disk Access granted for ${src.label || src.id}`);
-    return b;
+/**
+ * Render the SINGLE app-wide Full Disk Access affordance for the whole "Import from this Mac"
+ * section (FDA is one macOS/TCC permission for the process, not per-source). Granted → a green
+ * "✓ Full Disk Access granted" indicator; not granted → one actionable grant button (which opens
+ * the FDA pane) plus a short note. The per-source rows never carry their own grant buttons.
+ */
+function renderFdaSection() {
+  if (fdaGranted) {
+    els.fdaIndicator.hidden = false;
+    els.fdaGrant.hidden = true;
+    els.fdaNote.hidden = true;
+  } else {
+    els.fdaIndicator.hidden = true;
+    els.fdaGrant.hidden = false;
+    els.fdaNote.hidden = false;
   }
-  return button('Grant Full Disk Access…', 'secondary', () => onRequestSource(src.id));
 }
 
 function renderDbRow(li, checkbox, src) {
   const info = availabilityById[src.id];
+
+  // App-wide FDA not granted → lock EVERY local row (greyed, checkbox off/disabled). Granting is
+  // handled once by the section-level control above, so rows never show a "grant FDA" button that
+  // could contradict a sibling. The checkbox is source SELECTION only, decoupled from FDA.
+  if (!fdaGranted) {
+    li.classList.add('locked');
+    checkbox.checked = false;
+    checkbox.disabled = true;
+    li.append(badge('Locked'));
+    return;
+  }
+
+  // FDA granted → each row shows its OWN availability, never FDA.
   if (info && info.available) {
-    // Access granted: the include checkbox is on and the FDA control shows the green ✓ confirmation.
     checkbox.checked = true;
-    li.append(fdaControl(src, true));
+    li.append(badge('Ready', 'ok'));
     return;
   }
 
+  // Readable-app but this source is unreadable → it simply has no usable DB on this Mac (empty or
+  // absent chat.db / WhatsApp not synced). This is the case the old code mislabeled as "needs FDA".
   checkbox.checked = false;
-  checkbox.disabled = true; // can't toggle until access is granted; the button below is the affordance
-
-  // WhatsApp file simply absent → the native app isn't installed/synced. This is DISTINCT from an
-  // FDA gate: opening settings wouldn't help, so we show its own message and no "Grant" button.
-  const notInstalled =
-    src.id === 'whatsapp' && info && !info.available && !info.exists && !info.needsFullDiskAccess;
-  if (notInstalled) {
-    li.append(badge('not installed or synced', 'warn'));
-    return;
-  }
-
-  // FDA gate (DB present but unreadable, or iMessage): the actionable grant button, no status badge.
-  li.append(fdaControl(src, false));
+  checkbox.disabled = true;
+  const msg = src.id === 'imessage' ? 'No Messages database found' : 'Not installed or synced';
+  li.append(badge(msg, 'warn'));
 }
 
 /**
@@ -133,6 +157,8 @@ async function onRequestSource(id) {
         ? 'Opened Full Disk Access — add & enable Dunbar Desktop (or your terminal), then relaunch this app.'
         : 'Open Privacy & Security → Full Disk Access, enable Dunbar Desktop, then relaunch.';
     }
+    recomputeFda();
+    renderFdaSection();
     renderSources();
     setActionsEnabled();
   } catch (err) {
@@ -260,6 +286,8 @@ async function refreshAvailability() {
   } catch {
     availabilityById = {};
   }
+  recomputeFda();
+  renderFdaSection();
   renderSources();
   const anyReady = setActionsEnabled();
   if (!anyReady) {
@@ -376,6 +404,11 @@ window.dunbar.onHandoffDone(({ reason }) => {
 
 els.importMac.addEventListener('click', onImportFromMac);
 els.mirrorPhone.addEventListener('click', onMirrorToPhone);
+
+// Single app-wide "Grant Full Disk Access…" control for the local-import section. FDA is one
+// process-level macOS permission, so we open the pane via any FDA-gated source; the window-focus
+// re-probe flips the whole section to the green granted indicator once access is returned.
+els.fdaGrant.addEventListener('click', () => onRequestSource('imessage'));
 
 // Phase 2 — full-DB sync (phone → desktop). Pull the phone's whole dunbar.db over the LAN using the
 // pasted dunbar:// link, hydrate the desktop's sql.js instance, then reload the app view so it shows

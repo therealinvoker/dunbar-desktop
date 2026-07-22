@@ -349,6 +349,24 @@ body {
   color: var(--c-faint);
 }
 
+/* When app-wide Full Disk Access is not granted, the whole local-import group is locked: rows dim
+   and their badge reads "Locked" (all identical, so no per-source contradiction). Themed via tokens. */
+.source.locked {
+  opacity: 0.55;
+}
+
+/* The single section-level Full Disk Access control (indicator OR grant button + note). */
+.fda-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin: 0 0 var(--space-md);
+}
+.fda-row .hint {
+  margin: 0;
+}
+
 /* Archive rows (Instagram/Facebook) stack a header row over the action buttons + guided steps. */
 .source.archive {
   flex-wrap: wrap;
