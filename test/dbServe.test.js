@@ -12,7 +12,9 @@ const {
   buildDeepLink,
   buildSyncDevicesDeepLink,
   generateToken,
+  parseConvergeParams,
   startFullDbServer,
+  SYNC_CONVERGE_PATH,
 } = require('../lib/dbServe');
 
 /** Minimal GET helper returning { status, body:Buffer }. */
@@ -138,6 +140,78 @@ test('rejects a wrong token on /sync-snapshot.json (403)', async () => {
 
   assert.equal(res.status, 403);
   assert.equal(res.body.length, 0);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('parseConvergeParams extracts merger coords, and rejects an incomplete trigger', () => {
+  const q = new URLSearchParams('token=peer&host=10.0.0.2&port=5051&ctoken=mtok');
+  const missing = new URLSearchParams('token=peer&host=10.0.0.2');
+
+  assert.deepEqual(parseConvergeParams(q), { host: '10.0.0.2', port: '5051', token: 'mtok' });
+  assert.equal(parseConvergeParams(missing), null);
+});
+
+test('sync-devices mode: snapshot serve stays alive, then /sync-converge fires onConverge and tears down', async () => {
+  let converged = null;
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    onConverge: (m) => {
+      converged = m;
+    },
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  // With a converge callback, pulling the snapshot must NOT tear the server down…
+  const snap1 = await get(srv.port, '/sync-snapshot.json?token=secret');
+  const snap2 = await get(srv.port, '/sync-snapshot.json?token=secret');
+
+  assert.equal(snap1.status, 200);
+  assert.equal(snap2.status, 200); // still serving — proves it stayed alive
+
+  // …until the peer closes the loop via /sync-converge, handing back its coords.
+  const conv = await get(srv.port, `${SYNC_CONVERGE_PATH}?token=secret&host=10.0.0.2&port=5051&ctoken=mtok`);
+
+  assert.equal(conv.status, 200);
+  assert.deepEqual(converged, { host: '10.0.0.2', port: '5051', token: 'mtok' });
+  assert.equal(await srv.done, 'converged');
+});
+
+test('/sync-converge with missing coords returns 400 and does not fire onConverge', async () => {
+  let fired = false;
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    onConverge: () => {
+      fired = true;
+    },
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const res = await get(srv.port, `${SYNC_CONVERGE_PATH}?token=secret&host=h`);
+
+  assert.equal(res.status, 400);
+  assert.equal(fired, false);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('/sync-converge is 404 without an onConverge handler (plain serve)', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const res = await get(srv.port, `${SYNC_CONVERGE_PATH}?token=secret&host=h&port=1&ctoken=t`);
+
+  assert.equal(res.status, 404);
 
   srv.stop();
   await srv.done;

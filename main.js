@@ -680,6 +680,25 @@ ipcMain.handle('sync-devices-serve', async () => {
   const started = await dbServe.startFullDbServer({
     getBytes: () => appdb.exportBytes(),
     getSnapshotJson: () => appdb.readSnapshotJson(),
+    // CLOSED LOOP (scan direction): after the phone pulls this Mac's snapshot, unions it, and resolves
+    // conflicts, it calls back here with its OWN coords (now serving the union). We pull the phone's
+    // whole DB and hydrate — non-destructive in effect since the phone now holds a SUPERSET of this
+    // Mac — so BOTH devices end at the union from the single handshake. Reuses the tested full-DB pull.
+    onConverge: (merger) => {
+      Promise.resolve()
+        .then(() => dbSync.fetchFullDb({ host: merger.host, port: merger.port, token: merger.token }))
+        .then((bytes) => appdb.hydrateFromBytes(bytes))
+        .then((counts) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('sync-devices-converged', { counts });
+          }
+        })
+        .catch(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('sync-devices-converged', { error: true });
+          }
+        });
+    },
   });
   fullDbMirrorServer = started;
 
@@ -697,4 +716,42 @@ ipcMain.handle('sync-devices-serve', async () => {
     .catch(() => {});
 
   return { host: started.host, port: started.port, deepLink: started.deepLink, qrDataUrl };
+});
+
+// "Sync devices" (non-destructive union), DESKTOP as the PULLER (the Mac pastes the phone's link). The
+// webview can't CORS-fetch the phone, so Node pulls the phone's JSON snapshot here and returns it; the
+// renderer hands it to the app-view's `__dunbarSyncDevices` bridge, which runs the SAME merge engine +
+// CircleConflictResolver and applies the union to appdb (through the sql.js IPC). Returns the peer coords
+// so the renderer can trigger the return hop once the app-view is done.
+ipcMain.handle('sync-devices-pull', async (_event, params = {}) => {
+  const { host, port, token } = params.link ? dbSync.parseHandoffLink(params.link) : params;
+  const snapshotJson = await dbSync.fetchSyncSnapshot({ host, port, token });
+  return { snapshotJson, peer: { host, port, token } };
+});
+
+// Return hop for the PULLER direction: once the app-view has applied the union to appdb, serve THIS
+// Mac's (now-merged) snapshot and ask the phone to converge by pulling it. The phone's Sync devices
+// server answers `/sync-converge`, pulls our `/sync-snapshot.json` union, and re-merges (idempotent,
+// pinned circles) so it lands on the same union. Single-use serve: it tears down after the phone pulls.
+ipcMain.handle('sync-devices-converge-peer', async (_event, peer = {}) => {
+  closeFullDbMirrorServer();
+  const started = await dbServe.startFullDbServer({
+    getBytes: () => appdb.exportBytes(),
+    getSnapshotJson: () => appdb.readSnapshotJson(),
+  });
+  fullDbMirrorServer = started;
+  started.done
+    .then(() => {
+      fullDbMirrorServer = null;
+    })
+    .catch(() => {});
+
+  if (!started.host) {
+    return { ok: false, reason: 'no-lan' };
+  }
+  const ok = await dbSync.requestPeerConverge(
+    { host: peer.host, port: peer.port, token: peer.token },
+    { host: started.host, port: started.port, token: started.token },
+  );
+  return { ok };
 });

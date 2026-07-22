@@ -421,7 +421,7 @@ async function onSyncDevices() {
     activeOutbound = 'sync';
     renderHandoff(result);
     els.syncDevicesStatus.textContent = result.deepLink
-      ? 'Ready — scan the QR with your iPhone Camera. Your phone will combine both, then copy it back here.'
+      ? 'Ready — scan the QR with your iPhone Camera. Your phone combines both, then brings this Mac to match automatically.'
       : 'Prepared the data, but no Wi-Fi/LAN address was found — connect to Wi-Fi and try again.';
   } catch (err) {
     els.syncDevicesStatus.textContent = `Sync failed: ${err && err.message ? err.message : err}`;
@@ -469,12 +469,15 @@ async function onMirrorToPhone() {
 // The single-use server tears down after the phone fetches (or times out); reflect that on whichever
 // outbound flow started it.
 window.dunbar.onHandoffDone(({ reason }) => {
-  const statusEl = activeOutbound === 'mirror' ? els.mirrorStatus : els.syncDevicesStatus;
-  if (reason === 'fetched') {
-    statusEl.textContent =
-      activeOutbound === 'mirror'
-        ? 'Sent ✓ — mirrored on your phone.'
-        : 'Combined on your phone ✓ — now paste its link below to copy the result back here.';
+  const isMirror = activeOutbound === 'mirror';
+  const statusEl = isMirror ? els.mirrorStatus : els.syncDevicesStatus;
+  if (reason === 'converged') {
+    // Sync devices closed loop: `onSyncDevicesConverged` already set the success status + reloaded.
+    // Nothing to do here (this only fires for the sync flow, never the mirror).
+  } else if (reason === 'fetched') {
+    statusEl.textContent = isMirror
+      ? 'Sent ✓ — mirrored on your phone.'
+      : 'Combined on your phone ✓.';
   } else {
     statusEl.textContent = 'Phone code timed out — tap the button again to make a new one.';
   }
@@ -490,30 +493,65 @@ els.mirrorPhone.addEventListener('click', onMirrorToPhone);
 // re-probe flips the whole section to the green granted indicator once access is returned.
 els.fdaGrant.addEventListener('click', () => onRequestSource('imessage'));
 
-// Sync devices — CONVERGENCE step (phone → this Mac). After the phone has combined both databases, its
-// DB is a superset of this Mac's, so copying it back is non-destructive in effect: paste the phone's
-// dunbar:// link, pull its whole DB over the LAN, hydrate this Mac's sql.js instance, and reload the
-// app view. Reuses the tested full-DB pull; the union itself always ran on the phone.
-async function onFullDbSync() {
+// Sync devices — DESKTOP AS THE PULLER (phone shows the link; this Mac initiates). NON-destructive:
+// Node pulls the phone's JSON snapshot, the app-view unions it with this Mac's DB (SAME merge engine +
+// CircleConflictResolver as the phone) and applies it, then we ask the phone to converge by pulling the
+// now-merged snapshot back — so BOTH devices end at the union from one paste. The destructive full-DB
+// replace lives only in the Advanced disclosure below; this routine path never overwrites anything.
+async function onSyncDevicesPull() {
   const link = (els.fulldbLink.value || '').trim();
   if (!link) {
     els.fulldbStatus.textContent = 'Paste the dunbar:// link from your phone first.';
     return;
   }
+  if (!appWebview || !appWebviewReady) {
+    els.fulldbStatus.textContent = 'The app view is still loading — try again in a moment.';
+    return;
+  }
   els.fulldbSync.disabled = true;
-  els.fulldbStatus.textContent = 'Copying the combined data from your phone…';
+  els.fulldbStatus.textContent = 'Reading your phone and combining…';
   try {
-    const result = await window.dunbar.syncFullDb({ link });
-    const { people, circles, touchpoints } = result.counts;
-    els.fulldbStatus.textContent = `Combined ✓ — ${people} people, ${circles} circles, ${touchpoints} touchpoints. Reloading…`;
+    // 1) Node pulls the phone's snapshot (the webview can't CORS-fetch the phone).
+    const { snapshotJson, peer } = await window.dunbar.syncDevicesPull({ link });
+    // 2) Hand it to the app-view bridge, which merges + shows the CircleConflictResolver in-app and
+    //    applies the union to appdb. executeJavaScript resolves with the returned promise's value, so
+    //    this awaits until the user has resolved any conflicts.
+    const jsonLiteral = JSON.stringify(snapshotJson);
+    const stats = await appWebview.executeJavaScript(
+      `window.__dunbarSyncDevices ? window.__dunbarSyncDevices(${jsonLiteral}) : null`,
+    );
+    if (!stats) {
+      els.fulldbStatus.textContent = 'Pulled your phone, but the app view sync bridge wasn’t ready. Try again.';
+      return;
+    }
+    // 3) Return hop: serve this Mac's merged snapshot and ask the phone to pull it so it converges too.
+    els.fulldbStatus.textContent = 'Combined on this Mac ✓ — bringing your phone to match…';
+    const converge = await window.dunbar.syncDevicesConvergePeer(peer);
+    els.fulldbStatus.textContent = converge && converge.ok
+      ? `Both devices combined ✓ — ${stats.peopleMerged} people here. Reloading…`
+      : `Combined on this Mac ✓ (${stats.peopleMerged} people). Couldn’t reach your phone to finish — open Sync devices there and paste this Mac’s link. Reloading…`;
     reloadAppView();
   } catch (err) {
-    els.fulldbStatus.textContent = `Copy failed: ${err && err.message ? err.message : err}`;
+    els.fulldbStatus.textContent = `Combine failed: ${err && err.message ? err.message : err}`;
   } finally {
     els.fulldbSync.disabled = false;
   }
 }
-els.fulldbSync.addEventListener('click', onFullDbSync);
+els.fulldbSync.addEventListener('click', onSyncDevicesPull);
+
+// CLOSED LOOP (scan direction): the Mac showed the QR, the phone merged, then called this Mac's
+// /sync-converge; main pulled the phone's union and hydrated appdb. Reflect it + reload the app view so
+// both devices now show the combined data — no manual "copy back" step needed.
+window.dunbar.onSyncDevicesConverged((data) => {
+  if (data && data.error) {
+    els.syncDevicesStatus.textContent =
+      'Combined on your phone ✓, but bringing it back to this Mac failed — paste your phone’s link below to finish.';
+    return;
+  }
+  const counts = (data && data.counts) || {};
+  els.syncDevicesStatus.textContent = `Both devices combined ✓ — ${counts.people ?? ''} people here. Reloading…`;
+  reloadAppView();
+});
 
 // Re-check readability when the user returns to the window (e.g. after granting FDA in Settings and
 // relaunching, or just tabbing back). This ONLY re-probes + updates the UI/guidance — it never opens

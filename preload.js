@@ -60,6 +60,31 @@ contextBridge.exposeInMainWorld('dunbar', {
   syncDevicesServe: () => ipcRenderer.invoke('sync-devices-serve'),
 
   /**
+   * "Sync devices", DESKTOP as the PULLER (paste the phone's link). Pull the phone's JSON snapshot over
+   * Node (the webview can't CORS-fetch it) → { snapshotJson, peer }. Hand `snapshotJson` to the app-view
+   * bridge `window.__dunbarSyncDevices(json)`, which runs the union + CircleConflictResolver and applies
+   * it; then call `syncDevicesConvergePeer(peer)` to bring the phone to the same union.
+   */
+  syncDevicesPull: (payload) => ipcRenderer.invoke('sync-devices-pull', payload),
+
+  /**
+   * Return hop after the app-view applied the union: serve this Mac's merged snapshot and ask the phone
+   * (`peer` from `syncDevicesPull`) to converge by pulling it → { ok }. Both devices end at the union.
+   */
+  syncDevicesConvergePeer: (peer) => ipcRenderer.invoke('sync-devices-converge-peer', peer),
+
+  /**
+   * Subscribe to the CLOSED-LOOP convergence completing on THIS Mac (scan direction: the phone merged
+   * then asked us to pull its union). Fires `{ counts }` on success or `{ error:true }`. The renderer
+   * reloads the app view so the merged data shows. Returns an unsubscribe function.
+   */
+  onSyncDevicesConverged: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('sync-devices-converged', listener);
+    return () => ipcRenderer.removeListener('sync-devices-converged', listener);
+  },
+
+  /**
    * Phase 2 (B1) suppression-list sync: pull ONLY the phone's deleted-identity list from a pasted
    * `dunbar://…` link (same link as the full-DB pull) and apply it to this Mac → { ok, received,
    * applied, total }. Does NOT overwrite the whole DB; desktop imports/display then honour the same

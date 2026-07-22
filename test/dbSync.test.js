@@ -15,6 +15,7 @@ const path = require('node:path');
 const initSqlJs = require('sql.js');
 
 const dbSync = require('../lib/dbSync');
+const dbServe = require('../lib/dbServe');
 const appdb = require('../lib/appdb');
 
 /** Build a sample "phone" dunbar.db with an OLDER schema: `people` is missing `mailing_address`
@@ -279,6 +280,55 @@ test('fetchSyncSnapshot rejects a non-JSON body (not a Dunbar snapshot)', async 
   } finally {
     server.close();
   }
+});
+
+test('buildConvergeUrl is authed by the peer token and carries the merger coords', () => {
+  const url = dbSync.buildConvergeUrl(
+    { host: '10.0.0.9', port: 7000, token: 'peerTok' },
+    { host: '10.0.0.2', port: 5051, token: 'mergerTok' },
+  );
+  const q = new URLSearchParams(url.split('?')[1]);
+
+  assert.ok(url.startsWith('http://10.0.0.9:7000/sync-converge?'));
+  assert.equal(q.get('token'), 'peerTok');
+  assert.equal(q.get('host'), '10.0.0.2');
+  assert.equal(q.get('port'), '5051');
+  assert.equal(q.get('ctoken'), 'mergerTok');
+});
+
+test('requestPeerConverge resolves false (never throws) when the peer is unreachable', async () => {
+  // Nothing listening on this port → connection refused → false.
+  const ok = await dbSync.requestPeerConverge(
+    { host: '127.0.0.1', port: 1, token: 'p' },
+    { host: '127.0.0.1', port: 2, token: 'm' },
+    500,
+  );
+
+  assert.equal(ok, false);
+});
+
+test('bidirectional convergence round-trip: merger asks peer to converge; peer receives its coords', async () => {
+  // The PEER (e.g. the phone / the QR-shower) runs a sync-devices server with the closed-loop callback.
+  let received = null;
+  const peer = await dbServe.startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    onConverge: (m) => {
+      received = m;
+    },
+    token: 'peerTok',
+    host: '127.0.0.1',
+  });
+
+  // The MERGER (having applied the union) asks the peer to converge, handing back its own coords.
+  const ok = await dbSync.requestPeerConverge(
+    { host: '127.0.0.1', port: peer.port, token: 'peerTok' },
+    { host: '10.0.0.2', port: 5051, token: 'mergerTok' },
+  );
+
+  assert.equal(ok, true);
+  assert.deepEqual(received, { host: '10.0.0.2', port: '5051', token: 'mergerTok' });
+  assert.equal(await peer.done, 'converged');
 });
 
 test('applySuppressedIdentities inserts the phone list idempotently (no whole-DB overwrite)', async () => {
