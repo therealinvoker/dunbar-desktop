@@ -20,6 +20,7 @@ const appdb = require('./lib/appdb');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
+const mdns = require('./lib/mdnsAdvertise');
 const { initDesktopNudges } = require('./lib/notifications');
 
 /** Serialize any thrown value (Error or not) into a readable string with stack when available. */
@@ -173,6 +174,10 @@ let desktopNudges = null;
 let activeServer = null;
 // The single-use LAN server that mirrors THIS Mac's whole DB to a phone ("Mirror to my phone").
 let fullDbMirrorServer = null;
+// The live Bonjour/mDNS advertisement paired with `fullDbMirrorServer`, so the phone can discover this
+// Mac's real reachable address/port even when the QR's baked-in IP is stale/unroutable. Torn down with
+// the server. Best-effort (see lib/mdnsAdvertise): a publish failure never breaks the QR/deep-link path.
+let syncAdvertisement = null;
 // platform -> absolute path of the last Meta DYI archive the user picked. Held in main (not the
 // renderer) so filesystem paths never leak into the page; the sync reads from here.
 const pickedArchives = {};
@@ -281,7 +286,33 @@ function closeActiveServer() {
   }
 }
 
+/** Stop the current mDNS advertisement (idempotent, best-effort). */
+function stopSyncAdvertisement() {
+  if (syncAdvertisement) {
+    try {
+      syncAdvertisement.stop();
+    } catch {
+      // advertiser already torn down / never published
+    }
+    syncAdvertisement = null;
+  }
+}
+
+/**
+ * Begin advertising the live sync session over mDNS so the phone can discover this Mac's reachable
+ * address regardless of the (possibly stale) IP baked into the QR. Advertised even when `started.host`
+ * is null — that's exactly the case mDNS rescues. Best-effort; failures are logged, not fatal.
+ */
+function startSyncAdvertisement(started) {
+  stopSyncAdvertisement();
+  syncAdvertisement = mdns.advertiseSyncService({ port: started.port, token: started.token });
+  if (syncAdvertisement && syncAdvertisement.error) {
+    console.warn('[sync] mDNS advertising unavailable; QR/deep-link only:', syncAdvertisement.error.message);
+  }
+}
+
 function closeFullDbMirrorServer() {
+  stopSyncAdvertisement();
   if (fullDbMirrorServer) {
     try {
       fullDbMirrorServer.stop();
@@ -652,6 +683,8 @@ ipcMain.handle('mirror-full-db-to-phone', async () => {
   closeFullDbMirrorServer();
   const started = await dbServe.startFullDbServer({ getBytes: () => appdb.exportBytes() });
   fullDbMirrorServer = started;
+  // Advertise over mDNS so the phone can discover this Mac even if the QR's baked-in IP is unroutable.
+  startSyncAdvertisement(started);
 
   const qrDataUrl = started.deepLink
     ? await QRCode.toDataURL(started.deepLink, { margin: 1, width: 320 })
@@ -660,6 +693,7 @@ ipcMain.handle('mirror-full-db-to-phone', async () => {
   started.done
     .then((reason) => {
       fullDbMirrorServer = null;
+      stopSyncAdvertisement();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('handoff-done', { reason });
       }
@@ -701,6 +735,8 @@ ipcMain.handle('sync-devices-serve', async () => {
     },
   });
   fullDbMirrorServer = started;
+  // Advertise over mDNS so the phone can discover this Mac even if the QR's baked-in IP is unroutable.
+  startSyncAdvertisement(started);
 
   const qrDataUrl = started.deepLink
     ? await QRCode.toDataURL(started.deepLink, { margin: 1, width: 320 })
@@ -709,6 +745,7 @@ ipcMain.handle('sync-devices-serve', async () => {
   started.done
     .then((reason) => {
       fullDbMirrorServer = null;
+      stopSyncAdvertisement();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('handoff-done', { reason });
       }
