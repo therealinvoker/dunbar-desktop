@@ -223,6 +223,38 @@ body {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  /* Firefox: thin, theme-colored scrollbar (thumb = borderStrong, transparent track). */
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border-strong) transparent;
+}
+
+/* Theme the WebKit scrollbar on the Connections overlay's scroll container so it reads as a
+   thin, subtle, theme-colored bar instead of the bright default one that clashes with the dark
+   surface. Token-driven (borderStrong thumb / muted hover, transparent track), so it follows the
+   system color scheme automatically — dark in dark mode, light in light mode. Mirrors the
+   dark-scrollbar approach added for the app's `.dbc-scroll` board containers (dunbar-app 02998a3). */
+.overlay-body::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.overlay-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.overlay-body::-webkit-scrollbar-thumb {
+  background: var(--c-border-strong);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.overlay-body::-webkit-scrollbar-thumb:hover {
+  background: var(--c-muted);
+}
+
+.overlay-body::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .icon-btn {
