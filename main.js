@@ -50,6 +50,75 @@ process.on('unhandledRejection', (reason) => {
 const APP_DIST_DIR = path.join(__dirname, '..', 'dunbar-app', 'dist');
 let appServer = null;
 
+// External (non-web) URL schemes the embedded app view may try to open — the "Text" action fires
+// `sms:` (via react-native-web's Linking → window.open), "Call" fires `tel:` (via window.location),
+// email routes to `mailto:`, plus FaceTime/Maps. Electron's <webview>/BrowserWindow silently DROP
+// navigations to these schemes (window.open is gated by setWindowOpenHandler; a `will-navigate` to a
+// non-http scheme is not honored), so without this interception clicking "Text" no-ops instead of
+// launching macOS Messages. We catch them and hand them to the OS via shell.openExternal.
+const EXTERNAL_URL_SCHEMES = new Set([
+  'sms:',
+  'imessage:',
+  'tel:',
+  'facetime:',
+  'facetime-audio:',
+  'mailto:',
+  'maps:',
+  'geo:',
+]);
+
+/** True when `url` uses an OS-handled scheme we should route through shell.openExternal. */
+function isExternalScheme(url) {
+  try {
+    return EXTERNAL_URL_SCHEMES.has(new URL(url).protocol.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/** Hand a URL to the OS (Messages / dialer / Mail / Maps / default browser), logging any failure. */
+function openExternally(url) {
+  shell.openExternal(url).catch((err) => {
+    console.log('[appview] shell.openExternal failed for', url, ':', String(err));
+  });
+}
+
+/**
+ * Route OS-handled URL schemes (sms:/imessage:/tel:/facetime:/mailto:/maps:/geo:) and http(s) popups
+ * from a guest webContents to the OS, so the embedded app's Text/Call/Email/Maps actions actually
+ * launch the native app instead of silently no-op'ing inside the <webview>.
+ *
+ * IMPORTANT: this must NOT hijack in-app navigation. The app is served from http://127.0.0.1:<port>/
+ * and expo-router routes with the history API (no full navigation), so we only ever divert:
+ *   - window.open() targets (setWindowOpenHandler) — sms:/imessage:/mailto: come through here, and
+ *     any http(s) popup is sent to the default browser rather than spawning an Electron window;
+ *   - full navigations (will-navigate/will-frame-navigate) to a non-http external scheme — tel: comes
+ *     through here (react-native-web sets window.location for tel:). http(s) navigations (the local
+ *     app server + route loads) are left untouched.
+ */
+function wireExternalSchemeHandling(contents) {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isExternalScheme(url)) {
+      openExternally(url);
+    } else if (/^https?:/i.test(url)) {
+      // A real external link opened in a new window/tab — send it to the default browser rather than
+      // popping an in-app Electron window.
+      openExternally(url);
+    }
+    // Never let the webview spawn its own child window; the app is single-view.
+    return { action: 'deny' };
+  });
+
+  const divertExternalNavigation = (event, url) => {
+    if (isExternalScheme(url)) {
+      event.preventDefault();
+      openExternally(url);
+    }
+  };
+  contents.on('will-navigate', (event, url) => divertExternalNavigation(event, url));
+  contents.on('will-frame-navigate', (event) => divertExternalNavigation(event, event.url));
+}
+
 /**
  * Native window chrome color, read from the shared tokens (theme.generated.json ← theme.ts) so the
  * window background matches the app's LightColors.bg / DarkColors.bg and never drifts. Falls back to
@@ -233,6 +302,10 @@ app.whenReady().then(async () => {
   // and (defensively) pin its preload/prefs regardless of the attributes the renderer sets.
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview') {
+      // Route the app view's Text/Call/Email/Maps actions (sms:/imessage:/tel:/mailto:/maps:/geo:)
+      // to the OS — otherwise Electron drops them and clicking "Text" launches nothing.
+      wireExternalSchemeHandling(contents);
+
       contents.on('console-message', (_e, _level, message) => console.log('[appview]', message));
       contents.on('did-fail-load', (_e, code, desc, url) => console.log('[appview] did-fail-load', code, desc, url));
       contents.on('preload-error', (_e, preloadPath, error) =>
