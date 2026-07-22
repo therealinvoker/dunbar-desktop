@@ -297,12 +297,18 @@ function renderArchiveRow(li, checkbox, src) {
 }
 
 /**
- * Contacts row — this Mac's AddressBook, Full-Disk-Access-gated like the DB sources, so it locks with
- * them when FDA isn't granted. There's no cheap availability probe, so it's a plain opt-in checkbox
- * (the import reports the real count). Its selection is folded into the "Import to Dunbar" batch.
+ * Contacts row — this Mac's AddressBook, Full-Disk-Access-gated like the DB sources. `checkSources`
+ * now probes the AddressBook (open + trivial SELECT) so this row mirrors the DB rows' status:
+ *   - FDA not granted → the row locks with the section (the app-wide control handles granting).
+ *   - FDA granted + AddressBook readable → the SAME green "Ready" pill (`badge('Ready', 'ok')`) the
+ *     DB sources show; the checkbox is an opt-in (folded into the "Import to Dunbar" batch).
+ *   - FDA granted but the AddressBook still can't be read → the existing "grant Full Disk Access"
+ *     style hint, matching how a locked DB row surfaces the permission gate.
  */
 function renderContactsRow(li, checkbox, src) {
   li.classList.add('archive');
+  const info = availabilityById[src.id];
+
   if (!fdaGranted) {
     li.classList.add('locked');
     checkbox.checked = false;
@@ -311,9 +317,21 @@ function renderContactsRow(li, checkbox, src) {
     li.append(stepsBody(src.steps));
     return;
   }
-  checkbox.disabled = false;
-  checkbox.checked = contactsSelected;
-  li.append(controlsGroup([], [badge('Your Mac’s address book')]));
+
+  // FDA granted + the AddressBook opened → reuse the DB sources' green 'Ready' pill (sage 'ok' token).
+  if (info && info.available) {
+    checkbox.disabled = false;
+    checkbox.checked = contactsSelected;
+    li.append(controlsGroup([], [badge('Ready', 'ok')]));
+    li.append(stepsBody(src.steps));
+    return;
+  }
+
+  // FDA granted but the AddressBook still isn't readable → surface the same grant-FDA hint the DB
+  // rows use for a permission gate (needsFullDiskAccess), rather than a green "Ready".
+  checkbox.checked = false;
+  checkbox.disabled = true;
+  li.append(controlsGroup([], [badge('Grant Full Disk Access to read Contacts', 'warn')]));
   li.append(stepsBody(src.steps));
 }
 

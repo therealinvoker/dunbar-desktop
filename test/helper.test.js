@@ -187,6 +187,53 @@ test('buildContactsCsv returns a header-only CSV (count 0) when no AddressBook i
   assert.equal(csv, 'name,phone,email,source,photo\r\n');
 });
 
+test('checkSources reports Contacts available (green Ready) against a readable AddressBook fixture', () => {
+  const { chatDb, whatsappDb, abDb } = buildFixtures();
+  const byId = Object.fromEntries(
+    helper
+      .checkSources({ chatDb, whatsappDb, addressbookDbPaths: [abDb] })
+      .map((s) => [s.id, s]),
+  );
+
+  // A readable AddressBook → available true, so the UI renders the same green 'Ready' pill as the DB
+  // sources — no Full Disk Access hint, no driver error.
+  assert.equal(byId.contacts.available, true);
+  assert.equal(byId.contacts.exists, true);
+  assert.equal(byId.contacts.needsFullDiskAccess, false);
+  assert.equal(byId.contacts.driverError, null);
+});
+
+test('checkSources reports Contacts unavailable (no FDA hint) when no AddressBook path exists', () => {
+  const { chatDb, whatsappDb } = buildFixtures();
+  const byId = Object.fromEntries(
+    helper
+      .checkSources({ chatDb, whatsappDb, addressbookDbPaths: [] })
+      .map((s) => [s.id, s]),
+  );
+
+  // No AddressBook on disk → not available and not an FDA gate (the file simply isn't there).
+  assert.equal(byId.contacts.available, false);
+  assert.equal(byId.contacts.exists, false);
+  assert.equal(byId.contacts.needsFullDiskAccess, false);
+  assert.equal(byId.contacts.driverError, null);
+});
+
+test('checkContactsSource flags an existing-but-unreadable AddressBook as needing Full Disk Access', () => {
+  const { tmp } = buildFixtures();
+  // A path that exists on disk but is NOT a valid/readable SQLite DB stands in for the FDA gate
+  // (a present .abcddb that better-sqlite3 can't open). It must read as needsFullDiskAccess, not a
+  // driver error — the exact signal the Contacts row uses to show the grant-FDA hint.
+  const bogus = path.join(tmp, 'AddressBook-v22.abcddb');
+  fs.writeFileSync(bogus, 'not a database');
+
+  const info = helper.checkContactsSource({ addressbookDbPaths: [bogus] });
+
+  assert.equal(info.available, false);
+  assert.equal(info.exists, true);
+  assert.equal(info.needsFullDiskAccess, true);
+  assert.equal(info.driverError, null);
+});
+
 test('checkSources flags a missing WhatsApp DB as unavailable, not FDA', () => {
   const { chatDb, tmp } = buildFixtures();
   const byId = Object.fromEntries(
