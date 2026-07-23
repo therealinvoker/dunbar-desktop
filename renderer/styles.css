@@ -50,7 +50,7 @@ body {
   /* Translucent surface so the window's frosted vibrancy reads through the left nav (light + dark),
      while text/icons stay legible. Falls back to the solid surface token if color-mix is unavailable. */
   background: var(--c-surface);
-  background: color-mix(in srgb, var(--c-surface) 72%, transparent);
+  background: color-mix(in srgb, var(--c-surface) 60%, transparent);
   border-right: 1px solid var(--c-border-strong);
   /* Let the empty sidebar area drag the frameless-ish window; interactive controls opt out below. */
   -webkit-app-region: drag;
