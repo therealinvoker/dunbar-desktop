@@ -1,5 +1,6 @@
 {
   "name": "dunbar-desktop",
+  "productName": "Dunbar",
   "version": "0.1.0",
   "description": "Electron GUI for the Dunbar Messages Helper: pick local message sources (iMessage, WhatsApp), merge per-person frequency, and hand off to the phone via an in-window LAN QR. Reuses the dunbar-helper modules (no forked logic).",
   "license": "MIT",
@@ -16,6 +17,9 @@
     "prestart": "node scripts/generate-theme.js",
     "start": "electron .",
     "rebuild": "electron-rebuild -f -w better-sqlite3 && electron-rebuild -f -o better-sqlite3 -m ../dunbar-helper -v $(node -p \"require('electron/package.json').version\")",
+    "prepack:mac": "node scripts/generate-theme.js",
+    "pack:mac": "electron-builder --dir",
+    "dist:mac": "electron-builder",
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {
@@ -27,6 +31,35 @@
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.0",
-    "electron": "^43.2.0"
+    "electron": "^43.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.dunbar.desktop",
+    "productName": "Dunbar",
+    "copyright": "Copyright © Dunbar",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "preload-app.js",
+      "lib/**/*",
+      "renderer/**/*",
+      "scripts/**/*",
+      "assets/**/*",
+      "!**/*.test.js",
+      "!test/**"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.icns",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    }
   }
 }

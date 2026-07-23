@@ -9,6 +9,19 @@ const fs = require('node:fs');
 const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, nativeImage } = require('electron');
 const QRCode = require('qrcode');
 
+// ── macOS app identity (runtime half) ─────────────────────────────────────────────────────────────
+// Name the app "Dunbar" as EARLY as possible — before app.whenReady() and before any Dock/menu use —
+// so app.name, the macOS menu-bar app menu, notification banners, and the About panel all read
+// "Dunbar" instead of "Electron". (package.json `productName` already makes app.getName() return
+// "Dunbar" in dev; this is belt-and-suspenders and documents intent.)
+//
+// KNOWN DEV LIMITATION: under plain `electron .`, the DOCK TILE label is taken from the RUNNING
+// bundle's Info.plist (node_modules/electron/dist/Electron.app → CFBundleName "Electron"), which no
+// runtime call can change. The Dock only reads "Dunbar" from the PACKAGED bundle, whose CFBundleName/
+// CFBundleDisplayName are set by electron-builder's `productName` (see the "build" block in
+// package.json). So: dev Dock may still say "Electron"; the packaged Dunbar.app says "Dunbar".
+app.setName('Dunbar');
+
 // Dunbar app-tile icon (opaque background) reused for the dock, window, and packaged bundle.
 const ICON_PNG = path.join(__dirname, 'assets', 'icon.png');
 
@@ -348,6 +361,14 @@ app.whenReady().then(async () => {
   // switch together with the system. DUNBAR_THEME=light|dark overrides for QA only.
   const forced = process.env.DUNBAR_THEME;
   nativeTheme.themeSource = forced === 'light' || forced === 'dark' ? forced : 'system';
+
+  // The macOS "About Dunbar" panel (⌘-menu ▸ About) — pin the name/version/icon so the panel reads
+  // "Dunbar" in dev too, not the Electron default. Cosmetic; safe to call after ready.
+  app.setAboutPanelOptions({
+    applicationName: 'Dunbar',
+    applicationVersion: app.getVersion(),
+    version: '',
+  });
 
   // Dock icon in dev (`npm start`): unpackaged Electron shows its default icon on macOS unless we set
   // it explicitly. Packaged builds carry the bundle icon instead, so this is macOS + dev-only.
