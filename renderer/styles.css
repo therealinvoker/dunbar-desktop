@@ -221,6 +221,15 @@ body {
   background: var(--c-surface);
 }
 
+/* Left cluster of the overlay header: the onboarding-only "← Back" button sits before the title so
+   Back reads top-left, the title next to it, and the ✕ close stays pushed to the right edge (via the
+   header's space-between). The Back button is hidden outside the onboarding flow. */
+.overlay-header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+}
+
 .overlay-title {
   margin: 0;
   font-family: var(--font-serif);

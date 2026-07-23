@@ -91,7 +91,13 @@
       <div id="connect-overlay" class="overlay" hidden>
       <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Connections">
         <header class="overlay-header">
-          <h2 class="overlay-title">Connections</h2>
+          <div class="overlay-header-left">
+            <!-- ONBOARDING ONLY (hidden by default): returns to the previous onboarding step
+                 (/onboarding/tips). Revealed by openConnect(true) when the panel is opened from the
+                 onboarding handoff, hidden when opened from Settings. -->
+            <button id="onboarding-back" class="btn small secondary onboarding-nav" type="button" hidden>← Back</button>
+            <h2 class="overlay-title">Connections</h2>
+          </div>
           <button id="close-connect" class="icon-btn" type="button" aria-label="Back to app">✕</button>
         </header>
         <div class="overlay-body">
@@ -134,6 +140,10 @@
         <div class="sync-row">
           <button id="import-mac" class="btn primary" type="button">Import</button>
           <button id="continue-circles" class="btn primary" type="button" hidden>Continue</button>
+          <!-- ONBOARDING ONLY (hidden by default): completes onboarding without importing and lands on
+               Circles, using the SAME nav bridge + closeConnect as the post-import Continue button.
+               Revealed only by openConnect(true) (the onboarding handoff), never from Settings. -->
+          <button id="skip-onboarding" class="btn secondary onboarding-nav" type="button" hidden>Skip for now</button>
         </div>
         <span id="status" class="status" role="status" aria-live="polite"></span>
         <ul id="counts" class="counts"></ul>

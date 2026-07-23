@@ -115,6 +115,10 @@ const els = {
   counts: document.getElementById('counts'),
   syncPanel: document.getElementById('sync-panel'),
   continueCircles: document.getElementById('continue-circles'),
+  // Onboarding-only nav affordances (Back → previous onboarding step; Skip → Circles). Hidden unless
+  // the panel is opened from the onboarding handoff (openConnect(true)); never shown from Settings.
+  onboardingBack: document.getElementById('onboarding-back'),
+  skipOnboarding: document.getElementById('skip-onboarding'),
   handoff: document.getElementById('handoff'),
   qr: document.getElementById('qr'),
   noLan: document.getElementById('no-lan'),
@@ -1178,7 +1182,15 @@ refreshAvailability();
         highlightActive(state.path);
         if (typeof state.connectReq === 'number' && state.connectReq > lastConnectReq) {
           lastConnectReq = state.connectReq;
-          openConnect();
+          // Gate the onboarding-only Back/Skip affordances by WHERE the open request came from. The
+          // web app bumps the SAME `__dunbarConnectSyncRequests` counter for both the onboarding
+          // handoff (connect-sources.tsx, first-run) and Settings ▸ Connect sources — there's no flag
+          // on the bridge. But the two fire from different routes: the onboarding handoff fires while
+          // the guest is on `/onboarding/connect-sources`, whereas Settings fires from `/settings`.
+          // So we read the guest's current pathname (already fetched here for the tab highlight) and
+          // treat an `/onboarding/` route as the onboarding entry. No dunbar-app change needed.
+          const isOnboarding = typeof state.path === 'string' && state.path.includes('/onboarding/');
+          openConnect(isOnboarding);
         }
       })
       .catch(() => {});
@@ -1190,8 +1202,12 @@ refreshAvailability();
   // It is opened only from the app's Settings ▸ Connect sources via the
   // guest→host counter above — there is no top-bar button. Dismissible via the close button or Escape.
   const overlay = document.getElementById('connect-overlay');
-  function openConnect() {
+  function openConnect(isOnboarding = false) {
     overlay.hidden = false;
+    // Show Back + Skip ONLY during onboarding; hide them for the Settings entry. Set explicitly on
+    // every open so a later Settings open always clears the affordances a prior onboarding open showed.
+    if (els.onboardingBack) els.onboardingBack.hidden = !isOnboarding;
+    if (els.skipOnboarding) els.skipOnboarding.hidden = !isOnboarding;
     refreshAvailability(); // re-probe source readability each time the overlay opens
     // The Sync-to-Mobile panel stays HIDDEN until an import completes (revealPostImport), so we do NOT
     // build the QR on open anymore. Only if a prior import in this session already revealed the panel
@@ -1211,6 +1227,29 @@ refreshAvailability();
   // the overlay and drive the embedded app view to Circles via the same nav bridge the top-bar uses.
   if (els.continueCircles) {
     els.continueCircles.addEventListener('click', () => {
+      closeConnect();
+      navigateApp('/(tabs)/circles');
+    });
+  }
+
+  // Onboarding-only "← Back": return to the PREVIOUS onboarding step. Desktop onboarding page 3
+  // (the web `connect-sources` first-run) hands off here from the intersection/tips page, so Back
+  // dismisses this panel and drives the app view back to `/onboarding/tips` (the step before
+  // connect-sources: welcome → tips → connect-sources) via the same nav bridge the top-bar uses.
+  if (els.onboardingBack) {
+    els.onboardingBack.addEventListener('click', () => {
+      closeConnect();
+      navigateApp('/onboarding/tips');
+    });
+  }
+
+  // Onboarding-only "Skip for now": finish onboarding without importing and land on Circles. Reuses
+  // the EXACT mechanism the post-import Continue button uses (closeConnect + navigateApp to Circles).
+  // `onboarding_complete` is already persisted by the web handoff (connect-sources.tsx marks it on
+  // mount when it opens this panel), so — just like Continue — the next app-view load treats the user
+  // as returning. Works with no import: the empty Circles board's demo card is handled in dunbar-app.
+  if (els.skipOnboarding) {
+    els.skipOnboarding.addEventListener('click', () => {
       closeConnect();
       navigateApp('/(tabs)/circles');
     });
