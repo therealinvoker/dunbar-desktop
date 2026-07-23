@@ -324,6 +324,15 @@ body {
   color: var(--c-muted);
 }
 
+/* One-line rationale under the IMPORT heading (why connections matter). Muted helper text
+   consistent with .hint, sitting above the source list. */
+.panel-intro {
+  margin: 0 0 var(--space-md);
+  color: var(--c-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 /* Attention panel (Full Disk Access) — warm accent wash, matching the app's callouts. */
 .panel.warn {
   background: var(--c-accent-wash);
@@ -425,6 +434,68 @@ body {
    and their badge reads "Locked" (all identical, so no per-source contradiction). Themed via tokens. */
 .source.locked {
   opacity: 0.55;
+}
+
+/* ── Calendar accordion ────────────────────────────────────────────────────────────────────────
+   The Calendar row is a click-to-expand disclosure: a full-width header button (logo + label +
+   chevron) that toggles a nested list of sub-options (Desktop / Google Calendar). The outer row
+   stacks header-over-options instead of the usual single flex line. */
+.source.source-accordion {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+}
+
+.accordion-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  width: 100%;
+  padding: var(--space-md) var(--space-xs);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: var(--c-ink);
+}
+
+.accordion-header:hover .label {
+  color: var(--c-accent);
+}
+
+/* Chevron pushed to the right edge; rotates from ▸ to ▾ when the row is open. */
+.accordion-chevron {
+  margin-left: auto;
+  color: var(--c-muted);
+  font-size: 12px;
+  transition: transform 0.15s ease;
+}
+
+.source-accordion.open .accordion-chevron {
+  transform: rotate(90deg);
+}
+
+/* Nested sub-options, indented under the header. Each sub-option reuses the .source row layout
+   (badges/labels/info popover) but with a lighter separator and no heavy row border. */
+.accordion-options {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 var(--space-sm) var(--space-xl);
+}
+
+.accordion-options .suboption {
+  padding: var(--space-sm) var(--space-xs);
+  border-bottom: none;
+}
+
+.accordion-options .suboption:not(:last-child) {
+  border-bottom: 1px solid var(--c-border);
+}
+
+.suboption .label {
+  font-weight: 500;
 }
 
 /* The single section-level Full Disk Access control (indicator OR grant button + note). */

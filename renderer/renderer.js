@@ -10,14 +10,24 @@
 //   - `spreadsheet` a CSV the user exported elsewhere — needs a file pick before it can be included.
 //   - `email`      IMAP (headers-only, on-device): the user connects with server + email + an
 //                  app-specific password; staged in-session and folded into the batch import.
-//   - Calendar is a `db` source: it reads the local macOS Calendar store read-only (FDA-gated).
+//   - Calendar is an ACCORDION row (kind 'calendar-accordion') that expands to two sub-options:
+//       • Desktop — the existing local macOS Calendar store import (a `db` source under the hood,
+//         FDA-gated), keeping its checkbox/status/behavior unchanged.
+//       • Google Calendar — NOT implemented on desktop (gcal would need OAuth + Google app
+//         verification), so it renders as a disabled "Coming soon" sub-option. See renderCalendarRow.
 const CATALOG = [
   { id: 'imessage', label: 'iMessage / SMS', kind: 'db' },
   { id: 'whatsapp', label: 'WhatsApp', kind: 'db' },
   {
+    // Rendered as a click-to-expand accordion (renderCalendarRow), not a plain row. The Desktop
+    // sub-option is a real `db` source under the hood — its checkbox keeps id `src-calendar` +
+    // data-kind="db" so selectedDbSources()/setActionsEnabled()/the import batch treat it exactly
+    // like before. `kind` here is only a dispatch marker for renderSources.
     id: 'calendar',
     label: 'Calendar',
-    kind: 'db',
+    kind: 'calendar-accordion',
+    // The Desktop sub-option behaves as a `db` source in the pipeline (see selectedDbSources).
+    desktopKind: 'db',
     steps:
       'Reads the people you meet with from your Mac’s Calendar (small meetings only, never big ' +
       'all-hands). Uses the same Full Disk Access you grant above; nothing leaves your Mac.',
@@ -490,9 +500,133 @@ function renderEmailRow(li, checkbox, src) {
   );
 }
 
+/**
+ * The Desktop sub-option inside the Calendar accordion: the EXISTING local macOS Calendar store
+ * import. It's a real `db` source under the hood, so its checkbox keeps the canonical id
+ * `src-calendar` + data-kind="db" and is rendered by the shared renderDbRow — meaning FDA-gating,
+ * the auto-check-when-ready, the "Ready"/"No Calendar data found" badges and its inclusion in
+ * selectedDbSources()/the import batch are all UNCHANGED from before the accordion existed.
+ */
+function renderCalendarDesktopOption(src) {
+  const li = document.createElement('li');
+  li.className = 'source suboption';
+
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.id = `src-${src.id}`;
+  checkbox.dataset.sourceId = src.id;
+  checkbox.dataset.kind = src.desktopKind || 'db';
+
+  const label = document.createElement('label');
+  label.className = 'label';
+  label.setAttribute('for', checkbox.id);
+  label.textContent = 'Desktop';
+
+  li.append(checkbox, label);
+
+  // The calendar instruction copy describes the LOCAL Mac Calendar read, so it belongs on the
+  // Desktop sub-option's inline info popover (same affordance as the other rows).
+  if (src.steps) li.append(infoAffordance(src.steps));
+
+  // Reuse the shared DB-row logic (availability/FDA badges + auto-check). `src` still has id
+  // 'calendar', so renderDbRow's per-source messaging ("No Calendar data found") is preserved.
+  renderDbRow(li, checkbox, src);
+  return li;
+}
+
+/**
+ * The Google Calendar (gcal) sub-option. INVESTIGATED: the desktop app has NO Google Calendar
+ * import path — the only calendar source it wires is the local macOS Calendar store (see
+ * lib/helper.js CalendarSource, which reads Calendar.sqlitedb). A real gcal import would need
+ * Google OAuth + Google's app verification, which isn't built here, so we render a clearly DISABLED
+ * "Coming soon" sub-option (checkbox disabled, no data-kind so it's never picked up by an import)
+ * rather than a half-working OAuth flow.
+ */
+function renderCalendarGcalOption() {
+  const li = document.createElement('li');
+  li.className = 'source suboption disabled';
+
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.id = 'src-calendar-gcal';
+  checkbox.disabled = true; // never selectable — no desktop gcal import exists yet.
+
+  const label = document.createElement('label');
+  label.className = 'label';
+  label.setAttribute('for', checkbox.id);
+  label.textContent = 'Google Calendar';
+
+  li.append(checkbox, label);
+  li.append(
+    infoAffordance(
+      'Google Calendar import needs Google sign-in (OAuth) and Google’s app verification, which ' +
+        'the desktop app doesn’t support yet. Use the Desktop option above to import your Mac’s ' +
+        'Calendar in the meantime.',
+    ),
+  );
+  li.append(controlsGroup([], [badge('Coming soon')]));
+  return li;
+}
+
+/**
+ * The Calendar row as a click-to-expand accordion. The header (a real <button>, keyboard- and
+ * screen-reader-accessible via aria-expanded/aria-controls) toggles a sub-list of two options —
+ * Desktop (local Mac Calendar) and Google Calendar (coming soon). Collapsed by default; the chevron
+ * rotates on open. The Desktop checkbox lives inside (even while collapsed) so its existing
+ * auto-select/import behavior is untouched.
+ */
+function renderCalendarRow(src) {
+  const li = document.createElement('li');
+  li.className = 'source source-accordion';
+
+  const optionsId = 'calendar-options';
+  const header = document.createElement('button');
+  header.type = 'button';
+  header.className = 'accordion-header';
+  header.setAttribute('aria-expanded', 'false');
+  header.setAttribute('aria-controls', optionsId);
+
+  const labelSpan = document.createElement('span');
+  labelSpan.className = 'label';
+  labelSpan.textContent = src.label;
+
+  const chevron = document.createElement('span');
+  chevron.className = 'accordion-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.textContent = '▸';
+
+  const logo = sourceLogo(src);
+  if (logo) header.append(logo, labelSpan);
+  else header.append(labelSpan);
+  header.append(chevron);
+
+  const options = document.createElement('ul');
+  options.className = 'accordion-options';
+  options.id = optionsId;
+  options.hidden = true;
+  options.append(renderCalendarDesktopOption(src), renderCalendarGcalOption());
+
+  const setOpen = (open) => {
+    options.hidden = !open;
+    header.setAttribute('aria-expanded', String(open));
+    li.classList.toggle('open', open);
+  };
+  header.addEventListener('click', () => setOpen(options.hidden));
+
+  li.append(header, options);
+  return li;
+}
+
 function renderSources() {
   els.sourceList.replaceChildren();
   for (const src of CATALOG) {
+    // Calendar is a special accordion row (Desktop + Google Calendar sub-options), not a plain
+    // single-line source; it builds its own <li> and manages its own checkbox(es).
+    if (src.kind === 'calendar-accordion') {
+      els.sourceList.append(renderCalendarRow(src));
+      continue;
+    }
+
     const li = document.createElement('li');
     li.className = 'source';
 
