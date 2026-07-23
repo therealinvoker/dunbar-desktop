@@ -652,6 +652,13 @@ body {
   margin: var(--space-md) 0 0;
 }
 
+/* Keep the small explanatory hint/helper lines at a normal weight — no bold
+   emphasis within them (matches the app's unbolded desktop-modal hints). */
+.hint strong,
+.hint b {
+  font-weight: 400;
+}
+
 .warn-text {
   color: var(--c-accent);
 }
