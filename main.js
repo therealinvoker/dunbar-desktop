@@ -576,25 +576,44 @@ ipcMain.handle('get-app-view-config', async () => {
 // ── IPC ─────────────────────────────────────────────────────────────────────
 
 // Probe each Phase-1 source's availability (reused isAvailable()). Drives the per-source checklist.
-ipcMain.handle('check-sources', async () => helper.checkSources());
+//
+// SINGLE-GRANT COLLAPSE: reading a source's DB (Messages' chat.db, WhatsApp's/Calendar's Group
+// Container, or the AddressBook) is what fires macOS Sequoia's `kTCCServiceSystemPolicyAppData`
+// prompt. Full Disk Access is a superset that suppresses that prompt, so we probe FDA FIRST from
+// definitively-gated paths (Safari / Messages / the TCC store — never an app container, so this
+// never prompts) and, until FDA is granted, return the locked snapshot WITHOUT touching any other
+// app's data. Once FDA is granted, the real reads succeed silently under that one grant — so the
+// "App Data" prompt never appears and Full Disk Access is the only permission the user ever grants.
+ipcMain.handle('check-sources', async () => {
+  const fda = probeFullDiskAccess();
+  return fda.granted ? helper.checkSources() : helper.lockedSources();
+});
 
 // App-wide Full Disk Access probe. Decided ONLY from definitively TCC-gated paths (Safari / Messages
 // / the TCC store) — NOT from app source DBs, since WhatsApp's group container reads without FDA and
 // would false-positive. Drives the single section-level FDA indicator/grant control in the UI.
 ipcMain.handle('check-fda', async () => probeFullDiskAccess());
 
-// The user clicked/enabled a local-DB source (iMessage/WhatsApp). Re-probe THAT source's
-// readability and, when it's an FDA gate, auto-open the Full Disk Access pane exactly once for this
-// click. Returns the fresh availability + the decision so the renderer updates the row + guidance.
-// (No repeated opening: this only fires on an explicit click; window-focus re-checks never open it.)
+// The user clicked the single "Grant Full Disk Access…" control. FDA is the ONE gate that unlocks
+// every local source, so we decide purely from the safe FDA probe (definitively TCC-gated paths —
+// never another app's data, so this click can't fire the "App Data" prompt) and open the Full Disk
+// Access pane once when it isn't granted yet. We deliberately do NOT probe the individual source DBs
+// here: touching them pre-grant is exactly the access that used to pop the second prompt.
 ipcMain.handle('request-source', async (_event, id) => {
-  const info =
-    helper.checkSources().find((s) => s.id === id) ||
-    { id, available: false, exists: false, needsFullDiskAccess: false };
+  const fda = probeFullDiskAccess();
+  // Reuse the tested decision logic against an FDA-derived snapshot: granted → no jump; otherwise
+  // it's the classic FDA gate → open the pane. No per-source DB read, no App-Data prompt.
+  const info = { id, available: fda.granted, exists: true, needsFullDiskAccess: !fda.granted };
   const decision = fdaDecision(info);
   let openedUrl = null;
   if (decision.openFda) openedUrl = await openFullDiskAccessPane();
-  return { ...info, reason: decision.reason, openedFda: Boolean(openedUrl), openedUrl };
+  return {
+    id,
+    available: fda.granted,
+    reason: decision.reason,
+    openedFda: Boolean(openedUrl),
+    openedUrl,
+  };
 });
 
 // Run the Phase-1 pipeline for the enabled sources and start the LAN handoff. Returns the counts +

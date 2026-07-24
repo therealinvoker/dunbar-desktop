@@ -328,6 +328,30 @@ test('checkContactsSource flags an existing-but-unreadable AddressBook as needin
   assert.equal(info.driverError, null);
 });
 
+test('lockedSources reports every local source as needing FDA WITHOUT touching any app data', () => {
+  // The pre-grant snapshot main.js returns until Full Disk Access is granted. It must NOT read a
+  // single source DB (that would fire the macOS "App Data" prompt), so it takes no paths/opts and
+  // simply marks each local source locked. This is the mechanism that collapses the flow to one grant.
+  const rows = helper.lockedSources();
+  const byId = Object.fromEntries(rows.map((s) => [s.id, s]));
+
+  // Same source set the granted-path checkSources() returns (DB sources + Contacts).
+  assert.deepEqual(
+    rows.map((s) => s.id).sort(),
+    ['calendar', 'contacts', 'imessage', 'whatsapp'],
+  );
+  for (const s of rows) {
+    assert.equal(s.available, false);
+    assert.equal(s.needsFullDiskAccess, true);
+    assert.equal(s.driverError, null);
+    // No filesystem path leaks before the user opts in.
+    assert.equal(s.dbPath, null);
+  }
+  // Human labels are preserved so the locked rows read the same as the probed ones.
+  assert.equal(byId.imessage.label, 'iMessage / SMS');
+  assert.equal(byId.contacts.label, 'Contacts');
+});
+
 test('checkSources flags a missing WhatsApp DB as unavailable, not FDA', () => {
   const { chatDb, tmp } = buildFixtures();
   const byId = Object.fromEntries(

@@ -277,31 +277,30 @@ function renderDbRow(li, checkbox, src) {
 }
 
 /**
- * The user clicked "Grant Full Disk Access…" on a local-DB row. Re-probe readability in main; if
- * it's an FDA gate, main opens the FDA pane ONCE for this click. Update the row + guidance to match
- * the fresh state. Never opens the pane on its own — only this explicit click can.
+ * The user clicked the single "Grant Full Disk Access…" control. FDA is the ONE gate that unlocks
+ * every local source (Messages, WhatsApp, Calendar, Contacts), so this speaks to Full Disk Access —
+ * not any single source. Main decides purely from the safe FDA probe and opens the FDA pane once
+ * when it isn't granted; it never touches another app's data here, so no "App Data" prompt fires.
+ * After the request we probe ALL sources so every row reflects reality once access is returned.
  */
 async function onRequestSource(id) {
-  const label = (CATALOG.find((s) => s.id === id) || {}).label || id;
-  els.status.textContent = `Checking ${label} access…`;
+  els.status.textContent = 'Checking Full Disk Access…';
   try {
-    // Explicit user action: request THIS source (opens the FDA pane once when it's the gate). This is
-    // the point at which touching other-app data — and thus the macOS TCC prompt — is expected.
+    // Explicit user action: ask main to open the FDA pane when the single gate isn't granted yet.
     const info = await window.dunbar.requestSource(id);
-    // Now that the user has opted in, probe ALL sources so every row reflects reality (Ready /
-    // needs-FDA / not-installed). Done BEFORE the status line so its guidance isn't overwritten by
-    // refreshAvailability's fallback message.
+    // Opted in → probe ALL sources so every row reflects reality (Ready / needs-FDA / not-installed).
+    // With FDA granted these reads succeed silently under the one grant; without it, main returns the
+    // locked snapshot and touches no other app's data. Done BEFORE the status line so its guidance
+    // isn't overwritten by refreshAvailability's fallback message.
     await refreshAvailability();
     if (info.reason === 'granted') {
-      els.status.textContent = `${label} is ready.`;
-    } else if (info.reason === 'not-installed') {
-      els.status.textContent = `${label} isn't installed or synced on this Mac.`;
+      els.status.textContent = 'Full Disk Access granted — all sources unlocked.';
     } else {
       // fda-missing. In dev (npm start) FDA is attributed to the RESPONSIBLE PARENT process — the
       // terminal that launched the app, not a "Dunbar Desktop" entry (which only exists once packaged).
       els.status.textContent = info.openedFda
-        ? 'Opened Full Disk Access — enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch.'
-        : 'Open Privacy & Security → Full Disk Access and enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch.';
+        ? 'Opened Full Disk Access — enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch. This one grant unlocks every source.'
+        : 'Open Privacy & Security → Full Disk Access and enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch. This one grant unlocks every source.';
     }
   } catch (err) {
     els.status.textContent = `Couldn't check access: ${err && err.message ? err.message : err}`;
