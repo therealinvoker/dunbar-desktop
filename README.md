@@ -104,6 +104,24 @@ not duplicated here.
 > `(cd ../dunbar-helper && npm rebuild better-sqlite3)`, then run the tests. Run `npm run rebuild`
 > again before the next `npm start`.
 
-## Not yet
+## Package a signed DMG (Phase 3)
 
-- Developer-ID signing, notarization, DMG packaging — **Phase 3** (Phase 2 still runs unsigned).
+Developer-ID signing + notarization is configured in [`electron-builder.cjs`](electron-builder.cjs)
+(hardened runtime, entitlements under [`build/`](build), auto-detected signing identity, and
+env-driven notarization). Credentials are read at build time from your environment / login keychain
+— nothing secret is committed. See **[docs/signing.md](docs/signing.md)** for the full one-time
+setup and env-var reference.
+
+```sh
+cd dunbar-desktop
+npm run rebuild                                   # native module for Electron's ABI
+(cd ../dunbar-app && npx expo export --platform web)  # embedded web UI (bundled via extraResources)
+# set notarization creds, e.g. APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID
+npm run dist:mac                                  # sign + notarize + staple + DMG/ZIP
+```
+
+Unsigned/dev packaging still works with no credentials:
+
+```sh
+npm run pack:mac   # electron-builder --dir : unsigned .app, no notarization
+```

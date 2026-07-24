@@ -1,0 +1,91 @@
+// electron-builder configuration (CommonJS).
+//
+// electron-builder auto-discovers `electron-builder.{yml,json,js,cjs,ts,...}` in the project
+// root, so this file replaces the old `build` block in package.json. (If a `build` key exists in
+// package.json it WINS over this file, so it must stay removed.)
+//
+// It exists as JS (not JSON) purely so macOS notarization credentials can be read from the
+// environment at build time — nothing secret is ever committed. Signing identity and notarization
+// creds are all supplied via env vars / the login keychain when a real `dist:mac` build is run.
+//
+// Credential env vars (see docs/signing.md):
+//   Signing identity (Developer ID Application) — auto-detected from the login keychain, or
+//     overridden with CSC_NAME / CSC_LINK + CSC_KEY_PASSWORD (read natively by electron-builder).
+//   Notarization, either method:
+//     • Apple ID:       APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
+//     • App Store API:  APPLE_API_KEY (path to .p8), APPLE_API_KEY_ID, APPLE_API_ISSUER
+//
+// With no notarization creds present this config sets `mac.notarize = false` and prints a warning,
+// so unsigned/dev builds (`npm run pack:mac`, or `dist:mac` on a machine without creds) still
+// succeed — they're just signed-only or unsigned, never notarized.
+
+const env = process.env;
+
+const hasApiKeyCreds = Boolean(env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER);
+const hasAppleIdCreds = Boolean(env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID);
+
+/**
+ * Resolve the electron-builder `mac.notarize` option from whatever credentials are in the
+ * environment. electron-builder itself reads the individual APPLE_* vars when notarize is enabled;
+ * we only decide *whether* to enable it (and pick the Team ID for the Apple ID method) so the
+ * behaviour is explicit and greppable rather than hidden in electron-builder internals.
+ */
+function resolveNotarize() {
+  if (hasApiKeyCreds) {
+    // App Store Connect API key: electron-builder reads APPLE_API_KEY / _KEY_ID / _ISSUER from env.
+    return true;
+  }
+  if (hasAppleIdCreds) {
+    // Apple ID + app-specific password: Team ID comes from APPLE_TEAM_ID.
+    return { teamId: env.APPLE_TEAM_ID };
+  }
+  // eslint-disable-next-line no-console
+  console.warn(
+    '[electron-builder] No notarization credentials found in env ' +
+      '(need APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID, or ' +
+      'APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER). ' +
+      'Skipping notarization — the build will NOT be notarized. See docs/signing.md.',
+  );
+  return false;
+}
+
+/** @type {import('electron-builder').Configuration} */
+module.exports = {
+  appId: 'com.dunbar.desktop',
+  productName: 'Dunbar',
+  copyright: 'Copyright © Dunbar',
+  directories: {
+    output: 'dist',
+    buildResources: 'assets',
+  },
+  files: [
+    'main.js',
+    'preload.js',
+    'preload-app.js',
+    'lib/**/*',
+    'renderer/**/*',
+    'scripts/**/*',
+    'assets/**/*',
+    '!**/*.test.js',
+    '!test/**',
+  ],
+  extraResources: [
+    {
+      from: '../dunbar-app/dist',
+      to: 'dunbar-app/dist',
+    },
+  ],
+  mac: {
+    category: 'public.app-category.productivity',
+    icon: 'assets/icon.icns',
+    target: ['dmg', 'zip'],
+    // Developer ID (not App Store): hardened runtime + entitlements, no provisioning profile.
+    hardenedRuntime: true,
+    gatekeeperAssess: false,
+    // identity intentionally left unset -> electron-builder auto-detects the "Developer ID
+    // Application" cert from the login keychain (override via CSC_NAME / CSC_LINK env vars).
+    entitlements: 'build/entitlements.mac.plist',
+    entitlementsInherit: 'build/entitlements.mac.inherit.plist',
+    notarize: resolveNotarize(),
+  },
+};
