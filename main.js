@@ -65,7 +65,13 @@ process.on('unhandledRejection', (reason) => {
 });
 
 // The Expo Web export of dunbar-app (produced by `cd ../dunbar-app && npx expo export --platform web`).
-const APP_DIST_DIR = path.join(__dirname, '..', 'dunbar-app', 'dist');
+// DEV (`electron .`): the sibling repo checkout at ../dunbar-app/dist.
+// PACKAGED (.app): electron-builder copies it as an extraResources entry (see package.json `build`)
+// to Contents/Resources/dunbar-app/dist, i.e. process.resourcesPath/dunbar-app/dist. It lives OUTSIDE
+// app.asar on purpose — it's a static web dir served over http by lib/appServer, not required Node code.
+const APP_DIST_DIR = app.isPackaged
+  ? path.join(process.resourcesPath, 'dunbar-app', 'dist')
+  : path.join(__dirname, '..', 'dunbar-app', 'dist');
 let appServer = null;
 
 // External (non-web) URL schemes the embedded app view may try to open — the "Text" action fires

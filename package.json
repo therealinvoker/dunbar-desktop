@@ -53,6 +53,12 @@
       "!**/*.test.js",
       "!test/**"
     ],
+    "extraResources": [
+      {
+        "from": "../dunbar-app/dist",
+        "to": "dunbar-app/dist"
+      }
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "assets/icon.icns",
