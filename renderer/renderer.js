@@ -299,8 +299,8 @@ async function onRequestSource(id) {
       // fda-missing. In dev (npm start) FDA is attributed to the RESPONSIBLE PARENT process — the
       // terminal that launched the app, not a "Dunbar Desktop" entry (which only exists once packaged).
       els.status.textContent = info.openedFda
-        ? 'Opened Full Disk Access — enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch. This one grant unlocks every source.'
-        : 'Open Privacy & Security → Full Disk Access and enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch. This one grant unlocks every source.';
+        ? 'Opened Full Disk Access — enable Dunbar, then relaunch. This one grant unlocks every source.'
+        : 'Open Privacy & Security → Full Disk Access and enable Dunbar, then relaunch. This one grant unlocks every source.';
     }
   } catch (err) {
     els.status.textContent = `Couldn't check access: ${err && err.message ? err.message : err}`;
