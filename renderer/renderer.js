@@ -158,6 +158,13 @@ let availabilityById = {};
 // WITHOUT FDA, so "any source readable ⇒ granted" false-positives. We never render contradictory
 // per-source "grant FDA" buttons; one section-level control governs the whole group.
 let fdaGranted = false;
+// PRIVACY GATE (macOS TCC "App Data" prompt): reading another app's data — Messages' chat.db,
+// WhatsApp's/Calendar's Group Container, or the AddressBook — makes macOS Sequoia pop
+// "Dunbar would like to access data from other apps". We must NOT trigger that on launch, on window
+// focus, or when the Connect & Sync panel merely opens. This flag flips true ONLY once the user
+// explicitly initiates access (clicks "Grant Full Disk Access…" / a source's connect). Until then
+// every render uses cached state via renderSectionFromCache() and no probe touches other-app data.
+let hasUserInitiatedProbe = false;
 async function refreshFda() {
   try {
     const fda = await window.dunbar.checkFullDiskAccess();
@@ -278,8 +285,13 @@ async function onRequestSource(id) {
   const label = (CATALOG.find((s) => s.id === id) || {}).label || id;
   els.status.textContent = `Checking ${label} access…`;
   try {
+    // Explicit user action: request THIS source (opens the FDA pane once when it's the gate). This is
+    // the point at which touching other-app data — and thus the macOS TCC prompt — is expected.
     const info = await window.dunbar.requestSource(id);
-    availabilityById[id] = info;
+    // Now that the user has opted in, probe ALL sources so every row reflects reality (Ready /
+    // needs-FDA / not-installed). Done BEFORE the status line so its guidance isn't overwritten by
+    // refreshAvailability's fallback message.
+    await refreshAvailability();
     if (info.reason === 'granted') {
       els.status.textContent = `${label} is ready.`;
     } else if (info.reason === 'not-installed') {
@@ -291,10 +303,6 @@ async function onRequestSource(id) {
         ? 'Opened Full Disk Access — enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch.'
         : 'Open Privacy & Security → Full Disk Access and enable the app you launched Dunbar from (your terminal in development, or “Dunbar” once installed), then relaunch.';
     }
-    await refreshFda();
-    renderFdaSection();
-    renderSources();
-    setActionsEnabled();
   } catch (err) {
     els.status.textContent = `Couldn't check access: ${err && err.message ? err.message : err}`;
   }
@@ -818,7 +826,28 @@ function onEmailSubmit(event) {
   setActionsEnabled();
 }
 
+/**
+ * Render the whole "Import from this Mac" section from the LAST-KNOWN state WITHOUT probing any
+ * source — no `check-sources` / `check-fda`, so nothing reads/stats another app's data. Used on
+ * launch and on panel open so the macOS "…access data from other apps" (TCC App Data) prompt never
+ * fires without an explicit user action. Retained module state means a source already granted +
+ * probed earlier THIS session still shows "Ready" on reopen; a fresh launch shows the locked
+ * default with the single "Grant Full Disk Access…" control that the user clicks to opt in.
+ */
+function renderSectionFromCache() {
+  renderFdaSection();
+  renderSources();
+  setActionsEnabled();
+}
+
+/**
+ * PROBING path — reads other apps' data (Messages/WhatsApp/Calendar/Contacts) via `check-sources`
+ * and the FDA probe. This is where the TCC App Data prompt can appear, so it must ONLY run from an
+ * explicit user action (Grant / connect / import) — never on launch, focus, or panel open. Calling
+ * it marks the session as user-initiated so a later window-focus refresh is allowed.
+ */
 async function refreshAvailability() {
+  hasUserInitiatedProbe = true;
   try {
     const sources = await window.dunbar.checkSources();
     availabilityById = Object.fromEntries(sources.map((s) => [s.id, s]));
@@ -1109,14 +1138,19 @@ window.dunbar.onSyncDevicesConverged((data) => {
   reloadAppView();
 });
 
-// Re-check readability when the user returns to the window (e.g. after granting FDA in Settings and
-// relaunching, or just tabbing back). This ONLY re-probes + updates the UI/guidance — it never opens
-// the FDA pane, so returning to the app can't trigger a settings-jump loop.
+// Re-check readability when the user returns to the window (e.g. after granting access and tabbing
+// back). This re-probe reads other apps' data, so it runs ONLY once the user has already explicitly
+// initiated access this session (hasUserInitiatedProbe) — never on a plain focus of a fresh launch,
+// which would otherwise re-fire the macOS "…access data from other apps" (TCC App Data) prompt. It
+// never opens the FDA pane, so returning to the app can't trigger a settings-jump loop.
 window.addEventListener('focus', () => {
-  refreshAvailability();
+  if (hasUserInitiatedProbe) refreshAvailability();
 });
 
-refreshAvailability();
+// Initial paint only — render the section from cached/default state WITHOUT probing, so launching
+// the app never reads another app's data (no TCC prompt on boot). The first real probe is deferred
+// to the user's explicit "Grant Full Disk Access…" / connect / import action.
+renderSectionFromCache();
 
 // ── Unified shell: top-bar tab nav (drives the embedded app) + Connect & Sync overlay ─────────────
 // The Electron top bar IS the app's primary nav. Clicking a top-bar icon posts a `dunbar:navigate`
@@ -1208,7 +1242,11 @@ refreshAvailability();
     // every open so a later Settings open always clears the affordances a prior onboarding open showed.
     if (els.onboardingBack) els.onboardingBack.hidden = !isOnboarding;
     if (els.skipOnboarding) els.skipOnboarding.hidden = !isOnboarding;
-    refreshAvailability(); // re-probe source readability each time the overlay opens
+    // Render from cached/default state only — opening the panel must NOT read another app's data
+    // (that would fire the macOS TCC "App Data" prompt just for viewing Connect & Sync). The probe
+    // is deferred to the user's explicit "Grant Full Disk Access…" / connect / import click; a
+    // source already granted this session still shows "Ready" here from retained state.
+    renderSectionFromCache();
     // The Sync-to-Mobile panel stays HIDDEN until an import completes (revealPostImport), so we do NOT
     // build the QR on open anymore. Only if a prior import in this session already revealed the panel
     // do we (re)build the code — startSyncDevices() reuses a still-live session and regenerates once
