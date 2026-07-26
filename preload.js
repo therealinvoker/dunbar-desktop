@@ -109,8 +109,9 @@ contextBridge.exposeInMainWorld('dunbar', {
   syncSuppressionsFromPhone: (payload) => ipcRenderer.invoke('sync-suppressions-from-phone', payload),
 
   /**
-   * Read-only MCP server info → { enabled, status: { running, host, port, token, url, mcpPath },
-   * configs: { cursor, claude } | null }. `configs` are ready-to-paste client config JSON strings.
+   * MCP server info → { enabled, writesEnabled, writeLog, status: { running, host, port, token, url,
+   * mcpPath }, configs: { cursor, claude } | null }. `configs` are ready-to-paste client config JSON
+   * strings; `writeLog` is the rolling in-memory audit of applied create/update-friend writes.
    */
   mcpGetInfo: () => ipcRenderer.invoke('mcp-get-info'),
 
@@ -119,6 +120,12 @@ contextBridge.exposeInMainWorld('dunbar', {
    * `mcpGetInfo` reflecting the new state.
    */
   mcpSetEnabled: (enabled) => ipcRenderer.invoke('mcp-set-enabled', enabled),
+
+  /**
+   * Toggle the SEPARATE write-consent gate on/off (persisted; default OFF). Independent of the
+   * read-enable toggle — writes stay rejected until this is on. Returns the same shape as `mcpGetInfo`.
+   */
+  mcpSetWritesEnabled: (enabled) => ipcRenderer.invoke('mcp-set-writes-enabled', enabled),
 
   /**
    * Subscribe to handoff completion ('fetched' once the phone pulls the CSV, or 'timeout').

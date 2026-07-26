@@ -40,6 +40,8 @@ const mdns = require('./lib/mdnsAdvertise');
 const { initDesktopNudges } = require('./lib/notifications');
 const mcpServer = require('./lib/mcpServer');
 const mcpClientConfig = require('./lib/mcpClientConfig');
+const mcpWriteBridge = require('./lib/mcpWriteBridge');
+const { runExclusive } = require('./lib/writeQueue');
 
 /** Serialize any thrown value (Error or not) into a readable string with stack when available. */
 function describeError(err) {
@@ -190,6 +192,10 @@ async function openFullDiskAccessPane() {
 }
 
 let mainWindow = null;
+// The embedded app-view <webview> guest webContents, captured when it attaches (app.on
+// 'web-contents-created'). The MCP write bridge forwards create_friend/update_friend into it via
+// executeJavaScript. Null until the webview attaches / after it's destroyed.
+let appViewContents = null;
 // The desktop daily-nudge scheduler handle (native Notification + deep-link on click). Kept so we
 // can dispose its timer/power listener on quit.
 let desktopNudges = null;
@@ -374,10 +380,14 @@ const MCP_BRIDGE_PATH = path.join(__dirname, 'bin', 'dunbar-mcp-bridge.js');
  * menu afterward so its MCP state/labels reflect reality.
  */
 async function maybeStartMcpServer() {
+  // Wire the write bridge so the (consent-gated) create_friend/update_friend tools can forward into the
+  // app view. `writeBridge` is registered even when the server is off, so it's ready on later enable.
+  mcpWriteBridge.configure({ getAppViewContents: () => appViewContents });
+  mcpServer.setWriteBridge(mcpWriteBridge.forwardWrite);
   if (!mcpServer.isEnabled(appdb)) return;
   try {
-    const status = await mcpServer.start({ appdb });
-    console.log(`[mcp] read-only server listening on ${status.url}`);
+    const status = await mcpServer.start({ appdb, writeBridge: mcpWriteBridge.forwardWrite });
+    console.log(`[mcp] server listening on ${status.url}`);
   } catch (err) {
     console.error('[mcp] failed to start:', describeError(err));
   } finally {
@@ -406,7 +416,7 @@ async function setMcpEnabled(enabled) {
   mcpServer.setEnabled(appdb, enabled);
   if (enabled) {
     try {
-      await mcpServer.start({ appdb });
+      await mcpServer.start({ appdb, writeBridge: mcpWriteBridge.forwardWrite });
     } catch (err) {
       console.error('[mcp] failed to start:', describeError(err));
     }
@@ -444,10 +454,41 @@ function showMcpConnectionInfo() {
       cancelId: 2,
       noLink: true,
     })
-    .then(({ response }) => {
+      .then(({ response }) => {
       if (response === 0) clipboard.writeText(configs.cursor);
       else if (response === 1) clipboard.writeText(configs.claude);
     });
+}
+
+/** Toggle the write-consent gate from the menu (persisted), then rebuild the menu to reflect it. */
+function setMcpWritesEnabled(enabled) {
+  mcpServer.setWritesEnabled(appdb, enabled);
+  buildAppMenu();
+}
+
+/** Show the rolling in-memory log of applied MCP writes (tool, target id, per-field outcomes). */
+function showMcpWriteActivity() {
+  const log = mcpServer.getWriteLog();
+  const detail =
+    log.length === 0
+      ? 'No MCP writes have been applied since launch.'
+      : log
+          .slice()
+          .reverse()
+          .map((e) => {
+            const when = new Date(e.at).toLocaleString();
+            const who = e.name ? `${e.name} (${e.id})` : e.id;
+            const fields = (e.fields || []).join(', ') || '—';
+            return `${when} · ${e.tool} · ${who}\n    ${fields}`;
+          })
+          .join('\n\n');
+  dialog.showMessageBox(mainWindow, {
+    type: 'info',
+    message: 'Recent MCP write activity',
+    detail,
+    buttons: ['Close'],
+    noLink: true,
+  });
 }
 
 /**
@@ -458,6 +499,7 @@ function showMcpConnectionInfo() {
 function buildAppMenu() {
   const status = mcpServer.getStatus();
   const configs = mcpConfigs(status);
+  const writesEnabled = mcpServer.areWritesEnabled(appdb);
   const template = [
     { role: 'appMenu' },
     { role: 'editMenu' },
@@ -472,6 +514,15 @@ function buildAppMenu() {
           checked: status.running,
           click: (item) => setMcpEnabled(item.checked),
         },
+        {
+          // SEPARATE write-consent gate (default OFF). Distinct from the read-enable toggle above —
+          // create_friend/update_friend stay rejected until this is on.
+          label: 'Enable Writes (add/update friends)',
+          type: 'checkbox',
+          checked: writesEnabled,
+          click: (item) => setMcpWritesEnabled(item.checked),
+        },
+        { label: 'Show Recent Write Activity…', click: showMcpWriteActivity },
         { type: 'separator' },
         { label: 'Show Connection Info…', enabled: status.running, click: showMcpConnectionInfo },
         {
@@ -562,6 +613,13 @@ app.whenReady().then(async () => {
   // and (defensively) pin its preload/prefs regardless of the attributes the renderer sets.
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview') {
+      // Capture the app-view guest so the MCP write bridge can forward create_friend/update_friend into
+      // it via executeJavaScript. Clear it on destroy so a stale handle is never used.
+      appViewContents = contents;
+      contents.on('destroyed', () => {
+        if (appViewContents === contents) appViewContents = null;
+      });
+
       // Route the app view's Text/Call/Email/Maps actions (sms:/imessage:/tel:/mailto:/maps:/geo:)
       // to the OS — otherwise Electron drops them and clicking "Text" launches nothing.
       wireExternalSchemeHandling(contents);
@@ -716,13 +774,40 @@ ipcMain.handle('get-app-view-config', async () => {
 // port/token/config the user needs to connect a local MCP client — never any relationship data.
 ipcMain.handle('mcp-get-info', async () => {
   const status = mcpServer.getStatus();
-  return { enabled: mcpServer.isEnabled(appdb), status, configs: mcpConfigs(status) };
+  return {
+    enabled: mcpServer.isEnabled(appdb),
+    writesEnabled: mcpServer.areWritesEnabled(appdb),
+    writeLog: mcpServer.getWriteLog(),
+    status,
+    configs: mcpConfigs(status),
+  };
 });
 
 // Toggle the read-only MCP server on/off (persisted). Returns the fresh status + configs.
 ipcMain.handle('mcp-set-enabled', async (_event, enabled) => {
   const status = await setMcpEnabled(Boolean(enabled));
-  return { enabled: mcpServer.isEnabled(appdb), status, configs: mcpConfigs(status) };
+  return {
+    enabled: mcpServer.isEnabled(appdb),
+    writesEnabled: mcpServer.areWritesEnabled(appdb),
+    writeLog: mcpServer.getWriteLog(),
+    status,
+    configs: mcpConfigs(status),
+  };
+});
+
+// Toggle the SEPARATE write-consent gate (persisted; default OFF). Independent of the read-enable
+// toggle — the MCP server can be on while writes stay rejected until this is turned on.
+ipcMain.handle('mcp-set-writes-enabled', async (_event, enabled) => {
+  mcpServer.setWritesEnabled(appdb, Boolean(enabled));
+  buildAppMenu();
+  const status = mcpServer.getStatus();
+  return {
+    enabled: mcpServer.isEnabled(appdb),
+    writesEnabled: mcpServer.areWritesEnabled(appdb),
+    writeLog: mcpServer.getWriteLog(),
+    status,
+    configs: mcpConfigs(status),
+  };
 });
 
 // ── IPC ─────────────────────────────────────────────────────────────────────
@@ -938,7 +1023,9 @@ ipcMain.handle('sync-full-db', async (_event, params = {}) => {
     ? dbSync.parseHandoffLink(params.link)
     : params;
   const bytes = await dbSync.fetchFullDb({ host, port, token });
-  const counts = appdb.hydrateFromBytes(bytes);
+  // Serialize the handle swap against any in-flight MCP write (same mutex the write bridge uses) so a
+  // full-DB sync can't replace the live DB mid-write.
+  const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
   return { ok: true, bytes: bytes.length, counts };
 });
 
@@ -1001,7 +1088,8 @@ ipcMain.handle('sync-devices-serve', async () => {
     onConverge: (merger) => {
       Promise.resolve()
         .then(() => dbSync.fetchFullDb({ host: merger.host, port: merger.port, token: merger.token }))
-        .then((bytes) => appdb.hydrateFromBytes(bytes))
+        // Serialize against in-flight MCP writes (shared mutex) so the sync can't swap the DB mid-write.
+        .then((bytes) => runExclusive(() => appdb.hydrateFromBytes(bytes)))
         .then((counts) => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('sync-devices-converged', { counts });

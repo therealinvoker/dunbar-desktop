@@ -77,6 +77,7 @@ test('mcp server: binds loopback, persists a stable token, and serves tools over
 
   const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
   assert.deepStrictEqual(tools, [
+    'create_friend',
     'get_insights',
     'get_person',
     'list_birthdays',
@@ -85,6 +86,7 @@ test('mcp server: binds loopback, persists a stable token, and serves tools over
     'list_due_today',
     'list_people',
     'search_people',
+    'update_friend',
   ]);
 
   // Call a tool and parse its JSON text content.
@@ -127,4 +129,93 @@ test('mcp server: isEnabled/setEnabled persist the toggle (default OFF)', async 
   assert.strictEqual(mcpServer.isEnabled(appdb), true);
   mcpServer.setEnabled(appdb, false);
   assert.strictEqual(mcpServer.isEnabled(appdb), false);
+});
+
+test('mcp server: areWritesEnabled/setWritesEnabled persist the write-consent gate (default OFF)', async () => {
+  await seedDb();
+  assert.strictEqual(mcpServer.areWritesEnabled(appdb), false);
+  mcpServer.setWritesEnabled(appdb, true);
+  assert.strictEqual(mcpServer.areWritesEnabled(appdb), true);
+  mcpServer.setWritesEnabled(appdb, false);
+  assert.strictEqual(mcpServer.areWritesEnabled(appdb), false);
+});
+
+/** Connect an authenticated MCP client to a running server; caller closes it via t.after. */
+async function connectClient(started, t) {
+  const transport = new StreamableHTTPClientTransport(new URL(started.url), {
+    requestInit: { headers: { Authorization: `Bearer ${started.token}` } },
+  });
+  const client = new Client({ name: 'test-client', version: '1' });
+  await client.connect(transport);
+  t.after(() => client.close());
+  return client;
+}
+
+test('mcp server: write tools are rejected when the write-consent gate is OFF', async (t) => {
+  await seedDb();
+  mcpServer.setWritesEnabled(appdb, false);
+  const calls = [];
+  const started = await mcpServer.start({ appdb, port: 0, writeBridge: async (op, input) => { calls.push([op, input]); return { ok: true }; } });
+  t.after(() => mcpServer.stop());
+  const client = await connectClient(started, t);
+
+  const res = await client.callTool({ name: 'create_friend', arguments: { name: 'Nope' } });
+  assert.strictEqual(res.isError, true);
+  assert.match(res.content[0].text, /Enable Writes/i);
+  // The bridge must NOT have been called while consent is off.
+  assert.strictEqual(calls.length, 0);
+});
+
+test('mcp server: create_friend/update_friend forward to the bridge and log applied writes when enabled', async (t) => {
+  await seedDb();
+  mcpServer.setWritesEnabled(appdb, true);
+  const calls = [];
+  const writeBridge = async (op, input) => {
+    calls.push([op, input]);
+    if (op === 'create') return { ok: true, id: 'new_1', name: input.name, fields: [{ field: 'phone', status: 'applied' }] };
+    return { ok: true, id: input.id, fields: [{ field: 'email', status: 'skipped' }] };
+  };
+  const started = await mcpServer.start({ appdb, port: 0, writeBridge });
+  t.after(() => mcpServer.stop());
+  const client = await connectClient(started, t);
+
+  const created = await client.callTool({
+    name: 'create_friend',
+    arguments: { name: 'Ada', phone: '415-555-0100' },
+  });
+  assert.notStrictEqual(created.isError, true);
+  const createdPayload = JSON.parse(created.content[0].text);
+  assert.strictEqual(createdPayload.id, 'new_1');
+
+  const updated = await client.callTool({
+    name: 'update_friend',
+    arguments: { id: 'p1', email: 'x@y.com' },
+  });
+  const updatedPayload = JSON.parse(updated.content[0].text);
+  assert.strictEqual(updatedPayload.id, 'p1');
+
+  assert.deepStrictEqual(calls[0], ['create', { name: 'Ada', phone: '415-555-0100' }]);
+  assert.deepStrictEqual(calls[1], ['update', { id: 'p1', email: 'x@y.com' }]);
+
+  // Both applied writes are recorded in the rolling audit log.
+  const log = mcpServer.getWriteLog();
+  assert.ok(log.length >= 2);
+  assert.strictEqual(log[log.length - 2].tool, 'create_friend');
+  assert.strictEqual(log[log.length - 1].tool, 'update_friend');
+});
+
+test('mcp server: a bridge {ok:false} becomes a clean tool error (not a throw)', async (t) => {
+  await seedDb();
+  mcpServer.setWritesEnabled(appdb, true);
+  const started = await mcpServer.start({
+    appdb,
+    port: 0,
+    writeBridge: async () => ({ ok: false, error: 'no person found with id "ghost"' }),
+  });
+  t.after(() => mcpServer.stop());
+  const client = await connectClient(started, t);
+
+  const res = await client.callTool({ name: 'update_friend', arguments: { id: 'ghost' } });
+  assert.strictEqual(res.isError, true);
+  assert.match(res.content[0].text, /no person found/i);
 });
