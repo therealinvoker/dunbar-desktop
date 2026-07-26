@@ -109,6 +109,18 @@ contextBridge.exposeInMainWorld('dunbar', {
   syncSuppressionsFromPhone: (payload) => ipcRenderer.invoke('sync-suppressions-from-phone', payload),
 
   /**
+   * Read-only MCP server info → { enabled, status: { running, host, port, token, url, mcpPath },
+   * configs: { cursor, claude } | null }. `configs` are ready-to-paste client config JSON strings.
+   */
+  mcpGetInfo: () => ipcRenderer.invoke('mcp-get-info'),
+
+  /**
+   * Toggle the read-only MCP server on/off (persisted across launches). Returns the same shape as
+   * `mcpGetInfo` reflecting the new state.
+   */
+  mcpSetEnabled: (enabled) => ipcRenderer.invoke('mcp-set-enabled', enabled),
+
+  /**
    * Subscribe to handoff completion ('fetched' once the phone pulls the CSV, or 'timeout').
    * Returns an unsubscribe function.
    */

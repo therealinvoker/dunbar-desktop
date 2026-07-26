@@ -6,7 +6,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, nativeImage } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, nativeImage, Menu, clipboard } = require('electron');
 const QRCode = require('qrcode');
 
 // ── macOS app identity (runtime half) ─────────────────────────────────────────────────────────────
@@ -38,6 +38,8 @@ const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
 const mdns = require('./lib/mdnsAdvertise');
 const { initDesktopNudges } = require('./lib/notifications');
+const mcpServer = require('./lib/mcpServer');
+const mcpClientConfig = require('./lib/mcpClientConfig');
 
 /** Serialize any thrown value (Error or not) into a readable string with stack when available. */
 function describeError(err) {
@@ -360,6 +362,134 @@ function closeFullDbMirrorServer() {
   }
 }
 
+// ── In-app MCP server (read-only) ──────────────────────────────────────────────────────────────
+// Absolute path to the bundled stdio↔HTTP bridge. In dev this is ./bin/... ; in a packaged app
+// __dirname is inside app.asar, so it becomes Contents/Resources/app.asar/bin/... — which is exactly
+// what the Claude Desktop config launches via ELECTRON_RUN_AS_NODE (Electron keeps asar support).
+const MCP_BRIDGE_PATH = path.join(__dirname, 'bin', 'dunbar-mcp-bridge.js');
+
+/**
+ * Start the MCP server iff the persisted enable setting is on (default OFF). Never fatal: a failure
+ * to start MCP must not take the app down, so we log + surface it and carry on. Rebuilds the app
+ * menu afterward so its MCP state/labels reflect reality.
+ */
+async function maybeStartMcpServer() {
+  if (!mcpServer.isEnabled(appdb)) return;
+  try {
+    const status = await mcpServer.start({ appdb });
+    console.log(`[mcp] read-only server listening on ${status.url}`);
+  } catch (err) {
+    console.error('[mcp] failed to start:', describeError(err));
+  } finally {
+    buildAppMenu();
+  }
+}
+
+/** Build the two copy-paste client configs (Cursor HTTP + Claude Desktop stdio) for the live server. */
+function mcpConfigs(status) {
+  if (!status.url) return null;
+  return {
+    cursor: mcpClientConfig.prettyJson(mcpClientConfig.cursorConfig({ url: status.url, token: status.token })),
+    claude: mcpClientConfig.prettyJson(
+      mcpClientConfig.claudeDesktopConfig({
+        execPath: process.execPath,
+        bridgePath: MCP_BRIDGE_PATH,
+        url: status.url,
+        token: status.token,
+      }),
+    ),
+  };
+}
+
+/** Toggle the MCP server on/off, persist the choice, (re)build the menu, and return the new status. */
+async function setMcpEnabled(enabled) {
+  mcpServer.setEnabled(appdb, enabled);
+  if (enabled) {
+    try {
+      await mcpServer.start({ appdb });
+    } catch (err) {
+      console.error('[mcp] failed to start:', describeError(err));
+    }
+  } else {
+    await mcpServer.stop();
+  }
+  buildAppMenu();
+  return mcpServer.getStatus();
+}
+
+/** Show the MCP connection info (port + token) with buttons to copy each client config. */
+function showMcpConnectionInfo() {
+  const status = mcpServer.getStatus();
+  if (!status.running) {
+    dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      message: 'Dunbar MCP server is off',
+      detail: 'Enable it from the MCP menu to get a loopback endpoint and bearer token.',
+      buttons: ['OK'],
+    });
+    return;
+  }
+  const configs = mcpConfigs(status);
+  const detail =
+    `Endpoint (loopback, read-only):\n${status.url}\n\n` +
+    `Bearer token:\n${status.token}\n\n` +
+    'Choose a config to copy to the clipboard, then paste it into your MCP client.';
+  dialog
+    .showMessageBox(mainWindow, {
+      type: 'info',
+      message: 'Dunbar MCP connection info',
+      detail,
+      buttons: ['Copy Cursor config', 'Copy Claude Desktop config', 'Close'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    })
+    .then(({ response }) => {
+      if (response === 0) clipboard.writeText(configs.cursor);
+      else if (response === 1) clipboard.writeText(configs.claude);
+    });
+}
+
+/**
+ * Build/refresh the macOS application menu. Standard roles keep copy/paste/quit working; a dedicated
+ * "MCP" menu carries the read-only server's toggle + connection-info/config-copy actions — the
+ * minimal but usable settings surface (a heavy in-app settings pane would be overkill for v1).
+ */
+function buildAppMenu() {
+  const status = mcpServer.getStatus();
+  const configs = mcpConfigs(status);
+  const template = [
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+    {
+      label: 'MCP',
+      submenu: [
+        {
+          label: 'Enable MCP Server (read-only)',
+          type: 'checkbox',
+          checked: status.running,
+          click: (item) => setMcpEnabled(item.checked),
+        },
+        { type: 'separator' },
+        { label: 'Show Connection Info…', enabled: status.running, click: showMcpConnectionInfo },
+        {
+          label: 'Copy Cursor Config (HTTP)',
+          enabled: status.running,
+          click: () => configs && clipboard.writeText(configs.cursor),
+        },
+        {
+          label: 'Copy Claude Desktop Config (stdio)',
+          enabled: status.running,
+          click: () => configs && clipboard.writeText(configs.claude),
+        },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 app.whenReady().then(async () => {
   // Follow the OS appearance (matches the mobile app's userInterfaceStyle: "automatic"). Light is the
   // baseline — the generated CSS :root is LightColors and the prefers-color-scheme:dark block is
@@ -421,6 +551,12 @@ app.whenReady().then(async () => {
 
   // Start the app-view server up front so the shell's <webview> has a URL to load immediately.
   await ensureAppServer();
+
+  // In-app READ-ONLY MCP server (loopback + bearer-token). Gated by a persisted setting (default
+  // OFF). Started right next to the app-view server so it shares the single DB owner (main). Build
+  // the app menu now so the MCP toggle is present even when the server is off.
+  buildAppMenu();
+  await maybeStartMcpServer();
 
   // Diagnostics for the embedded app <webview>: surface its console + load failures in the terminal,
   // and (defensively) pin its preload/prefs regardless of the attributes the renderer sets.
@@ -554,6 +690,8 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   closeActiveServer();
   closeFullDbMirrorServer();
+  // Tear down the loopback MCP server (best-effort; never block quit on it).
+  mcpServer.stop().catch(() => {});
   if (desktopNudges) {
     desktopNudges.dispose();
     desktopNudges = null;
@@ -571,6 +709,20 @@ ipcMain.handle('get-app-view-config', async () => {
     preloadUrl: `file://${path.join(__dirname, 'preload-app.js')}`,
     missingBuildDir: APP_DIST_DIR,
   };
+});
+
+// ── MCP server IPC (read-only) ────────────────────────────────────────────────
+// Status + the two copy-paste client configs (Cursor HTTP + Claude Desktop stdio). Exposes only the
+// port/token/config the user needs to connect a local MCP client — never any relationship data.
+ipcMain.handle('mcp-get-info', async () => {
+  const status = mcpServer.getStatus();
+  return { enabled: mcpServer.isEnabled(appdb), status, configs: mcpConfigs(status) };
+});
+
+// Toggle the read-only MCP server on/off (persisted). Returns the fresh status + configs.
+ipcMain.handle('mcp-set-enabled', async (_event, enabled) => {
+  const status = await setMcpEnabled(Boolean(enabled));
+  return { enabled: mcpServer.isEnabled(appdb), status, configs: mcpConfigs(status) };
 });
 
 // ── IPC ─────────────────────────────────────────────────────────────────────

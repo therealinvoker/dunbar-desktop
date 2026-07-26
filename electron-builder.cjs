@@ -63,6 +63,10 @@ module.exports = {
     'preload.js',
     'preload-app.js',
     'lib/**/*',
+    // Bundled MCP stdio↔HTTP bridge (bin/dunbar-mcp-bridge.js). Packed into app.asar and covered by
+    // the app's code signature; Claude Desktop launches it via the Dunbar binary as Node
+    // (ELECTRON_RUN_AS_NODE=1), which keeps asar support so it resolves the bundled MCP SDK.
+    'bin/**/*',
     'renderer/**/*',
     'scripts/**/*',
     'assets/**/*',
