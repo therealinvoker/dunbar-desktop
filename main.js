@@ -38,6 +38,7 @@ const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
 const mdns = require('./lib/mdnsAdvertise');
 const { initDesktopNudges } = require('./lib/notifications');
+const syncNotify = require('./lib/syncNotify');
 const mcpServer = require('./lib/mcpServer');
 const mcpClientConfig = require('./lib/mcpClientConfig');
 const mcpWriteBridge = require('./lib/mcpWriteBridge');
@@ -86,6 +87,32 @@ function logSyncIdentity(context) {
  * so a failed pull (ECONNREFUSED / socket hang up / timeout / bad bytes) is VISIBLE instead of being
  * swallowed into `{error:true}`. Shared by the dedicated overlay + the reusable Connect-sources QR.
  */
+/**
+ * Fire a native OS banner for a completed/failed sync, but ONLY when the user isn't actively looking at
+ * a focused window (see `syncNotify.shouldNotifyNatively`) — otherwise the in-overlay status line is the
+ * quieter, better feedback. Clicking the banner raises/focuses the window (mirrors lib/notifications).
+ * Best-effort: notifications may be unsupported or permission-denied, which must never break the sync.
+ */
+function notifySyncCompletion(content) {
+  try {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    if (!syncNotify.shouldNotifyNatively(win)) return;
+    const { Notification } = require('electron');
+    if (!Notification || !Notification.isSupported || !Notification.isSupported()) return;
+    const n = new Notification({ title: content.title, body: content.body, silent: false });
+    n.on('click', () => {
+      const w = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+      if (!w) return;
+      if (w.isMinimized()) w.restore();
+      w.show();
+      w.focus();
+    });
+    n.show();
+  } catch (err) {
+    console.warn(`[sync] completion notification failed: ${describeError(err)}`);
+  }
+}
+
 async function runDesktopConverge(merger, source) {
   let before = { people: 0, circles: 0, touchpoints: 0 };
   try {
@@ -106,8 +133,13 @@ async function runDesktopConverge(merger, source) {
     console.log(
       `[sync] converge hydrate OK · people ${before.people}→${counts.people} · circles ${before.circles}→${counts.circles} · touchpoints ${before.touchpoints}→${counts.touchpoints} · settings ${counts.settings}`,
     );
+    // Push a success confirmation that reports what actually changed (before → after). Visible even if
+    // the Sync overlay is closed / the window is unfocused (native banner); the overlay updates in place
+    // and the app-view reloads so the message and the shown data stay consistent.
+    const success = syncNotify.buildSyncSuccess(before, counts);
+    notifySyncCompletion(success);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('sync-devices-converged', { counts });
+      mainWindow.webContents.send('sync-devices-converged', { counts, before, summary: success.body });
     }
   } catch (err) {
     // Log the FULL error (code + message + stack) — this is exactly the line that was missing when
@@ -115,8 +147,12 @@ async function runDesktopConverge(merger, source) {
     console.error(
       `[sync] converge FAILED (${source}) merger=${merger.host}:${merger.port} · code=${(err && err.code) || 'n/a'} · ${describeError(err)}`,
     );
+    // A loud, actionable failure with equal visibility — now that fetchFullDb rejects on premature
+    // close/timeout, that rejection must REACH the user, not silently stall the overlay.
+    const failure = syncNotify.buildSyncFailure(err);
+    notifySyncCompletion(failure);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('sync-devices-converged', { error: true });
+      mainWindow.webContents.send('sync-devices-converged', { error: true, reason: failure.body });
     }
   }
 }

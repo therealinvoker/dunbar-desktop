@@ -1268,20 +1268,24 @@ els.fdaGrant.addEventListener('click', () => onRequestSource('imessage'));
 window.dunbar.onSyncDevicesConverged((data) => {
   if (data && data.error) {
     syncSessionActive = false;
-    els.syncDevicesStatus.textContent =
-      'Combined on your phone ✓, but bringing it back to this Mac failed — reopen Sync devices to retry.';
-    if (els.connectSyncStatus) {
-      els.connectSyncStatus.textContent =
-        'Combined on your phone ✓, but bringing it back to this Mac failed — try scanning again.';
-    }
+    // Plain-language, actionable reason (timeout / cut-off transfer / unreachable / expired) from main;
+    // fall back to a generic line for older payloads that didn't carry `reason`.
+    const reason =
+      (data && data.reason) || 'bringing it back to this Mac failed — reopen Sync devices to retry.';
+    const failed = `Sync didn’t finish — ${reason}`;
+    els.syncDevicesStatus.textContent = failed;
+    if (els.connectSyncStatus) els.connectSyncStatus.textContent = failed;
     return;
   }
   const counts = (data && data.counts) || {};
-  const combined = `Both devices combined ✓ — ${counts.people ?? ''} people here. Reloading…`;
+  // Prefer the before→after summary main formatted (e.g. "880 → 4,213 people"); fall back to the raw
+  // after-count for older payloads. Keep it consistent with the app view we're about to reload.
+  const summary = (data && data.summary) || `${counts.people ?? ''} people here`;
+  const combined = `Synced with your phone ✓ — ${summary}. Reloading…`;
   els.syncDevicesStatus.textContent = combined;
   // The converge can also originate from the reusable Connect-sources QR, where the user is looking at
   // this panel's own status line — reflect it there too. The QR stays live for the next scan.
-  if (els.connectSyncStatus) els.connectSyncStatus.textContent = combined;
+  if (els.connectSyncStatus) els.connectSyncStatus.textContent = `Synced with your phone ✓ — ${summary}.`;
   reloadAppView();
 });
 
