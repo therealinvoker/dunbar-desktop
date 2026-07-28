@@ -1425,11 +1425,15 @@ async function onImportFromMac() {
 // automatically (see onSyncDevicesConverged). Nothing is deleted or duplicated on either side.
 //
 // There is NO "Sync devices" button: startSyncDevices() runs automatically when the dedicated Sync
-// devices overlay opens (openSync). Session lifecycle:
+// devices overlay opens (openSync). The QR is now the ALWAYS-ON, REUSABLE code (main's
+// `sync-devices-serve` returns the same shared reusable server + persisted token as Connect-sources),
+// so one code supports MANY phone scans/converges and survives closing + reopening the overlay.
+// Session lifecycle:
 //   - syncStarting  — a serve call is in flight (blocks concurrent double-starts within one open).
-//   - syncSessionActive — a QR is live on this Mac's single-use server; reopening the overlay REUSES it
-//     instead of starting a second server. It's cleared the moment main reports the server torn down
-//     (fetched / timed out / converged / stopped on close), so the next open regenerates a fresh code.
+//   - syncSessionActive — the reusable QR has been rendered this session; reopening the overlay just
+//     re-shows the already-rendered code (main is idempotent — it returns the same live server). The
+//     flag is only reset on a failed converge so the retry can re-render; the reusable code itself
+//     never expires per-scan.
 let syncStarting = false;
 let syncSessionActive = false;
 
@@ -1467,9 +1471,10 @@ async function startSyncDevices({ force = false } = {}) {
   }
 }
 
-// The single-use server tears down after the phone fetches (or times out); reflect that on the Sync
-// devices status line (the only outbound flow now). Whatever the reason, the served QR is dead, so
-// clear the session flag — the next time the panel opens, startSyncDevices() regenerates a fresh one.
+// Legacy single-use handoff signal. The reusable Sync-devices QR no longer emits this (it never tears
+// down on fetch/converge/timeout), so this now only fires for the single-use "Mirror to my phone"
+// flow; for that flow it still reflects the outcome on the status line and clears the session flag.
+// The reusable overlay QR's completion is reported via onSyncDevicesConverged (toast + reload) instead.
 window.dunbar.onHandoffDone(({ reason }) => {
   syncSessionActive = false;
   if (reason === 'converged') {
@@ -1718,23 +1723,23 @@ renderSectionFromCache();
 
   // ── Sync devices overlay ──────────────────────────────────────────────────────────
   // A DEDICATED overlay (separate from Connect & Sync), opened from the app's Settings ▸ Your data ▸
-  // Sync devices via the guest→host `__dunbarSyncRequests` counter. Opening AUTO-STARTS the QR (no
-  // post-import gate); closing tears down the single-use LAN server so it doesn't linger until timeout.
+  // Sync devices via the guest→host `__dunbarSyncRequests` counter. Opening AUTO-STARTS (or re-shows)
+  // the ALWAYS-ON reusable QR; closing leaves that reusable server alive so the same code keeps working.
   const syncOverlay = els.syncOverlay;
   function openSync() {
     syncOverlay.hidden = false;
     // Clear any stale paste status from a previous session; the QR status/error are managed by
     // startSyncDevices() itself.
     els.syncPasteStatus.textContent = '';
-    // Auto-start (or reuse a still-live) single-use server + QR. The guards in startSyncDevices()
-    // prevent a duplicate/leaked server on reopen.
+    // Show the always-on reusable QR. Idempotent in main (returns the same shared server + token), and
+    // the guards in startSyncDevices() avoid a redundant re-render when the code is already shown.
     startSyncDevices();
   }
   function closeSync() {
     syncOverlay.hidden = true;
-    // Tear down the LAN server + mDNS so an unscanned code doesn't stay live until its timeout. main
-    // resolves the server's `done` with 'stopped', which clears syncSessionActive via onHandoffDone —
-    // so the next open regenerates a fresh code.
+    // Clean up only any lingering SINGLE-USE reverse-flow (paste-link) mirror server; the reusable
+    // overlay QR is intentionally left alive so closing + reopening the overlay never invalidates a
+    // previously-shown code. `sync-devices-stop` no longer touches the reusable server.
     window.dunbar.syncDevicesStop().catch(() => {});
   }
   // Host-side hook (QA parity with __dunbarOpenConnect): open the Sync overlay without the counter.
