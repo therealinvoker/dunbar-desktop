@@ -53,6 +53,74 @@ function describeError(err) {
   }
 }
 
+/** Truncate a token for logs so the full secret never lands in a terminal/log capture. */
+function tokenTag(t) {
+  return typeof t === 'string' && t.length >= 8 ? `${t.slice(0, 4)}…${t.slice(-2)}` : '(none)';
+}
+
+/**
+ * Log an UNMISTAKABLE instance identity under `[sync]` so a terminal capture proves WHICH Dunbar
+ * served the QR: dev (`npm start`, packaged=false) vs an installed production `Dunbar.app`
+ * (packaged=true), the exact `userData`/DB file, and the live people count. If the QR was scanned from
+ * the prod app, its identity line (different userData + people count) makes that obvious.
+ */
+function logSyncIdentity(context) {
+  const userData = app.getPath('userData');
+  const dbPath = path.join(userData, 'dunbar.db');
+  let peopleNote = '(count unavailable)';
+  try {
+    const c = appdb.summarize();
+    peopleNote = `people=${c.people} circles=${c.circles} touchpoints=${c.touchpoints}`;
+  } catch {
+    // appdb not ready yet — still log the paths, which are the part that disambiguates instances.
+  }
+  console.log(
+    `[sync] instance identity (${context}): packaged=${app.isPackaged} · userData=${userData} · db=${dbPath} · ${peopleNote}`,
+  );
+}
+
+/**
+ * DESKTOP-as-PEER convergence pull (the phone scanned this Mac's QR). The phone (merger) merged the
+ * union, called our `/sync-converge`, and handed back its OWN coords — pull the phone's now-merged
+ * `/db.sqlite` and hydrate this Mac so BOTH devices land on the union. Every step logs under `[sync]`
+ * so a failed pull (ECONNREFUSED / socket hang up / timeout / bad bytes) is VISIBLE instead of being
+ * swallowed into `{error:true}`. Shared by the dedicated overlay + the reusable Connect-sources QR.
+ */
+async function runDesktopConverge(merger, source) {
+  let before = { people: 0, circles: 0, touchpoints: 0 };
+  try {
+    before = appdb.summarize();
+  } catch {
+    // fall through with zeros — the fetch/hydrate logs below still tell the story
+  }
+  console.log(
+    `[sync] converge START (${source}) merger=${merger.host}:${merger.port} ctoken=${tokenTag(merger.token)} · before people=${before.people} circles=${before.circles} touchpoints=${before.touchpoints}`,
+  );
+  try {
+    console.log(`[sync] converge fetchFullDb http://${merger.host}:${merger.port}/db.sqlite?token=${tokenTag(merger.token)}`);
+    const bytes = await dbSync.fetchFullDb({ host: merger.host, port: merger.port, token: merger.token });
+    console.log(`[sync] converge received ${bytes.length} bytes from ${merger.host}:${merger.port}`);
+    // Serialize the handle swap against any in-flight MCP write (shared mutex) so the sync can't swap
+    // the DB mid-write.
+    const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
+    console.log(
+      `[sync] converge hydrate OK · people ${before.people}→${counts.people} · circles ${before.circles}→${counts.circles} · touchpoints ${before.touchpoints}→${counts.touchpoints} · settings ${counts.settings}`,
+    );
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('sync-devices-converged', { counts });
+    }
+  } catch (err) {
+    // Log the FULL error (code + message + stack) — this is exactly the line that was missing when
+    // "nothing reached the desktop": a converge that ACKed but whose pull failed left no trace.
+    console.error(
+      `[sync] converge FAILED (${source}) merger=${merger.host}:${merger.port} · code=${(err && err.code) || 'n/a'} · ${describeError(err)}`,
+    );
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('sync-devices-converged', { error: true });
+    }
+  }
+}
+
 // Surface (don't swallow) main-process failures — the default handler prints "undefined: undefined"
 // for non-Error throws/rejections. Log the FULL detail, then show a safe dialog with real content.
 process.on('uncaughtException', (err) => {
@@ -626,6 +694,9 @@ app.whenReady().then(async () => {
 
   // Bring up the desktop app DB before any window that might read it. Canonical file in userData.
   await appdb.initAppDb(path.join(app.getPath('userData'), 'dunbar.db'));
+  // Prove WHICH instance this is (dev vs installed prod .app) + where its DB lives + its people count,
+  // so a QR scanned against the wrong instance is caught on the next capture. See logSyncIdentity().
+  logSyncIdentity('startup');
   // Synchronous DB channel for the app-view renderer proxy (preload-app.js → appdb).
   ipcMain.on('sqljs', (event, msg) => {
     // Synchronous reply (sendSync). Never let a bad query fatally crash the main process — log the
@@ -1138,25 +1209,14 @@ ipcMain.handle('sync-devices-serve', async () => {
     // whole DB and hydrate — non-destructive in effect since the phone now holds a SUPERSET of this
     // Mac — so BOTH devices end at the union from the single handshake. Reuses the tested full-DB pull.
     onConverge: (merger) => {
-      Promise.resolve()
-        .then(() => dbSync.fetchFullDb({ host: merger.host, port: merger.port, token: merger.token }))
-        // Serialize against in-flight MCP writes (shared mutex) so the sync can't swap the DB mid-write.
-        .then((bytes) => runExclusive(() => appdb.hydrateFromBytes(bytes)))
-        .then((counts) => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('sync-devices-converged', { counts });
-          }
-        })
-        .catch(() => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('sync-devices-converged', { error: true });
-          }
-        });
+      void runDesktopConverge(merger, 'sync-devices-serve');
     },
   });
   fullDbMirrorServer = started;
   // Advertise over mDNS so the phone can discover this Mac even if the QR's baked-in IP is unroutable.
   startSyncAdvertisement(started);
+  console.log(`[sync] sync-devices overlay serving on ${started.host || '(no-lan)'}:${started.port} token=${tokenTag(started.token)}`);
+  logSyncIdentity('sync-devices-serve');
 
   const qrDataUrl = started.deepLink
     ? await QRCode.toDataURL(started.deepLink, { margin: 1, width: 320 })
@@ -1241,23 +1301,15 @@ ipcMain.handle('connect-sync-serve', async () => {
       // Same closed-loop converge as `sync-devices-serve`, but the reusable server lets it fire again
       // for a LATER phone scan (a fresh phone can combine against the same still-live QR).
       onConverge: (merger) => {
-        Promise.resolve()
-          .then(() => dbSync.fetchFullDb({ host: merger.host, port: merger.port, token: merger.token }))
-          .then((bytes) => runExclusive(() => appdb.hydrateFromBytes(bytes)))
-          .then((counts) => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('sync-devices-converged', { counts });
-            }
-          })
-          .catch(() => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('sync-devices-converged', { error: true });
-            }
-          });
+        void runDesktopConverge(merger, 'connect-sync-serve');
       },
       token: getReusableSyncToken(),
       reusable: true,
     });
+    console.log(
+      `[sync] reusable connect-sync server listening on ${reusableSyncServer.host || '(no-lan)'}:${reusableSyncServer.port} token=${tokenTag(reusableSyncServer.token)}`,
+    );
+    logSyncIdentity('connect-sync-serve');
     // A reusable session only ends on stop() (quit) — but if it ever does, drop the stale reference so
     // the next open starts a fresh one.
     reusableSyncServer.done
