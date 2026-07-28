@@ -192,6 +192,8 @@ async function runDesktopConverge(merger, source) {
     // Serialize the handle swap against any in-flight MCP write (shared mutex) so the sync can't swap
     // the DB mid-write.
     const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
+    // A sync can replace `theme_pref`, so re-match the chrome to whatever the merged DB now carries.
+    applyChromeThemeFromDb();
     // Re-read the circle-assignment checksum on the freshly hydrated DB. A difference with no row-count
     // delta is exactly the "someone moved circles" case; syncNotify gates the "Circles synced" copy on
     // there being no count delta, so this signal can't mislabel an ordinary additive sync.
@@ -936,13 +938,51 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-app.whenReady().then(async () => {
-  // Follow the OS appearance (matches the mobile app's userInterfaceStyle: "automatic"). Light is the
-  // baseline — the generated CSS :root is LightColors and the prefers-color-scheme:dark block is
-  // DarkColors, and the embedded app (RN web) reads the same via Appearance. Both panes therefore
-  // switch together with the system. DUNBAR_THEME=light|dark overrides for QA only.
+// ── Chrome theme (follows the app's in-app theme preference) ──────────────────────────────────────
+// The desktop chrome (left nav + Connect/Sync overlays + toasts) is entirely theme-token driven: the
+// generated renderer CSS flips its `--c-*` vars via a single `@media (prefers-color-scheme: dark)`.
+// Setting `nativeTheme.themeSource` to 'light' | 'dark' | 'system' flips that media query for the
+// whole app (chrome + embedded app-view) with NO CSS change. We drive it from the app's in-app theme
+// preference (`theme_pref` in the shared SQLite settings table: 'system' | 'light' | 'dark') so the
+// chrome matches the app content instead of only the OS scheme. The DUNBAR_THEME env var still wins
+// as a QA hard-override.
+
+/** Map an app theme preference to a valid `nativeTheme.themeSource`; anything unknown → 'system'. */
+function mapThemePref(pref) {
+  return pref === 'light' || pref === 'dark' ? pref : 'system';
+}
+
+/**
+ * Set the chrome (and app-view) color scheme from an app theme preference, honoring the QA override.
+ * `DUNBAR_THEME=light|dark` forces the scheme regardless of the app pref; otherwise the pref decides
+ * ('system' follows the OS). Safe to call repeatedly — it's a plain assignment.
+ */
+function setChromeTheme(pref) {
   const forced = process.env.DUNBAR_THEME;
-  nativeTheme.themeSource = forced === 'light' || forced === 'dark' ? forced : 'system';
+  nativeTheme.themeSource = forced === 'light' || forced === 'dark' ? forced : mapThemePref(pref);
+}
+
+/**
+ * Re-read the app's persisted theme preference from the shared DB and apply it to the chrome. Used at
+ * boot (once the DB is up) and after every sync `hydrateFromBytes` (a sync can change `theme_pref`).
+ * Live in-app toggles arrive separately over the `set-chrome-theme` IPC. Never throws.
+ */
+function applyChromeThemeFromDb() {
+  let pref;
+  try {
+    pref = appdb.getSetting('theme_pref');
+  } catch {
+    pref = undefined;
+  }
+  setChromeTheme(pref);
+}
+
+app.whenReady().then(async () => {
+  // Baseline before the DB is up: follow the OS appearance (matches the mobile app's
+  // userInterfaceStyle: "automatic"). Once appdb is initialized we refine this to the app's in-app
+  // theme preference via applyChromeThemeFromDb(), and live in-app toggles arrive over the
+  // `set-chrome-theme` IPC. DUNBAR_THEME=light|dark overrides everything for QA.
+  setChromeTheme(undefined);
 
   // The macOS "About Dunbar" panel (⌘-menu ▸ About) — pin the name/version/icon so the panel reads
   // "Dunbar" in dev too, not the Electron default. Cosmetic; safe to call after ready.
@@ -970,9 +1010,19 @@ app.whenReady().then(async () => {
 
   // Bring up the desktop app DB before any window that might read it. Canonical file in userData.
   await appdb.initAppDb(path.join(app.getPath('userData'), 'dunbar.db'));
+  // Now that the shared DB is up, match the chrome to the app's saved in-app theme preference (the DB
+  // may already carry a light/dark choice from a prior run or a sync). Live toggles update it later
+  // over the `set-chrome-theme` IPC.
+  applyChromeThemeFromDb();
   // Prove WHICH instance this is (dev vs installed prod .app) + where its DB lives + its people count,
   // so a QR scanned against the wrong instance is caught on the next capture. See logSyncIdentity().
   logSyncIdentity('startup');
+  // Live in-app theme toggles: the app view publishes its `theme_pref` on `window.__dunbarThemePref`,
+  // the renderer polls it and forwards changes here so the chrome flips instantly (no reload/sync). The
+  // value is one of 'system' | 'light' | 'dark'; anything else falls back to following the OS.
+  ipcMain.on('set-chrome-theme', (_event, pref) => {
+    setChromeTheme(pref);
+  });
   // Synchronous DB channel for the app-view renderer proxy (preload-app.js → appdb).
   ipcMain.on('sqljs', (event, msg) => {
     // Synchronous reply (sendSync). Never let a bad query fatally crash the main process — log the
@@ -1433,6 +1483,8 @@ ipcMain.handle('sync-full-db', async (_event, params = {}) => {
   // Serialize the handle swap against any in-flight MCP write (same mutex the write bridge uses) so a
   // full-DB sync can't replace the live DB mid-write.
   const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
+  // A full-DB sync can replace `theme_pref`, so re-match the chrome to the newly hydrated DB.
+  applyChromeThemeFromDb();
   return { ok: true, bytes: bytes.length, counts };
 });
 

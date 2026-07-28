@@ -168,6 +168,14 @@ contextBridge.exposeInMainWorld('dunbar', {
   },
 
   /**
+   * Push the app's in-app theme preference ('system' | 'light' | 'dark') to the main process so the
+   * native chrome (left nav + Connect/Sync overlays + toasts) follows it via `nativeTheme.themeSource`.
+   * Fire-and-forget: the renderer calls this when it polls a changed `window.__dunbarThemePref` off the
+   * embedded app view, so an in-app theme toggle flips the chrome live.
+   */
+  setChromeTheme: (pref) => ipcRenderer.send('set-chrome-theme', pref),
+
+  /**
    * Subscribe to a main-process request to deep-link the embedded app view to a route (fired when a
    * daily-nudge Notification is clicked). The renderer dispatches it into the app <webview> via the
    * same `dunbar:navigate` bridge the top-bar tabs use. Returns an unsubscribe function.
