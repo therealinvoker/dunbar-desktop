@@ -772,8 +772,17 @@ body {
   padding: 2px 0;
 }
 
-/* Advanced disclosure (destructive "set up a fresh phone" replace) — collapsed, out of the main flow. */
-.panel.advanced > summary {
+/* No-camera / paste-link fallback: a disclosure folded into the LOWER region of the single Sync
+   devices card (it used to be its own .panel.advanced card). A token border-top divides it from the
+   QR region above so it reads as a section of the SAME card, not a separate surface — collapsed and
+   out of the main flow until the user opens it. */
+.sync-fallback {
+  margin-top: var(--space-lg);
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--c-border);
+}
+
+.sync-fallback > summary {
   cursor: pointer;
   font-size: 12px;
   font-weight: 700;
@@ -783,19 +792,19 @@ body {
   list-style: none;
 }
 
-.panel.advanced > summary::-webkit-details-marker {
+.sync-fallback > summary::-webkit-details-marker {
   display: none;
 }
 
-.panel.advanced > summary::before {
+.sync-fallback > summary::before {
   content: '▸ ';
 }
 
-.panel.advanced[open] > summary::before {
+.sync-fallback[open] > summary::before {
   content: '▾ ';
 }
 
-.panel.advanced[open] > summary {
+.sync-fallback[open] > summary {
   margin-bottom: var(--space-md);
 }
 
@@ -808,12 +817,42 @@ body {
   width: 260px;
   height: 260px;
   image-rendering: pixelated;
+  /* QR keeps its own WHITE quiet-zone in BOTH themes (--c-white is #FFFFFF in light and dark) so the
+     code stays scannable on the dark card — the surrounding card themes, the QR does not. */
   background: var(--c-white);
   border: 1px solid var(--c-border-strong);
   border-radius: var(--radius-md);
   padding: var(--space-md);
   margin: var(--space-sm) auto var(--space-md);
   display: block;
+}
+
+/* ── Sync devices overlay: single-card layout ───────────────────────────────────────────────────
+   The dedicated Sync devices drawer holds ONE card (the QR + the folded "No camera?" fallback). Let
+   that card fill the drawer height so the QR can sit CENTERED in the space between the intro (top) and
+   the No-camera disclosure (bottom) instead of hugging the top. Scoped to .sync-app / .sync-card so the
+   Connect & Sync overlay's multi-card stack is untouched. Colors come entirely from theme tokens, so
+   the card tracks light/dark like the rest of the chrome. */
+.overlay-body .app.sync-app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.panel.sync-card {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
+}
+
+/* Grows to absorb the card's spare height and vertically centers the QR block within it. */
+.sync-card-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
 }
 
 .deeplink-row {
