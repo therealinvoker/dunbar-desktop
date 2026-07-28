@@ -1656,21 +1656,36 @@ renderSectionFromCache();
   // `window.__dunbarSyncRequests` from Settings ▸ Your data ▸ Sync devices (web branch); when it climbs
   // past this we open the dedicated Sync overlay. Reset to 0 on each (re)load alongside lastConnectReq.
   let lastSyncReq = 0;
+  // Guest→host: the last in-app theme preference we've pushed to main. The app view publishes its
+  // `theme_pref` ('system' | 'light' | 'dark') on `window.__dunbarThemePref`; when it differs from
+  // this we forward it so the native chrome flips via `nativeTheme.themeSource` (see main.js). Null
+  // until the first non-empty read, and reset on each (re)load so a fresh guest re-announces.
+  let lastThemePref = null;
 
   // Single guest poll: read the current route (for top-bar highlight) AND both overlay open-requests
-  // (Connect & Sync, Sync devices) in one round-trip. Opening either overlay lives ONLY here
-  // (Settings-driven) and in no top-bar button.
+  // (Connect & Sync, Sync devices) AND the in-app theme preference in one round-trip. Opening either
+  // overlay lives ONLY here (Settings-driven) and in no top-bar button.
   function pollGuestState() {
     if (!appWebview || !appWebviewReady) return;
     appWebview
       .executeJavaScript(
         '({ path: (window.__dunbarPathname || (location && location.pathname) || ""),' +
           ' connectReq: (window.__dunbarConnectSyncRequests || 0),' +
-          ' syncReq: (window.__dunbarSyncRequests || 0) })',
+          ' syncReq: (window.__dunbarSyncRequests || 0),' +
+          ' themePref: (window.__dunbarThemePref || "") })',
       )
       .then((state) => {
         if (!state) return;
         highlightActive(state.path);
+        // Follow the app's in-app theme: when the guest reports a (changed) preference, push it to main
+        // so the chrome's prefers-color-scheme tokens flip to match. Empty means "not announced yet" —
+        // leave the boot value (read from the DB in main) in place.
+        if (typeof state.themePref === 'string' && state.themePref !== '' && state.themePref !== lastThemePref) {
+          lastThemePref = state.themePref;
+          if (window.dunbar && typeof window.dunbar.setChromeTheme === 'function') {
+            window.dunbar.setChromeTheme(state.themePref);
+          }
+        }
         if (typeof state.syncReq === 'number' && state.syncReq > lastSyncReq) {
           lastSyncReq = state.syncReq;
           openSync();
@@ -1825,6 +1840,10 @@ renderSectionFromCache();
       // next Settings tap (counter → 1) is seen as new even after a full-DB-sync reload.
       lastConnectReq = 0;
       lastSyncReq = 0;
+      // Re-announce theme after a reload: the guest re-publishes `__dunbarThemePref` from scratch, so
+      // clear our watermark to forward its first post-reload read (the DB-derived boot value in main
+      // already covers the gap until then).
+      lastThemePref = null;
       pollGuestState();
     });
     wv.addEventListener('did-fail-load', (e) => {
