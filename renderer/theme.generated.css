@@ -1,6 +1,11 @@
 /* AUTO-GENERATED from ../dunbar-app/src/constants/theme.ts by scripts/generate-theme.js.
    Do NOT edit by hand — run `npm run gen:theme`. Light = BrightColors, dark = BrightDarkColors (the
-   app's DEFAULT circle theme), following the system color scheme (same as the app's useColors). */
+   app's DEFAULT circle theme). Light is the :root default; dark applies via the OS
+   `prefers-color-scheme` media query AND via an explicit `:root[data-theme='dark']` pin that
+   renderer.js sets from the app's in-app theme preference. The pin exists because this window uses
+   macOS vibrancy, where the renderer's `prefers-color-scheme` can lag `nativeTheme.themeSource`;
+   the opaque chrome surfaces (Connect/Sync overlays + toasts) would otherwise paint the wrong-scheme
+   tokens while the translucent nav (which reveals the correctly-themed frost) looked fine. */
 :root {
   --c-bg: #FFFFFF;
   --c-surface: #FFFFFF;
@@ -41,10 +46,17 @@
 
   /* lightCardLift() surface treatment (light mode only). */
   --card-shadow: 0 3px 9px rgba(0, 0, 0, 0.14);
+
+  /* UA color-scheme (native form controls, scrollbars); the dark rules below flip it. */
+  color-scheme: light;
 }
 
+/* OS-driven dark — applies only while the chrome has NOT been explicitly pinned to a scheme by
+   renderer.js (`data-theme`). Once a pin is present the `:root[data-theme='dark']` /
+   `:root[data-theme='light']` rules win, so an explicit in-app light/dark choice is honored even if
+   this vibrancy window's `prefers-color-scheme` is stuck on the OS value. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --c-bg: #0E1116;
     --c-surface: #171B22;
     --c-surface-alt: #1F242D;
@@ -67,5 +79,33 @@
 
     /* Dark mode is intentionally flat (no card lift) — mirrors the app. */
     --card-shadow: none;
+    color-scheme: dark;
   }
+}
+
+/* Explicit pin (renderer.js resolves 'system' via matchMedia, and light/dark straight from the
+   app's theme_pref). Deterministic: independent of prefers-color-scheme. */
+:root[data-theme='dark'] {
+  --c-bg: #0E1116;
+  --c-surface: #171B22;
+  --c-surface-alt: #1F242D;
+  --c-ink: #EDEFF3;
+  --c-ink-secondary: #C2C7D0;
+  --c-muted: #9198A3;
+  --c-faint: #767D89;
+  --c-faintest: #5A616C;
+  --c-accent: #4C8DF0;
+  --c-accent-soft: #22314A;
+  --c-accent-wash: #182338;
+  --c-sage: #5BB56F;
+  --c-sage-ink: #BFE4C7;
+  --c-danger: #F0685A;
+  --c-danger-wash: #2A1B1A;
+  --c-watermark: #191D24;
+  --c-border: rgba(255,255,255,0.1);
+  --c-border-strong: rgba(255,255,255,0.16);
+  --c-white: #FFFFFF;
+
+  --card-shadow: none;
+  color-scheme: dark;
 }
