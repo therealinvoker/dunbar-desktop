@@ -43,6 +43,12 @@ const mcpServer = require('./lib/mcpServer');
 const mcpClientConfig = require('./lib/mcpClientConfig');
 const mcpWriteBridge = require('./lib/mcpWriteBridge');
 const { runExclusive } = require('./lib/writeQueue');
+const phoneBackup = require('./lib/phoneBackup');
+
+/** Where pre-hydrate phone snapshots live: ~/Library/Application Support/Dunbar/backups. */
+function phoneBackupDir() {
+  return path.join(app.getPath('userData'), 'backups');
+}
 
 /** Serialize any thrown value (Error or not) into a readable string with stack when available. */
 function describeError(err) {
@@ -146,6 +152,11 @@ async function runDesktopConverge(merger, source) {
     console.log(`[sync] converge fetchFullDb http://${merger.host}:${merger.port}/db.sqlite?token=${tokenTag(merger.token)}`);
     const bytes = await dbSync.fetchFullDb({ host: merger.host, port: merger.port, token: merger.token });
     console.log(`[sync] converge received ${bytes.length} bytes from ${merger.host}:${merger.port}`);
+    // Capture the phone's UNTOUCHED database before any local processing sees it. hydrateFromBytes
+    // below migrates + overwrites the canonical DB, and the app's later repair pass rewrites
+    // last-contact dates that currently survive ONLY on the phone — this snapshot is the only way back.
+    // Synchronous and self-contained: it cannot throw, so a failed backup never blocks the sync.
+    phoneBackup.savePhoneSnapshot({ dir: phoneBackupDir(), bytes });
     // Serialize the handle swap against any in-flight MCP write (shared mutex) so the sync can't swap
     // the DB mid-write.
     const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
