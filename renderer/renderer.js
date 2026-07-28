@@ -151,7 +151,164 @@ const els = {
   emailError: document.getElementById('email-error'),
   emailCancel: document.getElementById('email-cancel'),
   emailCancel2: document.getElementById('email-cancel-2'),
+  // Chrome-level toast stack (outside #views, so it survives every overlay open/close).
+  toastRegion: document.getElementById('toast-region'),
 };
+
+// ── Toasts ────────────────────────────────────────────────────────────────────────────────────────
+// A reusable, overlay-INDEPENDENT notification stack in the desktop chrome. It exists because the
+// phone↔Mac converge finishes asynchronously: the result used to be a status line inside the Sync
+// devices overlay, which most people have already closed by the time the Mac finishes pulling — so a
+// completed (or failed) sync was effectively invisible.
+//
+// Message content is PLUGGABLE by design: a toast takes a composed `{ kind, title, body, details }`
+// (built by lib/syncNotify.js in main and shipped over IPC) and renders whatever it's given — the
+// headline plus one line per `details` entry. Nothing about people/touchpoints/circles is hardcoded
+// here, so new summary lines need no change in this file.
+
+/** Auto-dismiss fallback when a message doesn't carry `dismissAfterMs` (mirrors syncNotify's policy:
+ *  successes retire on their own, failures are actionable and persist until dismissed). */
+const TOAST_FALLBACK_MS = { success: 8000, error: 0 };
+const TOAST_ICON = { success: '✓', error: '!' };
+const TOAST_LEAVE_MS = 200;
+
+// key -> { el, timer, remaining, startedAt }. A key identifies a REPLACEABLE slot: a second sync
+// result supersedes the first instead of stacking a near-identical card.
+const liveToasts = new Map();
+
+/** Remove a toast (animating out) and forget its slot. Safe to call twice. */
+function dismissToast(key) {
+  const entry = liveToasts.get(key);
+  if (!entry) return;
+  liveToasts.delete(key);
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.el.classList.add('toast--leaving');
+  setTimeout(() => entry.el.remove(), TOAST_LEAVE_MS);
+}
+
+/** (Re)arm a toast's auto-dismiss countdown. `remaining <= 0` means "persist until dismissed". */
+function armToastTimer(key) {
+  const entry = liveToasts.get(key);
+  if (!entry || entry.remaining <= 0) return;
+  entry.startedAt = Date.now();
+  entry.timer = setTimeout(() => dismissToast(key), entry.remaining);
+}
+
+/** Pause the countdown while the user is reading/interacting (hover or keyboard focus). */
+function pauseToastTimer(key) {
+  const entry = liveToasts.get(key);
+  if (!entry || !entry.timer) return;
+  clearTimeout(entry.timer);
+  entry.timer = null;
+  entry.remaining = Math.max(0, entry.remaining - (Date.now() - entry.startedAt));
+  // A fully-elapsed countdown must not become "persist forever" on the next resume.
+  if (entry.remaining === 0) entry.remaining = 1;
+}
+
+/**
+ * Show a toast in the desktop chrome.
+ *
+ * @param {{
+ *   kind?: 'success'|'error',
+ *   title?: string,
+ *   body?: string,
+ *   details?: string[],
+ *   dismissAfterMs?: number,
+ *   key?: string,
+ * }} message  Composed message (see lib/syncNotify.js `composeSyncMessage`). `details` renders one
+ *   line per entry under the body — the seam for additional sync reporting.
+ * @returns {() => void} dismiss handle
+ */
+function showToast(message) {
+  const region = els.toastRegion;
+  const msg = message || {};
+  const kind = msg.kind === 'error' ? 'error' : 'success';
+  const key = msg.key || 'default';
+  if (!region) return () => {};
+  // Replace any previous toast in this slot outright (no animation) so the new one reads as the
+  // current truth rather than the second of two contradictory cards.
+  const previous = liveToasts.get(key);
+  if (previous) {
+    if (previous.timer) clearTimeout(previous.timer);
+    previous.el.remove();
+    liveToasts.delete(key);
+  }
+
+  const el = document.createElement('div');
+  el.className = `toast toast--${kind} toast--entering`;
+  // Errors are assertive (they're actionable and the user may be about to act on stale info);
+  // successes ride the region's polite live setting.
+  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+
+  const icon = document.createElement('span');
+  icon.className = 'toast-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = TOAST_ICON[kind];
+
+  const content = document.createElement('div');
+  content.className = 'toast-content';
+  if (msg.title) {
+    const title = document.createElement('p');
+    title.className = 'toast-title';
+    title.textContent = msg.title;
+    content.append(title);
+  }
+  if (msg.body) {
+    const body = document.createElement('p');
+    body.className = 'toast-body';
+    body.textContent = msg.body;
+    content.append(body);
+  }
+  const details = Array.isArray(msg.details) ? msg.details.filter(Boolean) : [];
+  if (details.length) {
+    const list = document.createElement('ul');
+    list.className = 'toast-details';
+    details.forEach((line) => {
+      const li = document.createElement('li');
+      li.textContent = line;
+      list.append(li);
+    });
+    content.append(list);
+  }
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'icon-btn toast-close';
+  close.setAttribute('aria-label', `Dismiss: ${msg.title || 'notification'}`);
+  close.textContent = '✕';
+  close.addEventListener('click', () => dismissToast(key));
+
+  el.append(icon, content, close);
+  region.append(el);
+  // Next frame: drop the entering class so the CSS transition runs from its start state.
+  requestAnimationFrame(() => el.classList.remove('toast--entering'));
+
+  const dismissAfterMs = Number.isFinite(msg.dismissAfterMs)
+    ? msg.dismissAfterMs
+    : TOAST_FALLBACK_MS[kind];
+  liveToasts.set(key, { el, timer: null, remaining: dismissAfterMs, startedAt: Date.now() });
+  armToastTimer(key);
+
+  // Don't yank a toast out from under someone reading it or tabbing to its dismiss button.
+  el.addEventListener('mouseenter', () => pauseToastTimer(key));
+  el.addEventListener('focusin', () => pauseToastTimer(key));
+  el.addEventListener('mouseleave', () => armToastTimer(key));
+  el.addEventListener('focusout', (e) => {
+    if (!el.contains(e.relatedTarget)) armToastTimer(key);
+  });
+
+  return () => dismissToast(key);
+}
+
+/** Every device-sync result shares one toast slot, so a retry REPLACES the previous card instead of
+ *  leaving two contradictory sync messages stacked on screen. */
+function showSyncToast(message) {
+  return showToast({ ...message, key: 'sync' });
+}
+
+// Host-side hook (same spirit as __dunbarOpenSync): lets a QA/dev console fire a toast without a real
+// phone on the LAN — e.g. window.__dunbarShowToast({ kind: 'error', title: "Sync didn't finish", … }).
+window.__dunbarShowToast = showToast;
 
 // The embedded app <webview>, shared across the shell so the full-DB sync can reload it after a
 // hydrate (assigned by initShell once the guest is dom-ready).
@@ -1210,8 +1367,8 @@ async function startSyncDevices({ force = false } = {}) {
 window.dunbar.onHandoffDone(({ reason }) => {
   syncSessionActive = false;
   if (reason === 'converged') {
-    // Sync devices closed loop: `onSyncDevicesConverged` already set the success status + reloaded.
-    // Nothing to do here.
+    // Sync devices closed loop: `onSyncDevicesConverged` already raised the completion toast +
+    // reloaded. Nothing to do here.
   } else if (reason === 'fetched') {
     els.syncDevicesStatus.textContent = 'Combined on your phone ✓.';
   } else if (reason === 'stopped') {
@@ -1265,27 +1422,46 @@ els.fdaGrant.addEventListener('click', () => onRequestSource('imessage'));
 // CLOSED LOOP (scan direction): the Mac showed the QR, the phone merged, then called this Mac's
 // /sync-converge; main pulled the phone's union and hydrated appdb. Reflect it + reload the app view so
 // both devices now show the combined data — no manual "copy back" step needed.
+//
+// CHANNEL SPLIT (so the same news isn't told three times): the TOAST owns the completion message —
+// what happened and, on failure, why. The overlays keep only what the toast can't carry: progress
+// while a step is running, and the "Try again" control. main fires the native OS banner only when the
+// window isn't in front (see syncNotify.shouldNotifyNatively), i.e. when the toast can't be seen.
 window.dunbar.onSyncDevicesConverged((data) => {
   if (data && data.error) {
     syncSessionActive = false;
     // Plain-language, actionable reason (timeout / cut-off transfer / unreachable / expired) from main;
-    // fall back to a generic line for older payloads that didn't carry `reason`.
+    // fall back to a generic line for older payloads that didn't carry `reason`/`message`.
     const reason =
       (data && data.reason) || 'bringing it back to this Mac failed — reopen Sync devices to retry.';
-    const failed = `Sync didn’t finish — ${reason}`;
-    els.syncDevicesStatus.textContent = failed;
-    if (els.connectSyncStatus) els.connectSyncStatus.textContent = failed;
+    showSyncToast((data && data.message) || { kind: 'error', title: 'Sync didn’t finish', body: reason });
+    // Overlay: the served QR died with the converge, so drop it and offer the retry the toast can't —
+    // terse label only, since the toast is already explaining what went wrong.
+    els.syncDevicesStatus.textContent = '';
+    if (els.connectSyncStatus) els.connectSyncStatus.textContent = '';
+    if (!els.syncOverlay.hidden) {
+      els.handoff.hidden = true;
+      els.syncErrorText.textContent = 'Sync didn’t finish.';
+      els.syncError.hidden = false;
+    }
     return;
   }
   const counts = (data && data.counts) || {};
-  // Prefer the before→after summary main formatted (e.g. "880 → 4,213 people"); fall back to the raw
-  // after-count for older payloads. Keep it consistent with the app view we're about to reload.
+  // Prefer the composed message main built (headline + any extra summary lines); fall back to the
+  // before→after summary, then the raw after-count, for payloads from an older main.
   const summary = (data && data.summary) || `${counts.people ?? ''} people here`;
-  const combined = `Synced with your phone ✓ — ${summary}. Reloading…`;
-  els.syncDevicesStatus.textContent = combined;
-  // The converge can also originate from the reusable Connect-sources QR, where the user is looking at
-  // this panel's own status line — reflect it there too. The QR stays live for the next scan.
-  if (els.connectSyncStatus) els.connectSyncStatus.textContent = `Synced with your phone ✓ — ${summary}.`;
+  showSyncToast((data && data.message) || { kind: 'success', title: 'Synced with your phone', body: summary });
+  // The overlays keep PROGRESS only — the counts live in the toast. Clear it once the reload has had
+  // time to land so a stale "Refreshing…" doesn't sit there forever.
+  const refreshing = 'Refreshing the app view…';
+  els.syncDevicesStatus.textContent = refreshing;
+  if (els.connectSyncStatus) els.connectSyncStatus.textContent = refreshing;
+  setTimeout(() => {
+    if (els.syncDevicesStatus.textContent === refreshing) els.syncDevicesStatus.textContent = '';
+    if (els.connectSyncStatus && els.connectSyncStatus.textContent === refreshing) {
+      els.connectSyncStatus.textContent = '';
+    }
+  }, 4000);
   reloadAppView();
 });
 

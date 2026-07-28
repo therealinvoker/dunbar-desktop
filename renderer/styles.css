@@ -883,3 +883,155 @@ body {
   gap: var(--space-md);
   margin-top: var(--space-sm);
 }
+
+/* ── Toasts ───────────────────────────────────────────────────────────────────────────────────────
+   Chrome-level notifications, fixed to the window (NOT inside #views), so they outlive every overlay:
+   a sync that finishes after the user closed the Sync devices overlay still reports itself. Stacked
+   bottom-right — the opposite corner from the macOS notification banners, so an in-window toast and a
+   native banner never overlap when both fire. Token-driven, so light/dark follow the system scheme. */
+.toast-region {
+  position: fixed;
+  right: var(--space-lg);
+  bottom: var(--space-lg);
+  /* Above .overlay (100), .email-modal (200) and .info-pop (300) — a toast must never be buried. */
+  z-index: 400;
+  display: flex;
+  /* Bottom-anchored, so the stack grows upward: the newest toast sits nearest the corner and older
+     ones ride above it. */
+  flex-direction: column;
+  gap: var(--space-sm);
+  width: min(420px, calc(100vw - 2 * var(--space-lg)));
+  /* The (usually empty) stack must never swallow clicks meant for the app view; toasts opt back in. */
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-md);
+  padding: var(--space-md);
+  background: var(--c-surface);
+  color: var(--c-ink);
+  border: 1px solid var(--c-border-strong);
+  /* Kind-colored spine (sage / danger) — a second, non-color-only cue backs it up: the icon glyph. */
+  border-left: 3px solid var(--c-faint);
+  border-radius: var(--radius-md);
+  /* --card-shadow is `none` in dark mode (the app is flat there), but a FLOATING layer still needs
+     separation from whatever it covers, so the toast carries its own lift in both schemes. */
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+@media (prefers-color-scheme: dark) {
+  .toast {
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  }
+}
+
+/* Enter/leave: renderer.js adds .toast--entering before the frame it appends and .toast--leaving on
+   dismiss. Reduced-motion users get the same states with no movement (see below). */
+.toast--entering,
+.toast--leaving {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    transition: opacity 160ms ease;
+  }
+
+  .toast--entering,
+  .toast--leaving {
+    transform: none;
+  }
+}
+
+.toast--success {
+  border-left-color: var(--c-sage);
+}
+
+.toast--error {
+  border-left-color: var(--c-danger);
+}
+
+/* Round glyph badge: ✓ for success, ! for failure. Decorative (aria-hidden) — the title carries the
+   meaning — but it keeps the two kinds distinguishable without relying on color alone. */
+.toast-icon {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.toast--success .toast-icon {
+  color: var(--c-sage-ink);
+  background: color-mix(in srgb, var(--c-sage) 20%, transparent);
+}
+
+.toast--error .toast-icon {
+  color: var(--c-danger);
+  background: var(--c-danger-wash);
+}
+
+.toast-content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.toast-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--c-ink);
+}
+
+.toast-body {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--c-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Pluggable extra summary lines (see `details` in lib/syncNotify.js) — one line each, under the
+   headline. Kept visually secondary so the headline still reads first. */
+.toast-details {
+  list-style: none;
+  margin: var(--space-xs) 0 0;
+  padding: 0;
+  font-size: 12px;
+  color: var(--c-muted);
+}
+
+.toast-details li {
+  padding: 1px 0;
+  overflow-wrap: anywhere;
+}
+
+.toast-close {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  /* .icon-btn's surface fill would read as a second card on top of the toast surface. */
+  background: transparent;
+  border-color: transparent;
+}
+
+.toast-close:hover {
+  border-color: var(--c-border-strong);
+}
+
+.toast-close:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}

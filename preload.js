@@ -105,8 +105,11 @@ contextBridge.exposeInMainWorld('dunbar', {
 
   /**
    * Subscribe to the CLOSED-LOOP convergence completing on THIS Mac (scan direction: the phone merged
-   * then asked us to pull its union). Fires `{ counts }` on success or `{ error:true }`. The renderer
-   * reloads the app view so the merged data shows. Returns an unsubscribe function.
+   * then asked us to pull its union). Fires `{ counts, before, summary, message }` on success or
+   * `{ error:true, reason, message }` on failure, where `message` is the composed, channel-agnostic
+   * payload from lib/syncNotify (`{ kind, title, body, details[], text, dismissAfterMs }`) that the
+   * renderer renders as a chrome-level toast — `details` is the seam for extra summary lines. The
+   * renderer also reloads the app view so the merged data shows. Returns an unsubscribe function.
    */
   onSyncDevicesConverged: (callback) => {
     const listener = (_event, data) => callback(data);

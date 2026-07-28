@@ -88,18 +88,37 @@ function logSyncIdentity(context) {
  * swallowed into `{error:true}`. Shared by the dedicated overlay + the reusable Connect-sources QR.
  */
 /**
- * Fire a native OS banner for a completed/failed sync, but ONLY when the user isn't actively looking at
- * a focused window (see `syncNotify.shouldNotifyNatively`) — otherwise the in-overlay status line is the
- * quieter, better feedback. Clicking the banner raises/focuses the window (mirrors lib/notifications).
- * Best-effort: notifications may be unsupported or permission-denied, which must never break the sync.
+ * Push a composed sync-completion message to the renderer's always-visible TOAST (the primary channel).
+ * Returns whether it actually reached a live renderer — the caller feeds that to
+ * `notifySyncCompletion` so a failed hand-off falls back to a native banner instead of going silent.
  */
-function notifySyncCompletion(content) {
+function pushSyncToast(payload) {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    mainWindow.webContents.send('sync-devices-converged', payload);
+    return true;
+  } catch (err) {
+    console.warn(`[sync] toast dispatch failed: ${describeError(err)}`);
+    return false;
+  }
+}
+
+/**
+ * Fire a native OS banner for a completed/failed sync as the SECONDARY channel: only when the user
+ * can't see the in-window toast — window hidden/minimized/unfocused/gone, or the toast never reached
+ * the renderer (see `syncNotify.shouldNotifyNatively`). On a focused window the toast alone speaks, so
+ * the two channels never say the same thing at the same time. Clicking the banner raises/focuses the
+ * window (mirrors lib/notifications), where the toast is still waiting. Best-effort: notifications may
+ * be unsupported or permission-denied, which must never break the sync.
+ */
+function notifySyncCompletion(message, options) {
   try {
     const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
-    if (!syncNotify.shouldNotifyNatively(win)) return;
+    if (!syncNotify.shouldNotifyNatively(win, options)) return;
     const { Notification } = require('electron');
     if (!Notification || !Notification.isSupported || !Notification.isSupported()) return;
-    const n = new Notification({ title: content.title, body: content.body, silent: false });
+    // `text` is the headline plus any pluggable detail lines flattened onto the banner's single line.
+    const n = new Notification({ title: message.title, body: message.text || message.body, silent: false });
     n.on('click', () => {
       const w = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
       if (!w) return;
@@ -133,14 +152,21 @@ async function runDesktopConverge(merger, source) {
     console.log(
       `[sync] converge hydrate OK · people ${before.people}→${counts.people} · circles ${before.circles}→${counts.circles} · touchpoints ${before.touchpoints}→${counts.touchpoints} · settings ${counts.settings}`,
     );
-    // Push a success confirmation that reports what actually changed (before → after). Visible even if
-    // the Sync overlay is closed / the window is unfocused (native banner); the overlay updates in place
-    // and the app-view reloads so the message and the shown data stay consistent.
-    const success = syncNotify.buildSyncSuccess(before, counts);
-    notifySyncCompletion(success);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('sync-devices-converged', { counts, before, summary: success.body });
-    }
+    // Push a success confirmation that reports what actually changed (before → after). The renderer
+    // toast is the primary channel (visible whether or not the Sync overlay is open); the native banner
+    // only follows when the window isn't in front. The app-view reloads so the message and the shown
+    // data stay consistent.
+    //
+    // ── EXTENSION POINT ───────────────────────────────────────────────────────────────────────────
+    // `details` is an ordered list of extra summary lines rendered under the counts headline (and
+    // flattened into the native banner's single line). Circle-merge reporting belongs HERE: build the
+    // line(s) from whatever the converge learned about circle assignments and pass them in, e.g.
+    //   const details = [describeCircleMerge(...)];
+    // Nothing downstream (syncNotify, the IPC payload, the toast) needs to change to carry them.
+    const details = [];
+    const success = syncNotify.buildSyncSuccessMessage(before, counts, details);
+    const toastDelivered = pushSyncToast({ counts, before, summary: success.body, message: success });
+    notifySyncCompletion(success, { toastDelivered });
   } catch (err) {
     // Log the FULL error (code + message + stack) — this is exactly the line that was missing when
     // "nothing reached the desktop": a converge that ACKed but whose pull failed left no trace.
@@ -148,12 +174,12 @@ async function runDesktopConverge(merger, source) {
       `[sync] converge FAILED (${source}) merger=${merger.host}:${merger.port} · code=${(err && err.code) || 'n/a'} · ${describeError(err)}`,
     );
     // A loud, actionable failure with equal visibility — now that fetchFullDb rejects on premature
-    // close/timeout, that rejection must REACH the user, not silently stall the overlay.
-    const failure = syncNotify.buildSyncFailure(err);
-    notifySyncCompletion(failure);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('sync-devices-converged', { error: true, reason: failure.body });
-    }
+    // close/timeout, that rejection must REACH the user, not silently stall the overlay. The toast
+    // persists until dismissed (see TOAST_DISMISS_MS) because the reason tells the user what to retry.
+    // Circle-merge reporting can pass `details` here too (e.g. what DID land before the break).
+    const failure = syncNotify.buildSyncFailureMessage(err);
+    const toastDelivered = pushSyncToast({ error: true, reason: failure.body, message: failure });
+    notifySyncCompletion(failure, { toastDelivered });
   }
 }
 
