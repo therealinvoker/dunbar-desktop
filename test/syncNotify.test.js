@@ -16,47 +16,107 @@ test('formatCount adds thousands separators and coerces non-finite input to 0', 
   assert.strictEqual(syncNotify.formatCount(NaN), '0');
 });
 
-test('buildSyncSuccess reports the people before → after growth', () => {
-  const { title, body } = syncNotify.buildSyncSuccess(
-    { people: 880, circles: 6, touchpoints: 867 },
-    { people: 4213, circles: 6, touchpoints: 867 },
-  );
-
-  assert.strictEqual(title, 'Synced with your phone');
-  assert.strictEqual(body, '880 → 4,213 people');
+test('countNoun pairs a formatted magnitude with the right noun form', () => {
+  assert.strictEqual(syncNotify.countNoun(1, 'person', 'people'), '1 person');
+  assert.strictEqual(syncNotify.countNoun(2, 'person', 'people'), '2 people');
+  assert.strictEqual(syncNotify.countNoun(0, 'person', 'people'), '0 people');
+  assert.strictEqual(syncNotify.countNoun(4213, 'person', 'people'), '4,213 people');
+  // Magnitude only — the caller supplies the direction, so no "-5 people" can ever be rendered.
+  assert.strictEqual(syncNotify.countNoun(-5, 'person', 'people'), '5 people');
+  assert.strictEqual(syncNotify.countNoun(undefined, 'person', 'people'), '0 people');
 });
 
-test('buildSyncSuccess appends circles/touchpoints ONLY when they changed', () => {
-  const { body } = syncNotify.buildSyncSuccess(
-    { people: 880, circles: 6, touchpoints: 100 },
-    { people: 4213, circles: 8, touchpoints: 240 },
+test('describeSyncDelta reports one phrase per CHANGED count and omits the rest', () => {
+  const grew = syncNotify.describeSyncDelta(
+    { people: 4214, circles: 8, touchpoints: 5142 },
+    { people: 4215, circles: 8, touchpoints: 5442 },
   );
-
-  assert.strictEqual(body, '880 → 4,213 people · 6 → 8 circles · 100 → 240 touchpoints');
-});
-
-test('buildSyncSuccess says "already up to date" when nothing changed', () => {
-  const { body } = syncNotify.buildSyncSuccess(
+  const unchanged = syncNotify.describeSyncDelta(
     { people: 4213, circles: 8, touchpoints: 240 },
     { people: 4213, circles: 8, touchpoints: 240 },
   );
 
-  assert.strictEqual(body, '4,213 people · already up to date');
+  assert.deepStrictEqual(grew, ['1 person added', '300 new touchpoints']);
+  assert.deepStrictEqual(unchanged, []);
 });
 
-test('buildSyncSuccess still leads with the people count when only circles changed', () => {
+test('buildSyncSuccess reports what the sync CHANGED, singular and plural', () => {
+  const one = syncNotify.buildSyncSuccess(
+    { people: 4214, circles: 8, touchpoints: 5142 },
+    { people: 4215, circles: 8, touchpoints: 5143 },
+  );
+  const many = syncNotify.buildSyncSuccess(
+    { people: 4214, circles: 8, touchpoints: 5142 },
+    { people: 4216, circles: 8, touchpoints: 5442 },
+  );
+
+  assert.strictEqual(one.title, 'Synced with your phone');
+  assert.strictEqual(one.body, '1 person added · 1 new touchpoint');
+  assert.strictEqual(many.body, '2 people added · 300 new touchpoints');
+});
+
+test('buildSyncSuccess keeps thousands separators on large deltas', () => {
   const { body } = syncNotify.buildSyncSuccess(
+    { people: 880, circles: 6, touchpoints: 1000 },
+    { people: 4213, circles: 6, touchpoints: 1_234_567 },
+  );
+
+  assert.strictEqual(body, '3,333 people added · 1,233,567 new touchpoints');
+});
+
+test('buildSyncSuccess drops the counts that did not move (no "0 people added")', () => {
+  const peopleOnly = syncNotify.buildSyncSuccess(
+    { people: 4214, circles: 8, touchpoints: 5142 },
+    { people: 4215, circles: 8, touchpoints: 5142 },
+  );
+  const touchpointsOnly = syncNotify.buildSyncSuccess(
+    { people: 4214, circles: 8, touchpoints: 5142 },
+    { people: 4214, circles: 8, touchpoints: 5787 },
+  );
+  const circlesOnly = syncNotify.buildSyncSuccess(
     { people: 4213, circles: 6, touchpoints: 240 },
     { people: 4213, circles: 8, touchpoints: 240 },
   );
 
-  assert.strictEqual(body, '4,213 people · 6 → 8 circles');
+  assert.strictEqual(peopleOnly.body, '1 person added');
+  assert.strictEqual(touchpointsOnly.body, '645 new touchpoints');
+  assert.strictEqual(circlesOnly.body, '2 circles added');
+});
+
+test('buildSyncSuccess says "Already up to date" when NOTHING changed', () => {
+  const { title, body } = syncNotify.buildSyncSuccess(
+    { people: 4213, circles: 8, touchpoints: 240 },
+    { people: 4213, circles: 8, touchpoints: 240 },
+  );
+  const lonely = syncNotify.buildSyncSuccess({ people: 1 }, { people: 1 });
+  const empty = syncNotify.buildSyncSuccess({ people: 0 }, { people: 0 });
+
+  assert.strictEqual(title, 'Synced with your phone');
+  // The people total stays as a sanity check that the sync really did read a populated database.
+  assert.strictEqual(body, 'Already up to date · 4,213 people');
+  assert.strictEqual(lonely.body, 'Already up to date · 1 person');
+  assert.strictEqual(empty.body, 'Already up to date · 0 people');
+});
+
+test('buildSyncSuccess degrades a shrinking count into honest English, never a negative', () => {
+  const { body } = syncNotify.buildSyncSuccess(
+    { people: 4215, circles: 8, touchpoints: 5787 },
+    { people: 4214, circles: 8, touchpoints: 5142 },
+  );
+  const mixed = syncNotify.buildSyncSuccess(
+    { people: 4214, circles: 8, touchpoints: 5143 },
+    { people: 4216, circles: 8, touchpoints: 5142 },
+  );
+
+  assert.doesNotMatch(body, /-\d/);
+  assert.strictEqual(body, '1 person removed · 645 fewer touchpoints');
+  assert.strictEqual(mixed.body, '2 people added · 1 fewer touchpoint');
 });
 
 test('buildSyncSuccess tolerates missing before (fresh/zero counts)', () => {
   const { body } = syncNotify.buildSyncSuccess(undefined, { people: 12, circles: 5, touchpoints: 0 });
 
-  assert.strictEqual(body, '0 → 12 people · 0 → 5 circles');
+  assert.strictEqual(body, '12 people added · 5 circles added');
 });
 
 test('classifySyncFailure maps each failure mode to a distinct actionable reason', () => {
@@ -90,15 +150,15 @@ test('composeSyncMessage normalizes the payload every channel renders', () => {
   const message = syncNotify.composeSyncMessage({
     kind: 'success',
     title: 'Synced with your phone',
-    body: '880 → 4,213 people',
+    body: '1 person added · 300 new touchpoints',
   });
 
   assert.deepStrictEqual(message, {
     kind: 'success',
     title: 'Synced with your phone',
-    body: '880 → 4,213 people',
+    body: '1 person added · 300 new touchpoints',
     details: [],
-    text: '880 → 4,213 people',
+    text: '1 person added · 300 new touchpoints',
     dismissAfterMs: 8000,
   });
 });
@@ -106,14 +166,14 @@ test('composeSyncMessage normalizes the payload every channel renders', () => {
 test('composeSyncMessage carries caller-supplied detail lines and flattens them into `text`', () => {
   const { details, text } = syncNotify.composeSyncMessage({
     title: 'Synced with your phone',
-    body: '880 → 4,213 people',
+    body: '1 person added · 300 new touchpoints',
     details: ['12 people joined a circle', '2 circle conflicts kept as they were'],
   });
 
   assert.deepStrictEqual(details, ['12 people joined a circle', '2 circle conflicts kept as they were']);
   assert.strictEqual(
     text,
-    '880 → 4,213 people · 12 people joined a circle · 2 circle conflicts kept as they were',
+    '1 person added · 300 new touchpoints · 12 people joined a circle · 2 circle conflicts kept as they were',
   );
 });
 
@@ -147,9 +207,9 @@ test('buildSyncSuccessMessage wraps the counts headline and appends detail lines
 
   assert.strictEqual(kind, 'success');
   assert.strictEqual(title, 'Synced with your phone');
-  assert.strictEqual(body, '880 → 4,213 people · 100 → 240 touchpoints');
+  assert.strictEqual(body, '3,333 people added · 140 new touchpoints');
   assert.deepStrictEqual(details, ['12 people joined a circle']);
-  assert.strictEqual(text, '880 → 4,213 people · 100 → 240 touchpoints · 12 people joined a circle');
+  assert.strictEqual(text, '3,333 people added · 140 new touchpoints · 12 people joined a circle');
 });
 
 test('buildSyncFailureMessage wraps the actionable reason as a persistent error message', () => {
