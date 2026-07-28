@@ -8,6 +8,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, nativeImage, Menu, clipboard } = require('electron');
 const QRCode = require('qrcode');
+const { autoUpdater } = require('electron-updater');
 
 // ── macOS app identity (runtime half) ─────────────────────────────────────────────────────────────
 // Name the app "Dunbar" as EARLY as possible — before app.whenReady() and before any Dock/menu use —
@@ -469,6 +470,110 @@ function createWindow() {
   }
 }
 
+// ── Auto-update (electron-updater, packaged builds only) ──────────────────────────────────────────
+// Full-bundle auto-update via the generic provider pointed at https://thedunbar.app/downloads/ (see
+// electron-builder.cjs `publish`). electron-updater downloads the whole notarized .app (delivered as
+// the `-mac.zip`) and REPLACES everything — including the embedded app view at
+// Contents/Resources/dunbar-app/dist — so a single update ships both the desktop shell and the web app.
+//
+// BOOTSTRAP CAVEAT: this updater ships in 0.2.0. Anyone still on the pre-updater 0.1.0 build has no
+// auto-update code, so they must re-download Dunbar.dmg from the website ONCE to reach 0.2.0. From
+// 0.2.0 onward every newer version (0.2.1, 0.3.0, …) installs itself — the updater compares the
+// running version against latest-mac.yml and pulls anything higher.
+//
+// Everything here is best-effort and NON-FATAL: a missing feed, an offline machine, or a notary
+// hiccup is logged under `[update]` and never blocks launch. Checks run ONLY in packaged builds
+// (guarded by app.isPackaged) so `npm start` / dev never reaches the network for updates.
+
+// Re-check cadence for the long-running app: every 6 hours, plus an on-focus re-check that's
+// debounced so bouncing between windows can't spam the feed.
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const UPDATE_FOCUS_DEBOUNCE_MS = 60 * 60 * 1000;
+let updateCheckTimer = null;
+let lastUpdateCheckAt = 0;
+let updateDialogOpen = false;
+
+/** Fire a single update check, remembering when so the focus path can debounce. Never throws. */
+function runUpdateCheck(reason) {
+  lastUpdateCheckAt = Date.now();
+  console.log(`[update] checking (${reason})`);
+  autoUpdater.checkForUpdates().catch((err) => {
+    console.log('[update] check failed:', describeError(err));
+  });
+}
+
+/**
+ * A newer version finished downloading. Ask (once) whether to restart into it now or later — never
+ * force-quit. "Restart now" calls quitAndInstall(); "Later" leaves the update staged (electron-updater
+ * installs it on the next normal quit). Best-effort: a dialog failure is logged, not fatal.
+ */
+function promptInstallDownloadedUpdate(info) {
+  if (updateDialogOpen) return;
+  updateDialogOpen = true;
+  const version = info && info.version ? `Dunbar ${info.version}` : 'A new version of Dunbar';
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const opts = {
+    type: 'info',
+    buttons: ['Restart now', 'Later'],
+    defaultId: 0,
+    cancelId: 1,
+    message: 'A Dunbar update is ready',
+    detail: `${version} has been downloaded. Restart to finish installing — your data is untouched.`,
+    noLink: true,
+  };
+  const handle = ({ response }) => {
+    updateDialogOpen = false;
+    if (response === 0) {
+      console.log('[update] user chose Restart now → quitAndInstall');
+      // Defer so the dialog fully dismisses before the app tears down to relaunch.
+      setImmediate(() => autoUpdater.quitAndInstall());
+    } else {
+      console.log('[update] user chose Later → update stays staged for the next quit');
+    }
+  };
+  (win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts)).then(handle).catch((err) => {
+    updateDialogOpen = false;
+    console.log('[update] install prompt failed:', describeError(err));
+  });
+}
+
+/**
+ * Wire electron-updater in a packaged build: log every lifecycle event under `[update]`, silently
+ * download an available update, and — once downloaded — offer a non-blocking "Restart now / Later"
+ * dialog. Re-checks on a 6-hour interval and on (debounced) window focus. No-ops entirely in dev.
+ */
+function initAutoUpdate() {
+  if (!app.isPackaged) {
+    console.log('[update] skipped (dev / not packaged)');
+    return;
+  }
+
+  autoUpdater.on('checking-for-update', () => console.log('[update] checking-for-update'));
+  autoUpdater.on('update-available', (info) =>
+    console.log(`[update] update-available ${(info && info.version) || ''}`.trim()),
+  );
+  autoUpdater.on('update-not-available', (info) =>
+    console.log(`[update] update-not-available (running ${(info && info.version) || app.getVersion()})`),
+  );
+  autoUpdater.on('error', (err) => console.log('[update] error:', describeError(err)));
+  autoUpdater.on('download-progress', (p) =>
+    console.log(
+      `[update] download-progress ${Math.round(p.percent)}% (${Math.round((p.bytesPerSecond || 0) / 1024)} KiB/s)`,
+    ),
+  );
+  autoUpdater.on('update-downloaded', (info) => {
+    console.log(`[update] update-downloaded ${(info && info.version) || ''}`.trim());
+    promptInstallDownloadedUpdate(info);
+  });
+
+  // Check shortly after launch, then on the interval + on focus (debounced).
+  runUpdateCheck('startup');
+  updateCheckTimer = setInterval(() => runUpdateCheck('interval'), UPDATE_CHECK_INTERVAL_MS);
+  app.on('browser-window-focus', () => {
+    if (Date.now() - lastUpdateCheckAt >= UPDATE_FOCUS_DEBOUNCE_MS) runUpdateCheck('focus');
+  });
+}
+
 /**
  * Deep-link the embedded app view to `route` (e.g. `/(tabs)/today?focusPerson=<id>`). The real app
  * runs inside a <webview> (the guest), not the shell's top webContents, so we hand the route to the
@@ -912,6 +1017,10 @@ app.whenReady().then(async () => {
 
   createWindow();
 
+  // Packaged-only auto-update: silently downloads a newer notarized bundle from the R2-backed feed
+  // and prompts "Restart now / Later" once it's ready. No-op in dev (see initAutoUpdate).
+  initAutoUpdate();
+
   // Daily reach-out nudge (desktop mirror of the mobile daily notification). Reads the SAME synced
   // person data + settings (daily_reachout_hour / paused) as the app view, computes the SAME content
   // (lib/nudge.js), fires a native Notification at the configured local hour, and on click focuses
@@ -941,6 +1050,10 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  if (updateCheckTimer) {
+    clearInterval(updateCheckTimer);
+    updateCheckTimer = null;
+  }
   closeActiveServer();
   closeFullDbMirrorServer();
   closeReusableSyncServer();

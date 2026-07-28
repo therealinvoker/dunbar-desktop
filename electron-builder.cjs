@@ -54,6 +54,22 @@ module.exports = {
   appId: 'com.dunbar.desktop',
   productName: 'Dunbar',
   copyright: 'Copyright © Dunbar',
+  // Auto-update feed (electron-updater "generic" provider). This does two things at build time:
+  //   1. bakes `app-update.yml` into the packaged app (Contents/Resources) so the shipped binary
+  //      knows where to look for updates, and
+  //   2. emits `latest-mac.yml` (+ the `-mac.zip` and `.blockmap`) into the output dir.
+  // The URL is the SAME base the current DMG is already served from — the Cloudflare Worker streams
+  // `https://thedunbar.app/downloads/*` out of the `dunbar-downloads` R2 bucket with
+  // `Cache-Control: public, no-cache` (see dunbar-website/src/index.js). So `latest-mac.yml`, the
+  // `Dunbar-<version>-*-mac.zip`, and its `.blockmap` MUST all be uploaded to that same base for the
+  // updater to resolve them. Nothing is published from here (no `--publish`); artifacts are produced
+  // locally and uploaded to R2 by hand.
+  publish: [
+    {
+      provider: 'generic',
+      url: 'https://thedunbar.app/downloads/',
+    },
+  ],
   directories: {
     output: 'dist',
     buildResources: 'assets',
