@@ -119,6 +119,117 @@ test('buildSyncSuccess tolerates missing before (fresh/zero counts)', () => {
   assert.strictEqual(body, '12 people added · 5 circles added');
 });
 
+test('buildSyncSuccess says "Circles synced" when only circle assignments moved (no count delta)', () => {
+  const { title, body } = syncNotify.buildSyncSuccess(
+    { people: 4216, circles: 8, touchpoints: 5142 },
+    { people: 4216, circles: 8, touchpoints: 5142 },
+    { circlesChanged: true },
+  );
+
+  assert.strictEqual(title, 'Synced with your phone');
+  assert.strictEqual(body, 'Circles synced');
+});
+
+test('buildSyncSuccess keeps "Already up to date" when nothing (not even circles) changed', () => {
+  const noCircles = syncNotify.buildSyncSuccess(
+    { people: 4216, circles: 8, touchpoints: 5142 },
+    { people: 4216, circles: 8, touchpoints: 5142 },
+    { circlesChanged: false },
+  );
+  const noOptions = syncNotify.buildSyncSuccess(
+    { people: 4216, circles: 8, touchpoints: 5142 },
+    { people: 4216, circles: 8, touchpoints: 5142 },
+  );
+
+  assert.strictEqual(noCircles.body, 'Already up to date · 4,216 people');
+  assert.strictEqual(noOptions.body, 'Already up to date · 4,216 people');
+});
+
+test('buildSyncSuccess: counts LEAD — a real delta is reported even when circles also changed', () => {
+  const both = syncNotify.buildSyncSuccess(
+    { people: 4216, circles: 8, touchpoints: 5142 },
+    { people: 4217, circles: 8, touchpoints: 5442 },
+    { circlesChanged: true },
+  );
+  const deltaOnly = syncNotify.buildSyncSuccess(
+    { people: 4216, circles: 8, touchpoints: 5142 },
+    { people: 4217, circles: 8, touchpoints: 5442 },
+  );
+
+  // The count delta wins outright; "Circles synced" is suppressed (the whole-DB circle signal is
+  // ambiguous once membership changed), so both read the same delta copy.
+  assert.strictEqual(both.body, '1 person added · 300 new touchpoints');
+  assert.strictEqual(deltaOnly.body, both.body);
+});
+
+test('buildSyncSuccessMessage threads circlesChanged into the composed message body', () => {
+  const circlesOnly = syncNotify.buildSyncSuccessMessage(
+    { people: 4216, circles: 8, touchpoints: 5142 },
+    { people: 4216, circles: 8, touchpoints: 5142 },
+    [],
+    { circlesChanged: true },
+  );
+
+  assert.strictEqual(circlesOnly.kind, 'success');
+  assert.strictEqual(circlesOnly.title, 'Synced with your phone');
+  assert.strictEqual(circlesOnly.body, 'Circles synced');
+  assert.strictEqual(circlesOnly.text, 'Circles synced');
+  assert.deepStrictEqual(circlesOnly.details, []);
+});
+
+test('formatSyncProgress is determinate with a known total and clamps to 0..100', () => {
+  const half = syncNotify.formatSyncProgress(3_332_096, 6_664_192);
+  const done = syncNotify.formatSyncProgress(6_664_192, 6_664_192);
+  const over = syncNotify.formatSyncProgress(9_000_000, 6_664_192);
+
+  assert.deepStrictEqual(half, { indeterminate: false, percent: 50, received: 3_332_096, total: 6_664_192 });
+  assert.strictEqual(done.percent, 100);
+  assert.strictEqual(over.percent, 100);
+});
+
+test('formatSyncProgress falls back to indeterminate when the total is unknown', () => {
+  const unknown = syncNotify.formatSyncProgress(527_504, 0);
+  const missing = syncNotify.formatSyncProgress(527_504, undefined);
+
+  assert.deepStrictEqual(unknown, { indeterminate: true, percent: null, received: 527_504, total: 0 });
+  assert.strictEqual(missing.indeterminate, true);
+  assert.strictEqual(missing.percent, null);
+});
+
+test('createSyncProgressThrottle emits the first tick, every ~5%, and the terminal 100%', () => {
+  let clock = 1000;
+  const throttle = syncNotify.createSyncProgressThrottle({ minPercentStep: 5, now: () => clock });
+  const total = 1000;
+
+  const first = throttle(10, total); // 1% — first tick always emits
+  const tinyStep = throttle(20, total); // 2% — below the 5% step, skipped
+  const bigStep = throttle(70, total); // 7% — crosses the step, emits
+  const done = throttle(1000, total); // 100% — terminal, always emits
+  const doneAgain = throttle(1000, total); // 100% again — skipped
+
+  assert.strictEqual(first.percent, 1);
+  assert.strictEqual(tinyStep, null);
+  assert.strictEqual(bigStep.percent, 7);
+  assert.strictEqual(done.percent, 100);
+  assert.strictEqual(doneAgain, null);
+});
+
+test('createSyncProgressThrottle time-gates an indeterminate transfer (no percent to step on)', () => {
+  let clock = 0;
+  const throttle = syncNotify.createSyncProgressThrottle({ minIntervalMs: 250, now: () => clock });
+
+  const first = throttle(1000, 0); // first tick emits
+  clock = 100;
+  const tooSoon = throttle(2000, 0); // 100ms later — under the gate, skipped
+  clock = 400;
+  const later = throttle(3000, 0); // 400ms — past the gate, emits
+
+  assert.strictEqual(first.indeterminate, true);
+  assert.strictEqual(tooSoon, null);
+  assert.strictEqual(later.indeterminate, true);
+  assert.strictEqual(later.received, 3000);
+});
+
 test('classifySyncFailure maps each failure mode to a distinct actionable reason', () => {
   const timeout = syncNotify.classifySyncFailure(new Error('Timed out fetching the database from your phone. Try again.'));
   const aborted = syncNotify.classifySyncFailure(new Error('Transfer aborted after 131768/4194304 bytes — keep the phone screen open.'));

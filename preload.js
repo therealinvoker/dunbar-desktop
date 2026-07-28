@@ -118,6 +118,19 @@ contextBridge.exposeInMainWorld('dunbar', {
   },
 
   /**
+   * Subscribe to throttled transfer PROGRESS while the Mac pulls the phone's DB during a converge.
+   * Fires the pure `{ indeterminate, percent, received, total }` shape (from lib/syncNotify
+   * `formatSyncProgress`) roughly every ~5% (or on a time gate when the total is unknown). The
+   * renderer renders it as a determinate bar in the Sync overlay + a progress toast, and clears it
+   * once the matching `sync-devices-converged` completion arrives. Returns an unsubscribe function.
+   */
+  onSyncProgress: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('sync-devices-progress', listener);
+    return () => ipcRenderer.removeListener('sync-devices-progress', listener);
+  },
+
+  /**
    * Phase 2 (B1) suppression-list sync: pull ONLY the phone's deleted-identity list from a pasted
    * `dunbar://…` link (same link as the full-DB pull) and apply it to this Mac → { ok, received,
    * applied, total }. Does NOT overwrite the whole DB; desktop imports/display then honour the same
