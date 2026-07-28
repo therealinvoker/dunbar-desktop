@@ -1,0 +1,213 @@
+# AGENTS.md
+
+Orientation for engineers and agents working in **dunbar-desktop**, the macOS Electron shell for
+Dunbar. Read this first, then [`docs/versioning.md`](docs/versioning.md) and
+[`docs/signing.md`](docs/signing.md). Be evidence-based: check the code before changing it.
+
+## What this is
+
+A macOS Electron app that gives Dunbar a desktop home. It does two things:
+
+1. **Embeds the real Dunbar app** — it serves the Expo Web export from the sibling
+   [`../dunbar-app`](../dunbar-app) checkout (`dist/`) over a loopback HTTP server and loads it in a
+   `<webview>`, so Today/Circles/Where/Insights/Settings/person screens run natively on the Mac
+   against a local database.
+2. **Reads local message sources** — iMessage/SMS, WhatsApp, and Meta (Instagram/Facebook) "Download
+   Your Information" archives — merges per-person frequency, and syncs to/from the phone over the LAN
+   via a QR code.
+
+It does **not** fork the app's UI or the message-reading pipeline; it reuses tested modules and wires
+them into a desktop window. Sibling repo: [`../dunbar-app`](../dunbar-app) (see its `AGENTS.md`).
+
+> **Note on sibling checkouts.** Two siblings matter at build/runtime: `../dunbar-app` (the Expo
+> repo whose `dist/` web export is embedded) and `../dunbar-helper` (a local npm package, confusingly
+> **named** `dunbar-app` via `"dunbar-app": "file:../dunbar-helper"`, that provides the CLI
+> read/parse/merge/serve modules used by `lib/helper.js`). Don't conflate them.
+
+## Stack
+
+- **Electron** (main + preload + renderer), plain **CommonJS** Node in `lib/` (no TypeScript).
+- **sql.js** for the embedded app view's database (`lib/appdb.js`); **better-sqlite3** (native) for
+  reading local message DBs via `dunbar-helper`.
+- **electron-updater** (auto-update), **electron-builder** (packaging/notarization), **qrcode**
+  (in-window QR), **bonjour-service** (mDNS), **@modelcontextprotocol/sdk** (the in-app MCP server).
+
+## Process & file map
+
+### Main process — `main.js` (`electron` main)
+
+Owns the window and all privileged work. The renderer never touches Node/fs directly; it talks over
+an allow-listed IPC surface. Highlights:
+
+- **App-view server + webview wiring.** `ensureAppServer()` starts `lib/appServer.js` for
+  `APP_DIST_DIR` (`../dunbar-app/dist` in dev; `process.resourcesPath/dunbar-app/dist` when packaged).
+  `will-attach-webview` pins `preload-app.js` onto the guest. External URL schemes
+  (`sms:`/`tel:`/`mailto:`/`maps:`/…) from the app view are routed to the OS via `shell.openExternal`.
+- **Sync orchestration — `runDesktopConverge(merger, source)`.** After a phone scans this Mac's QR,
+  merges, and hands back its coords, this pulls the phone's full DB (`lib/dbSync.fetchFullDb`),
+  snapshots the phone bytes first (`lib/phoneBackup`), hydrates the local sql.js DB
+  (`appdb.hydrateFromBytes`, serialized against MCP writes via `lib/writeQueue`), then pushes a
+  progress bar + completion toast (`lib/syncNotify`), falling back to a native banner when the window
+  isn't in front.
+- **Reusable sync server.** `ensureReusableSyncServer()` runs a single **always-on, reusable** LAN
+  server behind a **persisted token** (`userData/sync-session-token`), shared by BOTH the dedicated
+  "Sync devices" overlay (`sync-devices-serve`) and the Connect-sources QR (`connect-sync-serve`),
+  so one QR keeps working across many scans and across reopening the panel. (Single-use servers —
+  `mirror-full-db-to-phone`, paste-link return hop — remain separate and self-tearing.) The reusable
+  QR is a deliberate security tradeoff (longer-lived LAN bearer credential; still loopback/LAN-bound
+  + token-authed, not mDNS-broadcast).
+- **Notifications.** `lib/notifications.js` schedules the daily reach-out nudge (desktop mirror of
+  the mobile notification), reading the same synced person data + settings.
+- **MCP wiring.** `maybeStartMcpServer()` / `setMcpEnabled()` start `lib/mcpServer.js` (default OFF)
+  and register the write bridge (`lib/mcpWriteBridge.js`). An "MCP" app menu exposes the read toggle,
+  the separate write-consent gate, connection info, and copy-paste client configs.
+- **Auto-update.** `initAutoUpdate()` (packaged builds only) checks the R2-backed generic feed,
+  silently downloads, and offers a non-blocking "Restart now / Later".
+
+### Preloads
+
+- `preload.js` — the allow-listed IPC bridge for the **shell/renderer** (sources checklist, sync,
+  MCP info, archive picking, …).
+- `preload-app.js` — attached to the embedded **app-view `<webview>`**. Installs
+  `window.__DUNBAR_SQLJS_CLIENT__`, a **synchronous** SQLite client that proxies every query to the
+  main-process sql.js DB via `ipcRenderer.sendSync`. This satisfies dunbar-app's synchronous
+  repository/Drizzle surface with no async rewrite. Also overrides `window.open` to forward external
+  URL schemes to the OS. Runs with `contextIsolation:false` (trusted local build only).
+
+### Renderer — `renderer/`
+
+- `renderer.js` / `index.html` / `styles.css` — the desktop chrome: the sources checklist, the sync
+  overlays (the "Sync devices" overlay is a single theme-token card — copy de-duped, QR centered,
+  "No camera?" folded in), sync-progress bar, and completion toast, plus the `<webview>` host.
+- `theme.generated.css` / `theme.generated.json` — **generated** from `../dunbar-app`'s theme tokens
+  by `scripts/generate-theme.js` (runs on `prestart` / before packaging). The chrome follows the OS
+  color scheme via `prefers-color-scheme` (`:root` = light, the dark block = dark). The **chrome has
+  no in-app theme toggle** — it tracks the OS; the embedded app view follows the app's own in-app
+  theme preference. Do not hand-edit the generated files.
+
+### `lib/`
+
+- `appdb.js` — the **main-process sql.js database** for the embedded app view (canonical file at
+  `userData/dunbar.db`, debounce-persisted). Its `DDL` is a **faithful mirror** of
+  `dunbar-app/src/data/ddl.ts` + `migrations.ts` — this is the **second SQLite layer** (see below).
+  Exposes `handle()` (the sync IPC op), `exportBytes`, `hydrateFromBytes`, `readSnapshotJson`,
+  `summarize`, `circleAssignmentSignature`, `applySuppressedIdentities`.
+- `appServer.js` — loopback static server for `dist/` (the app view URL).
+- `dbServe.js` — the LAN sync server(s): serves `/db.sqlite`, `/sync-snapshot.json`, and the
+  `/sync-converge` closed-loop trigger; token-gated; picks a routable LAN interface (excludes
+  VPN/AWDL/bridge interfaces). Supports single-use and `reusable` modes.
+- `dbSync.js` — the client side of sync: `fetchFullDb` (with progress), `fetchSyncSnapshot`,
+  `fetchSuppressedIdentities`, `requestPeerConverge`, `parseHandoffLink`.
+- `phoneBackup.js` — snapshots the phone's untouched DB bytes to
+  `userData/backups/phone-<timestamp>.sqlite` **before** hydrate (keeps the last 5). Never throws;
+  a backup failure never blocks a sync.
+- `syncNotify.js` — pure message/throttle builders for sync progress, success (delta copy, mirrors
+  the app's import-history wording), failure, and the native-vs-toast decision.
+- `mcpServer.js` — the in-app **MCP server** (loopback + bearer token, DNS-rebind hardened, default
+  OFF). Read tools query the live `appdb` (`mcpQueries.js`); `create_friend`/`update_friend` are
+  **write** tools gated by a separate write-consent setting and routed through the app webview
+  (`mcpWriteBridge.js` → `executeJavaScript`), serialized via `writeQueue.js`.
+- `helper.js` — the integration layer over `dunbar-helper` (source detection, Meta archive parsing,
+  merge pipeline, CSV, LAN handoff, contacts/email/spreadsheet import).
+- `fda.js` — Full Disk Access probe + guidance (macOS TCC). `mdnsAdvertise.js` — Bonjour
+  advertisement paired with the single-use mirror server. `nudge.js` / `rhythm.js` — desktop copies
+  of the nudge/rhythm logic for the daily notification.
+
+## Two SQLite layers (important)
+
+There are **two distinct SQLite stacks**; do not confuse them:
+
+| Layer | Engine | Purpose | Schema owner |
+| --- | --- | --- | --- |
+| App-view DB | `sql.js` (`lib/appdb.js`) | the Dunbar app's own data (people/circles/touchpoints/settings), synced to/from the phone | mirrors `dunbar-app/src/data/ddl.ts` + `migrations.ts` |
+| Message sources | `better-sqlite3` (via `dunbar-helper`) | **reads** local `chat.db` / WhatsApp / Contacts for import | the OS apps' own schemas (read-only) |
+
+**If you change the phone's schema in `dunbar-app`, mirror it in `lib/appdb.js`'s `DDL`.** The mirror
+uses `CREATE TABLE IF NOT EXISTS` + guarded `ADD COLUMN`, so it's idempotent on every open.
+
+## Version-sync gate
+
+Mobile + desktop ride **one monotonic version line**; the source of truth is
+`../dunbar-app/app.json` → `expo.version` (currently **1.3.1**). `scripts/sync-version.mjs` derives
+`package.json`'s version from it:
+
+- `npm run version:sync` — writes the app version into `package.json`.
+- `npm run version:check` — verifies only; **non-zero exit on mismatch** (the build gate).
+
+Both `predist:mac` and `prepack:mac` run `version:sync` first, so every packaged build stamps +
+verifies alignment. **Never hand-edit `package.json`'s version.** Full rationale (including the
+`electron-updater` monotonic-increase constraint): [`docs/versioning.md`](docs/versioning.md).
+
+## Embedding `../dunbar-app/dist`
+
+The embedded web UI is the Expo Web export of the sibling app:
+
+```sh
+(cd ../dunbar-app && npx expo export --platform web)   # produces ../dunbar-app/dist
+```
+
+In dev, `main.js` serves `../dunbar-app/dist`; when packaged, `electron-builder` copies it via
+`extraResources` to `Contents/Resources/dunbar-app/dist` (outside `app.asar` — it's a static web dir,
+not required Node code). Auto-update replaces the whole bundle, so one update ships both the desktop
+shell and the embedded app.
+
+## Build / notarize / release flow
+
+Full details in [`docs/signing.md`](docs/signing.md). In short:
+
+```sh
+npm run rebuild                                        # better-sqlite3 for Electron's ABI (see below)
+(cd ../dunbar-app && npx expo export --platform web)   # embedded web UI
+# set notarization creds (APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID, or API-key method)
+npm run dist:mac                                        # sign + notarize + staple + DMG/ZIP
+```
+
+- Config lives in `electron-builder.cjs` (Developer ID, hardened runtime, entitlements under
+  `build/`, env-driven notarization; skips notarization with a warning when creds are absent).
+- **Distribution:** the notarized/stapled `Dunbar.dmg` (+ `-mac.zip` + `.blockmap` + `latest-mac.yml`)
+  are uploaded **by hand** to the Cloudflare R2 bucket `dunbar-downloads`, served at
+  `https://thedunbar.app/downloads/` (the `/desktop` page links the DMG). `electron-updater` reads
+  `latest-mac.yml` from that same base. Nothing is auto-published from the build (`no --publish`).
+- Unsigned dev packaging: `npm run pack:mac`.
+
+## better-sqlite3 ABI (the recurring gotcha)
+
+`better-sqlite3` is a native module and must be built against the right ABI:
+
+- **For `npm start` / packaged runs (Electron ABI):** `npm run rebuild` — it rebuilds **both** the
+  top-level copy **and** the nested `../dunbar-helper/node_modules/better-sqlite3` (the one actually
+  loaded at runtime). Rebuilding only the top-level copy makes a healthy `chat.db` report "No
+  Messages database found."
+- **For `npm test` (Node ABI):** tests load the helper's nested copy on the **Node** ABI (the state
+  right after `npm install`). If you've run `npm run rebuild`, restore Node ABI first with
+  `(cd ../dunbar-helper && npm rebuild better-sqlite3)`, then run tests; re-run `npm run rebuild`
+  before the next `npm start`.
+
+## Testing
+
+```sh
+npm test          # node --test "test/*.test.js"
+```
+
+Co-located `test/*.test.js` cover the main-process reuse smoke path, sync (converge, reusable server,
+dbServe/dbSync), phoneBackup, syncNotify, appdb, the MCP server/bridge/queries, and more.
+
+> **Known pre-existing failures:** on a machine set up for `npm start` (better-sqlite3 on the
+> **Electron** ABI), `npm test` reports **14 failing tests out of 210** — these are the
+> better-sqlite3 ABI mismatches described above (the tests need the Node ABI), not regressions.
+> Restore the Node ABI (above) to make them pass. Don't "fix" them by editing source.
+
+## Conventions
+
+- `lib/` is plain CommonJS Node — no TypeScript, no build step for it.
+- The renderer/preload boundary is security-relevant: keep the IPC surface allow-listed; never expose
+  raw fs/Node to the page. The embedded app view runs `contextIsolation:false` **only** because it
+  loads our own trusted local build over loopback.
+- Don't hand-edit generated files (`renderer/theme.generated.*`) or `package.json`'s version.
+
+## More docs
+
+- [`docs/versioning.md`](docs/versioning.md) — the unified version line + the build gate.
+- [`docs/signing.md`](docs/signing.md) — code-signing, notarization, env vars, verification.
+- [`../dunbar-app/AGENTS.md`](../dunbar-app/AGENTS.md) and
+  [`../dunbar-app/docs/architecture.md`](../dunbar-app/docs/architecture.md) — the embedded app.
