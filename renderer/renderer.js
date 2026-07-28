@@ -113,12 +113,14 @@ const els = {
   importMac: document.getElementById('import-mac'),
   status: document.getElementById('status'),
   counts: document.getElementById('counts'),
-  syncPanel: document.getElementById('sync-panel'),
   continueCircles: document.getElementById('continue-circles'),
   // Onboarding-only nav affordances (Back → previous onboarding step; Skip → Circles). Hidden unless
   // the panel is opened from the onboarding handoff (openConnect(true)); never shown from Settings.
   onboardingBack: document.getElementById('onboarding-back'),
   skipOnboarding: document.getElementById('skip-onboarding'),
+  // Sync devices overlay (dedicated, separate from Connect & Sync): the auto-started QR + its status/
+  // error affordances, plus the reverse paste-link fallback (Flow D).
+  syncOverlay: document.getElementById('sync-overlay'),
   handoff: document.getElementById('handoff'),
   qr: document.getElementById('qr'),
   noLan: document.getElementById('no-lan'),
@@ -126,6 +128,15 @@ const els = {
   syncError: document.getElementById('sync-error'),
   syncErrorText: document.getElementById('sync-error-text'),
   syncRetry: document.getElementById('sync-retry'),
+  syncPasteInput: document.getElementById('sync-paste-input'),
+  syncPasteSubmit: document.getElementById('sync-paste-submit'),
+  syncPasteStatus: document.getElementById('sync-paste-status'),
+  // Always-on, REUSABLE phone-sync QR living in the Connect sources overlay (its own elements so it
+  // never collides with the dedicated Sync devices overlay's #qr/#handoff).
+  connectHandoff: document.getElementById('connect-handoff'),
+  connectQr: document.getElementById('connect-qr'),
+  connectNoLan: document.getElementById('connect-no-lan'),
+  connectSyncStatus: document.getElementById('connect-sync-status'),
   suppressionsSync: document.getElementById('suppressions-sync'),
   fdaIndicator: document.getElementById('fda-indicator'),
   fdaGrant: document.getElementById('fda-grant'),
@@ -160,10 +171,15 @@ let availabilityById = {};
 let fdaGranted = false;
 // PRIVACY GATE (macOS TCC "App Data" prompt): reading another app's data — Messages' chat.db,
 // WhatsApp's/Calendar's Group Container, or the AddressBook — makes macOS Sequoia pop
-// "Dunbar would like to access data from other apps". We must NOT trigger that on launch, on window
-// focus, or when the Connect & Sync panel merely opens. This flag flips true ONLY once the user
-// explicitly initiates access (clicks "Grant Full Disk Access…" / a source's connect). Until then
-// every render uses cached state via renderSectionFromCache() and no probe touches other-app data.
+// "Dunbar would like to access data from other apps". So the app-data SOURCE probe (`check-sources`
+// / checkSources()) may run ONLY when Full Disk Access is already granted (FDA suppresses that
+// prompt) or on an explicit user action; this flag flips true once either holds.
+//
+// The PROMPT-FREE FDA probe (`check-fda`) is EXEMPT and may run passively on boot/focus/panel-open:
+// it reads only definitively FDA-gated canary paths (Messages/Safari/the TCC store), never an
+// app-data container, and those reads fail silently without FDA (FDA is not a promptable
+// permission), so it can auto-detect an existing grant without ever firing the App Data prompt.
+// syncPermissionsPassively() encodes that split: FDA probe always, source probe only once granted.
 let hasUserInitiatedProbe = false;
 async function refreshFda() {
   try {
@@ -827,11 +843,12 @@ function onEmailSubmit(event) {
 
 /**
  * Render the whole "Import from this Mac" section from the LAST-KNOWN state WITHOUT probing any
- * source — no `check-sources` / `check-fda`, so nothing reads/stats another app's data. Used on
- * launch and on panel open so the macOS "…access data from other apps" (TCC App Data) prompt never
- * fires without an explicit user action. Retained module state means a source already granted +
- * probed earlier THIS session still shows "Ready" on reopen; a fresh launch shows the locked
- * default with the single "Grant Full Disk Access…" control that the user clicks to opt in.
+ * source — no `check-sources`, so nothing reads/stats another app's data. Used as the immediate
+ * (synchronous) boot paint and as the FDA-ABSENT branch of syncPermissionsPassively(): when Full
+ * Disk Access is not granted we render the locked default without ever touching another app's data,
+ * so the macOS "…access data from other apps" (TCC App Data) prompt can't fire. Retained module
+ * state means a source already granted + probed earlier THIS session still shows "Ready" on reopen;
+ * a fresh launch shows the locked default with the single "Grant Full Disk Access…" control.
  */
 function renderSectionFromCache() {
   renderFdaSection();
@@ -840,10 +857,14 @@ function renderSectionFromCache() {
 }
 
 /**
- * PROBING path — reads other apps' data (Messages/WhatsApp/Calendar/Contacts) via `check-sources`
- * and the FDA probe. This is where the TCC App Data prompt can appear, so it must ONLY run from an
- * explicit user action (Grant / connect / import) — never on launch, focus, or panel open. Calling
- * it marks the session as user-initiated so a later window-focus refresh is allowed.
+ * SOURCE PROBING path — reads other apps' data (Messages/WhatsApp/Calendar/Contacts) via
+ * `check-sources`. This app-data read is what can surface the TCC "App Data" prompt, so it must run
+ * ONLY when Full Disk Access is already granted (FDA suppresses that prompt) or from an explicit
+ * user action (Grant / connect / import). It is DISTINCT from the prompt-free `check-fda` probe
+ * (refreshFda) that may run passively. The passive path reaches this only via
+ * syncPermissionsPassively() once FDA is confirmed granted. Calling it marks the session as
+ * user-initiated so later refreshes are allowed. Belt-and-suspenders: main.js `check-sources` also
+ * returns the locked snapshot unless FDA is granted, so even this call reads no app-data without FDA.
  */
 async function refreshAvailability() {
   hasUserInitiatedProbe = true;
@@ -859,6 +880,29 @@ async function refreshAvailability() {
   const anyReady = setActionsEnabled();
   if (!anyReady) {
     els.status.textContent = 'No readable sources yet — connect a source or pick an archive.';
+  }
+}
+
+/**
+ * Passive permission sync — the entry point for boot, window focus, and Connect & Sync panel open.
+ * It ALWAYS runs the PROMPT-FREE FDA probe (`check-fda` → definitively FDA-gated canary paths only,
+ * never an app-data container), so it can auto-detect an existing Full Disk Access grant WITHOUT
+ * firing the macOS "…access data from other apps" (TCC App Data) prompt. Then:
+ *   - FDA granted   → mark the session user-initiated and run the SOURCE probe (refreshAvailability),
+ *                     so every row reflects its real availability (green "Ready" etc.) with NO click.
+ *                     Reading app-data is prompt-free here because FDA already suppresses the prompt.
+ *   - FDA not granted → render the locked state from cache only; NEVER call the app-data source probe,
+ *                     so no other app's data is read while FDA is absent.
+ * This is what makes "grant FDA in System Settings, return to the app / reopen Connections" unlock
+ * automatically, while preserving the invariant that we never touch app-data without FDA.
+ */
+async function syncPermissionsPassively() {
+  await refreshFda();
+  if (fdaGranted) {
+    hasUserInitiatedProbe = true;
+    await refreshAvailability();
+  } else {
+    renderSectionFromCache();
   }
 }
 
@@ -901,6 +945,34 @@ function renderHandoff(result) {
   }
 }
 
+// Build (or REUSE) the always-on phone-sync QR shown in the Connect sources overlay. main's
+// `connect-sync-serve` is idempotent — the FIRST call starts a persistent, reusable LAN server + QR;
+// later calls (each time the panel reopens) return the SAME token/QR from the still-live server, so the
+// code never regenerates and stays scannable across many phone scans. Best-effort + self-contained: a
+// failure shows an inline status, never blocks the rest of the panel. Permission-free (no TCC prompt).
+async function ensureConnectSyncQr() {
+  if (!els.connectSyncStatus) return;
+  els.connectSyncStatus.textContent = 'Preparing this Mac’s data and building the phone code…';
+  try {
+    const result = await window.dunbar.connectSyncServe();
+    els.connectHandoff.hidden = false;
+    if (result.deepLink && result.qrDataUrl) {
+      els.connectQr.src = result.qrDataUrl;
+      els.connectQr.hidden = false;
+      els.connectNoLan.hidden = true;
+      els.connectSyncStatus.textContent =
+        'Ready — scan the QR with your iPhone Camera. The code stays ready; scan it any time.';
+    } else {
+      els.connectQr.hidden = true;
+      els.connectNoLan.hidden = false;
+      els.connectSyncStatus.textContent = '';
+    }
+  } catch (err) {
+    els.connectHandoff.hidden = true;
+    els.connectSyncStatus.textContent = `Couldn’t build the phone code: ${err && err.message ? err.message : err}`;
+  }
+}
+
 /** Hand CSV text to the embedded app's import bridge; resolves to its {added, updated} or null. */
 function importCsvIntoApp(csv) {
   const csvLiteral = JSON.stringify(csv);
@@ -909,17 +981,70 @@ function importCsvIntoApp(csv) {
   );
 }
 
-// Reveal the post-import affordances once data has landed in Dunbar: the Sync-to-Mobile QR panel
-// (kept hidden until now) and the single "Continue" → Circles button, which now sits BESIDE the
-// Import button in the action row (so post-import that row reads [Import] [Continue]). Building the QR
-// is deferred to here — startSyncDevices() serves THIS Mac's (now-imported) DB — so the phone code
-// always reflects the freshly imported data and never appears before there's anything to mirror.
-// Idempotent: re-imports just re-reveal (already visible) and reuse the live sync session via the
-// guard in startSyncDevices.
+// PASTE-LINK direction (Flow D): hand the phone's pulled JSON snapshot to the embedded app's Sync
+// devices bridge (__dunbarSyncDevices), which runs the SAME non-destructive union + CircleConflictResolver
+// inside the app view and applies it to appdb. Resolves to the MergeStats (a plain object across the
+// executeJavaScript boundary) or null if the bridge isn't installed yet.
+function syncDevicesIntoApp(snapshotJson) {
+  const jsonLiteral = JSON.stringify(snapshotJson);
+  return appWebview.executeJavaScript(
+    `window.__dunbarSyncDevices ? window.__dunbarSyncDevices(${jsonLiteral}) : null`,
+  );
+}
+
+// Reverse "Sync devices" via a pasted link (the Mac has no camera): pull the phone's snapshot over
+// Node (sync-devices-pull), apply the union into the app view (__dunbarSyncDevices), then serve this
+// Mac's union and ask the phone to converge too (sync-devices-converge-peer) — leaving both devices
+// equal. Surfaces success/error status + the converged people counts, and reloads the app view so the
+// combined data shows.
+async function onSyncPaste() {
+  const link = els.syncPasteInput.value.trim();
+  if (!link) {
+    els.syncPasteStatus.textContent =
+      'Paste the link your phone shows under Settings ▸ Sync devices.';
+    return;
+  }
+  if (!appWebview || !appWebviewReady) {
+    els.syncPasteStatus.textContent = 'The app view is still loading — try again in a moment.';
+    return;
+  }
+  els.syncPasteSubmit.disabled = true;
+  els.syncPasteStatus.textContent = 'Reading your phone’s data over Wi-Fi…';
+  try {
+    const { snapshotJson, peer } = await window.dunbar.syncDevicesPull({ link });
+    const stats = await syncDevicesIntoApp(snapshotJson);
+    if (!stats) {
+      els.syncPasteStatus.textContent =
+        'The app view sync bridge wasn’t ready — try again in a moment.';
+      return;
+    }
+    els.syncPasteStatus.textContent = 'Combining… bringing your phone to match.';
+    // Return hop: serve this Mac's union and ask the phone to converge (best-effort — the phone can
+    // also reopen its Sync devices screen to pull the union if this hop can't reach it).
+    const converge = await window.dunbar.syncDevicesConvergePeer(peer);
+    const people = stats.peopleMerged ?? '';
+    const added = stats.peopleAdded ?? 0;
+    if (converge && converge.ok) {
+      els.syncPasteStatus.textContent = `Both devices combined ✓ — ${people} people, ${added} new. Refreshing…`;
+    } else {
+      els.syncPasteStatus.textContent = `Combined on this Mac ✓ — ${people} people, ${added} new. Reopen Sync devices on your phone to finish bringing it to match.`;
+    }
+    els.syncPasteInput.value = '';
+    reloadAppView();
+  } catch (err) {
+    els.syncPasteStatus.textContent = `Couldn’t sync from that link: ${err && err.message ? err.message : err}`;
+  } finally {
+    els.syncPasteSubmit.disabled = false;
+  }
+}
+
+// Reveal the post-import affordance once data has landed in Dunbar: the single "Continue" → Circles
+// button, which sits BESIDE the Import button in the action row (so post-import that row reads
+// [Import] [Continue]). The device-to-device sync QR is NO LONGER tied to import — it lives in the
+// dedicated Sync devices overlay (auto-started on open), so Connect sources no longer builds a QR.
+// Idempotent: re-imports just re-reveal an already-visible button.
 function revealPostImport() {
-  if (els.syncPanel) els.syncPanel.hidden = false;
   if (els.continueCircles) els.continueCircles.hidden = false;
-  startSyncDevices();
 }
 
 // PRIMARY desktop action: read EVERY selected source in the card and import them together into THIS
@@ -1014,9 +1139,9 @@ async function onImportFromMac() {
     if (!anyBridge) {
       els.status.textContent = 'Read this Mac, but the app view import bridge wasn’t ready.';
     } else {
-      // Data has now been imported into Dunbar → reveal the Sync-to-Mobile QR panel (gated until this
-      // point) and the "Continue" → Circles button. Only reached on a completed import (the catch
-      // below skips this), so the phone-sync affordance never appears before there's data to mirror.
+      // Data has now been imported into Dunbar → reveal the "Continue" → Circles button. Only reached
+      // on a completed import (the catch below skips this). Device-to-device sync lives in its own
+      // Sync devices overlay now, so no QR is built here.
       revealPostImport();
       if (added || updated) {
         els.status.textContent = `Imported ✓ — ${added} added, ${updated} updated. Refreshing…`;
@@ -1038,12 +1163,12 @@ async function onImportFromMac() {
 // circle conflicts), and applies the result. The phone then converges this Mac back to the union
 // automatically (see onSyncDevicesConverged). Nothing is deleted or duplicated on either side.
 //
-// There is NO "Sync devices" button anymore: startSyncDevices() runs automatically when the panel
-// becomes visible (the Connections overlay opens). Session lifecycle:
+// There is NO "Sync devices" button: startSyncDevices() runs automatically when the dedicated Sync
+// devices overlay opens (openSync). Session lifecycle:
 //   - syncStarting  — a serve call is in flight (blocks concurrent double-starts within one open).
-//   - syncSessionActive — a QR is live on this Mac's single-use server; reopening the panel REUSES it
+//   - syncSessionActive — a QR is live on this Mac's single-use server; reopening the overlay REUSES it
 //     instead of starting a second server. It's cleared the moment main reports the server torn down
-//     (fetched / timed out / converged), so the next open regenerates a fresh code.
+//     (fetched / timed out / converged / stopped on close), so the next open regenerates a fresh code.
 let syncStarting = false;
 let syncSessionActive = false;
 
@@ -1086,8 +1211,11 @@ window.dunbar.onHandoffDone(({ reason }) => {
     // Nothing to do here.
   } else if (reason === 'fetched') {
     els.syncDevicesStatus.textContent = 'Combined on your phone ✓.';
+  } else if (reason === 'stopped') {
+    // The overlay was closed (server torn down on purpose) — no user-facing message needed; the flag
+    // reset above means the next open regenerates a fresh code.
   } else {
-    els.syncDevicesStatus.textContent = 'Phone code timed out — reopen Connections to make a new one.';
+    els.syncDevicesStatus.textContent = 'Phone code timed out — reopen Sync devices to make a new one.';
   }
 });
 
@@ -1114,8 +1242,17 @@ els.emailConnect.addEventListener('click', (e) => {
   // Click on the dimmed backdrop (outside the card) closes the modal.
   if (e.target === els.emailConnect) closeEmailForm();
 });
-// The QR now auto-starts on panel open; the only manual trigger is retrying after a failed start.
+// The QR now auto-starts on overlay open; the only manual trigger is retrying after a failed start.
 els.syncRetry.addEventListener('click', () => startSyncDevices({ force: true }));
+
+// Paste-link fallback (Flow D): submit on button click or Enter in the input.
+els.syncPasteSubmit.addEventListener('click', onSyncPaste);
+els.syncPasteInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    onSyncPaste();
+  }
+});
 
 // Single app-wide "Grant Full Disk Access…" control for the local-import section. FDA is one
 // process-level macOS permission, so we open the pane via any FDA-gated source; the window-focus
@@ -1129,26 +1266,36 @@ window.dunbar.onSyncDevicesConverged((data) => {
   if (data && data.error) {
     syncSessionActive = false;
     els.syncDevicesStatus.textContent =
-      'Combined on your phone ✓, but bringing it back to this Mac failed — reopen Connections to retry.';
+      'Combined on your phone ✓, but bringing it back to this Mac failed — reopen Sync devices to retry.';
+    if (els.connectSyncStatus) {
+      els.connectSyncStatus.textContent =
+        'Combined on your phone ✓, but bringing it back to this Mac failed — try scanning again.';
+    }
     return;
   }
   const counts = (data && data.counts) || {};
-  els.syncDevicesStatus.textContent = `Both devices combined ✓ — ${counts.people ?? ''} people here. Reloading…`;
+  const combined = `Both devices combined ✓ — ${counts.people ?? ''} people here. Reloading…`;
+  els.syncDevicesStatus.textContent = combined;
+  // The converge can also originate from the reusable Connect-sources QR, where the user is looking at
+  // this panel's own status line — reflect it there too. The QR stays live for the next scan.
+  if (els.connectSyncStatus) els.connectSyncStatus.textContent = combined;
   reloadAppView();
 });
 
-// Re-check readability when the user returns to the window (e.g. after granting access and tabbing
-// back). This re-probe reads other apps' data, so it runs ONLY once the user has already explicitly
-// initiated access this session (hasUserInitiatedProbe) — never on a plain focus of a fresh launch,
-// which would otherwise re-fire the macOS "…access data from other apps" (TCC App Data) prompt. It
-// never opens the FDA pane, so returning to the app can't trigger a settings-jump loop.
+// Re-sync permissions when the user returns to the window — e.g. after granting Full Disk Access in
+// System Settings and tabbing back. This ALWAYS runs the prompt-free FDA probe, which is exactly how
+// "grant in Settings, return to the app" auto-unlocks with no click. It reads another app's data
+// ONLY when FDA is confirmed granted (syncPermissionsPassively gates the source probe on that), so a
+// plain focus of an ungranted app never fires the macOS "…access data from other apps" (TCC App
+// Data) prompt. It never opens the FDA pane, so returning to the app can't trigger a settings-jump loop.
 window.addEventListener('focus', () => {
-  if (hasUserInitiatedProbe) refreshAvailability();
+  syncPermissionsPassively();
 });
 
-// Initial paint only — render the section from cached/default state WITHOUT probing, so launching
-// the app never reads another app's data (no TCC prompt on boot). The first real probe is deferred
-// to the user's explicit "Grant Full Disk Access…" / connect / import action.
+// Immediate paint from cached/default state (synchronous, no probe) so the section shows instantly.
+// The passive FDA sync in initShell() then upgrades it: it runs the prompt-free FDA probe and, if
+// Full Disk Access is already granted, auto-unlocks the sources — all without reading another app's
+// data while FDA is absent, so no TCC "App Data" prompt fires on boot.
 renderSectionFromCache();
 
 // ── Unified shell: top-bar tab nav (drives the embedded app) + Connect & Sync overlay ─────────────
@@ -1169,10 +1316,12 @@ renderSectionFromCache();
 
   navtabs.forEach((tab) => {
     tab.addEventListener('click', () => {
-      // A left-nav click always returns to the app view: dismiss the Connections screen if it's open
-      // (so it can't stay layered on top / block interaction), then navigate the app to the tab. The
-      // guest's open-request counter is unchanged, so pollGuestState won't immediately reopen it.
+      // A left-nav click always returns to the app view: dismiss any open overlay (Connections OR the
+      // Sync devices overlay) so it can't stay layered on top / block interaction, then navigate the
+      // app to the tab. The guest's open-request counters are unchanged, so pollGuestState won't
+      // immediately reopen either.
       closeConnect();
+      closeSync();
       navigateApp(tab.dataset.route);
     });
   });
@@ -1181,6 +1330,7 @@ renderSectionFromCache();
   // notification is clicked. Dismiss any overlay and drive the app view to it, exactly like a tab.
   window.dunbar.onNavigateAppView((route) => {
     closeConnect();
+    closeSync();
     navigateApp(route);
   });
 
@@ -1199,20 +1349,29 @@ renderSectionFromCache();
   // open the overlay. Reset to 0 on each (re)load so a fresh guest window (counter back at 0) still
   // triggers — see the dom-ready handler.
   let lastConnectReq = 0;
+  // Guest→host: the last Sync-devices open-request counter we've acted on. The app (guest) bumps
+  // `window.__dunbarSyncRequests` from Settings ▸ Your data ▸ Sync devices (web branch); when it climbs
+  // past this we open the dedicated Sync overlay. Reset to 0 on each (re)load alongside lastConnectReq.
+  let lastSyncReq = 0;
 
-  // Single guest poll: read the current route (for top-bar highlight) AND the Connect-Sync open
-  // request in one round-trip. Opening Connect & Sync now lives ONLY here (Settings-driven) and in
-  // no top-bar button.
+  // Single guest poll: read the current route (for top-bar highlight) AND both overlay open-requests
+  // (Connect & Sync, Sync devices) in one round-trip. Opening either overlay lives ONLY here
+  // (Settings-driven) and in no top-bar button.
   function pollGuestState() {
     if (!appWebview || !appWebviewReady) return;
     appWebview
       .executeJavaScript(
         '({ path: (window.__dunbarPathname || (location && location.pathname) || ""),' +
-          ' connectReq: (window.__dunbarConnectSyncRequests || 0) })',
+          ' connectReq: (window.__dunbarConnectSyncRequests || 0),' +
+          ' syncReq: (window.__dunbarSyncRequests || 0) })',
       )
       .then((state) => {
         if (!state) return;
         highlightActive(state.path);
+        if (typeof state.syncReq === 'number' && state.syncReq > lastSyncReq) {
+          lastSyncReq = state.syncReq;
+          openSync();
+        }
         if (typeof state.connectReq === 'number' && state.connectReq > lastConnectReq) {
           lastConnectReq = state.connectReq;
           // Gate the onboarding-only Back/Skip affordances by WHERE the open request came from. The
@@ -1241,16 +1400,15 @@ renderSectionFromCache();
     // every open so a later Settings open always clears the affordances a prior onboarding open showed.
     if (els.onboardingBack) els.onboardingBack.hidden = !isOnboarding;
     if (els.skipOnboarding) els.skipOnboarding.hidden = !isOnboarding;
-    // Render from cached/default state only — opening the panel must NOT read another app's data
-    // (that would fire the macOS TCC "App Data" prompt just for viewing Connect & Sync). The probe
-    // is deferred to the user's explicit "Grant Full Disk Access…" / connect / import click; a
-    // source already granted this session still shows "Ready" here from retained state.
-    renderSectionFromCache();
-    // The Sync-to-Mobile panel stays HIDDEN until an import completes (revealPostImport), so we do NOT
-    // build the QR on open anymore. Only if a prior import in this session already revealed the panel
-    // do we (re)build the code — startSyncDevices() reuses a still-live session and regenerates once
-    // the previous single-use server has been torn down.
-    if (els.syncPanel && !els.syncPanel.hidden) startSyncDevices();
+    // Passive permission sync on open: run the prompt-free FDA probe so a Full Disk Access grant
+    // made since the last open auto-unlocks the rows with no click. It reads another app's data ONLY
+    // when FDA is already granted (syncPermissionsPassively gates the source probe on that), so
+    // merely viewing Connect & Sync without FDA never fires the macOS TCC "App Data" prompt.
+    syncPermissionsPassively();
+    // Build (or reuse) the always-on, reusable phone-sync QR in this panel. Idempotent + permission-
+    // free: it starts/reuses a persistent LAN server that serves only THIS Mac's own Dunbar data, so
+    // it never fires the macOS "App Data" TCC prompt and never regenerates the code between opens.
+    ensureConnectSyncQr();
   }
   function closeConnect() {
     overlay.hidden = true;
@@ -1259,6 +1417,31 @@ renderSectionFromCache();
   // there's no button to click. Not part of the normal UX — Settings ▸ Connect sources is the entry.
   window.__dunbarOpenConnect = openConnect;
   document.getElementById('close-connect').addEventListener('click', closeConnect);
+
+  // ── Sync devices overlay ──────────────────────────────────────────────────────────
+  // A DEDICATED overlay (separate from Connect & Sync), opened from the app's Settings ▸ Your data ▸
+  // Sync devices via the guest→host `__dunbarSyncRequests` counter. Opening AUTO-STARTS the QR (no
+  // post-import gate); closing tears down the single-use LAN server so it doesn't linger until timeout.
+  const syncOverlay = els.syncOverlay;
+  function openSync() {
+    syncOverlay.hidden = false;
+    // Clear any stale paste status from a previous session; the QR status/error are managed by
+    // startSyncDevices() itself.
+    els.syncPasteStatus.textContent = '';
+    // Auto-start (or reuse a still-live) single-use server + QR. The guards in startSyncDevices()
+    // prevent a duplicate/leaked server on reopen.
+    startSyncDevices();
+  }
+  function closeSync() {
+    syncOverlay.hidden = true;
+    // Tear down the LAN server + mDNS so an unscanned code doesn't stay live until its timeout. main
+    // resolves the server's `done` with 'stopped', which clears syncSessionActive via onHandoffDone —
+    // so the next open regenerates a fresh code.
+    window.dunbar.syncDevicesStop().catch(() => {});
+  }
+  // Host-side hook (QA parity with __dunbarOpenConnect): open the Sync overlay without the counter.
+  window.__dunbarOpenSync = openSync;
+  document.getElementById('close-sync').addEventListener('click', closeSync);
 
   // Post-import "Continue" → Circles (revealed by revealPostImport after an import completes). Dismiss
   // the overlay and drive the embedded app view to Circles via the same nav bridge the top-bar uses.
@@ -1299,6 +1482,8 @@ renderSectionFromCache();
       closeEmailForm();
     } else if (!overlay.hidden) {
       closeConnect();
+    } else if (!syncOverlay.hidden) {
+      closeSync();
     }
   });
 
@@ -1333,9 +1518,10 @@ renderSectionFromCache();
       if (loading) loading.remove();
       appWebview = wv;
       appWebviewReady = true;
-      // A fresh/reloaded guest window starts its request counter at 0; reset our watermark so the
+      // A fresh/reloaded guest window starts its request counters at 0; reset our watermarks so the
       // next Settings tap (counter → 1) is seen as new even after a full-DB-sync reload.
       lastConnectReq = 0;
+      lastSyncReq = 0;
       pollGuestState();
     });
     wv.addEventListener('did-fail-load', (e) => {
@@ -1344,6 +1530,13 @@ renderSectionFromCache();
     const frame = document.getElementById('app-frame') || viewApp;
     frame.appendChild(wv);
   }
+
+  // Passive permission sync on boot: run the prompt-free FDA probe and, if Full Disk Access is
+  // already granted (e.g. enabled in System Settings before this launch, then relaunched), auto-
+  // unlock the sources with no click. Reads no app-data while FDA is absent (see
+  // syncPermissionsPassively), so this never fires the macOS "App Data" prompt on startup.
+  syncPermissionsPassively();
+
   mountAppView();
 
   // Poll the guest for its route (top-bar highlight) and any Connect & Sync open request from Settings.

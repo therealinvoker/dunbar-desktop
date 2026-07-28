@@ -331,6 +331,75 @@ test('/sync-converge is 404 without an onConverge handler (plain serve)', async 
   await srv.done;
 });
 
+/** Resolve to true if `promise` settles within `ms`, else false — used to assert a server did NOT tear down. */
+function settledWithin(promise, ms) {
+  return Promise.race([
+    promise.then(() => true),
+    new Promise((r) => setTimeout(() => r(false), ms)),
+  ]);
+}
+
+test('reusable mode: /db.sqlite keeps serving the same token across repeated fetches (never single-use)', async () => {
+  const payload = Buffer.from('SQLite format 3\u0000rest-of-db');
+  const srv = await startFullDbServer({
+    getBytes: () => payload,
+    token: 'stable-session-token',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const first = await get(srv.port, '/db.sqlite?token=stable-session-token');
+  const second = await get(srv.port, '/db.sqlite?token=stable-session-token');
+  const third = await get(srv.port, '/db.sqlite?token=stable-session-token');
+
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body, payload);
+  assert.equal(second.status, 200); // still serving after the first fetch — proves it's not single-use
+  assert.deepEqual(second.body, payload);
+  assert.equal(third.status, 200);
+
+  // `done` must NOT have settled on its own (no 'fetched'/'timeout'): a reusable session only ends on stop().
+  assert.equal(await settledWithin(srv.done, 50), false);
+
+  srv.stop();
+  assert.equal(await srv.done, 'stopped');
+});
+
+test('reusable mode: onConverge can fire more than once and the server stays live between converges', async () => {
+  const mergers = [];
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    onConverge: (m) => mergers.push(m),
+    token: 'stable-session-token',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const firstConverge = await get(
+    srv.port,
+    `${SYNC_CONVERGE_PATH}?token=stable-session-token&host=10.0.0.2&port=5051&ctoken=m1`,
+  );
+  // A second phone scans the same still-live QR later and converges again against the same token.
+  const secondConverge = await get(
+    srv.port,
+    `${SYNC_CONVERGE_PATH}?token=stable-session-token&host=10.0.0.3&port=6060&ctoken=m2`,
+  );
+  const snapshotAfter = await get(srv.port, '/sync-snapshot.json?token=stable-session-token');
+
+  assert.equal(firstConverge.status, 200);
+  assert.equal(secondConverge.status, 200);
+  assert.equal(snapshotAfter.status, 200); // still serving after two converges
+  assert.deepEqual(mergers, [
+    { host: '10.0.0.2', port: '5051', token: 'm1' },
+    { host: '10.0.0.3', port: '6060', token: 'm2' },
+  ]);
+  assert.equal(await settledWithin(srv.done, 50), false);
+
+  srv.stop();
+  assert.equal(await srv.done, 'stopped');
+});
+
 test('deepLink is null when no LAN address is available', async () => {
   const srv = await startFullDbServer({ getBytes: () => Buffer.from('x'), host: null });
 

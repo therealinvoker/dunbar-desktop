@@ -153,36 +153,28 @@
            above as checkbox rows (injected by renderer.js from CATALOG), so they import together with
            the other selected sources when "Import to Dunbar" is pressed. No separate panel. -->
 
-      <!-- Sync devices — the SINGLE non-destructive device-to-device action. Combines both databases:
-           unions people (deduped), keeps anyone deleted on either device hidden, and only asks about a
-           person who's in different circles on the two devices. Simplified to a QR-scan-only flow: no
-           on-screen URL, no manual paste box, and no destructive "Advanced / fresh phone" replace.
-
-           ONBOARDING GATE: this whole panel stays HIDDEN until data has actually been imported into
-           Dunbar (see onImportFromMac in renderer.js). Sync-to-Mobile only makes sense once there's
-           something on this Mac to mirror to the phone, so the QR is neither shown nor built on open —
-           it's revealed (and the QR built) the moment an "Import to Dunbar" completes. -->
-      <section id="sync-panel" class="panel" hidden>
-        <h2>Sync to Mobile</h2>
-        <!-- The QR builds AUTOMATICALLY when this panel becomes visible (the Connections overlay opens)
-             — no button. renderer.js calls the same serve-start IPC on open, guards against a double
-             start, and reuses a live session on reopen. -->
-        <span id="sync-devices-status" class="status" role="status" aria-live="polite"></span>
-        <section id="handoff" class="handoff" hidden>
+      <!-- Sync with your phone — an ALWAYS-VISIBLE, REUSABLE QR right here in Connect sources (a full
+           "Sync devices" union ALSO lives in the dedicated #sync-overlay reached from Settings ▸ Your
+           data ▸ Sync devices). The Mac DISPLAYS the code; the phone SCANS it with its Camera to
+           combine both devices (non-destructive union). Unlike a one-shot handoff this QR + its token
+           PERSIST (main: connect-sync-serve → a reusable LAN server): it stays valid across repeated
+           phone scans and across reopening this panel. Permission-free — it serves only THIS Mac's own
+           Dunbar data + LAN coords + a token, so it never fires the macOS "App Data" (TCC) prompt. -->
+      <section class="panel">
+        <h2>Sync with your phone</h2>
+        <p class="panel-intro">
+          Scan this code with your phone’s Camera to combine both devices — new contacts on either
+          device appear on both. Nothing is deleted or duplicated. The code stays ready, so you can
+          scan it any time (and again from another phone).
+        </p>
+        <span id="connect-sync-status" class="status" role="status" aria-live="polite"></span>
+        <section id="connect-handoff" class="handoff" hidden>
           <p class="hint scan-instruction">Scan this code with your phone’s camera.</p>
-          <img id="qr" class="qr" alt="QR code linking to the one-time sync URL" />
-          <p id="no-lan" class="hint warn-text" hidden>
+          <img id="connect-qr" class="qr" alt="QR code the phone scans to sync devices" />
+          <p id="connect-no-lan" class="hint warn-text" hidden>
             No Wi-Fi/LAN address found — connect to Wi-Fi and try again.
           </p>
         </section>
-        <p id="sync-error" class="hint warn-text sync-error" hidden>
-          <span id="sync-error-text">Couldn’t start syncing this Mac.</span>
-          <button id="sync-retry" class="btn small secondary" type="button">Try again</button>
-        </p>
-        <p class="hint">
-          Sync friends on this Mac and your phone into one. Dunbar merges the two address books, keeps
-          anyone you deleted on either device hidden and doesn’t duplicate contacts.
-        </p>
       </section>
           </main>
         </div>
@@ -232,6 +224,77 @@
           </form>
         </div>
       </div>
+      </div>
+
+      <!-- Sync devices — a DEDICATED overlay (separate from Connect & Sync), reached from the app's
+           Settings ▸ Your data ▸ Sync devices via the guest→host `__dunbarSyncRequests` counter.
+           Combines both databases (non-destructive union): unions people (deduped), keeps anyone
+           deleted on either device hidden, and only asks about a person who's in different circles on
+           the two devices. The QR AUTO-STARTS on open (no post-import gating) — the Mac DISPLAYS it and
+           the phone SCANS it. A paste-link fallback covers the reverse direction (the phone shows a
+           link, the Mac pastes it). Layered over the app view; dismiss returns to it. -->
+      <div id="sync-overlay" class="overlay" hidden>
+        <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Sync devices">
+          <header class="overlay-header">
+            <h2 class="overlay-title">Sync devices</h2>
+            <button id="close-sync" class="icon-btn" type="button" aria-label="Back to app">✕</button>
+          </header>
+          <div class="overlay-body">
+            <main class="app">
+              <section class="panel">
+                <h2>Sync devices</h2>
+                <!-- Direction-accurate copy: the MAC displays the code, the PHONE scans it. -->
+                <p class="panel-intro">
+                  On your Mac, scan this code with your phone’s Camera. This combines both devices —
+                  new contacts on either device appear on both. Nothing is deleted or duplicated.
+                </p>
+                <!-- The QR builds AUTOMATICALLY when this overlay opens (renderer.js calls the
+                     serve-start IPC on open, guards a double start, and reuses a live session on
+                     reopen). No button, no post-import gate. -->
+                <span id="sync-devices-status" class="status" role="status" aria-live="polite"></span>
+                <section id="handoff" class="handoff" hidden>
+                  <p class="hint scan-instruction">Scan this code with your phone’s camera.</p>
+                  <img id="qr" class="qr" alt="QR code linking to the one-time sync URL" />
+                  <p id="no-lan" class="hint warn-text" hidden>
+                    No Wi-Fi/LAN address found — connect to Wi-Fi and try again.
+                  </p>
+                </section>
+                <p id="sync-error" class="hint warn-text sync-error" hidden>
+                  <span id="sync-error-text">Couldn’t start syncing this Mac.</span>
+                  <button id="sync-retry" class="btn small secondary" type="button">Try again</button>
+                </p>
+              </section>
+
+              <!-- Paste-link fallback (Flow D): the phone shows a copyable
+                   `dunbar://import?…&mode=syncdevices` link; the Mac (no camera) pastes it here. On
+                   submit renderer.js pulls the phone's snapshot (sync-devices-pull), applies the union
+                   via the app-view `__dunbarSyncDevices` bridge, then converges the phone
+                   (sync-devices-converge-peer) so both devices end equal.
+
+                   COLLAPSED BY DEFAULT: scanning the QR above is the primary path, so this reverse
+                   (paste-a-link) fallback is a native <details> accordion — reusing the .panel.advanced
+                   disclosure styling — that stays closed until the user clicks "No camera?". -->
+              <details class="panel advanced">
+                <summary>No camera?</summary>
+                <p class="panel-intro">
+                  On your phone, open Settings ▸ Sync devices, copy the link, and paste it here.
+                </p>
+                <div class="fulldb-row">
+                  <input
+                    id="sync-paste-input"
+                    class="fulldb-input"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="dunbar://import?…&amp;mode=syncdevices"
+                  />
+                  <button id="sync-paste-submit" class="btn secondary" type="button">Sync</button>
+                </div>
+                <span id="sync-paste-status" class="status" role="status" aria-live="polite"></span>
+              </details>
+            </main>
+          </div>
+        </aside>
       </div>
     </div>
 

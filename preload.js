@@ -90,6 +90,20 @@ contextBridge.exposeInMainWorld('dunbar', {
   syncDevicesConvergePeer: (peer) => ipcRenderer.invoke('sync-devices-converge-peer', peer),
 
   /**
+   * Tear down any live Sync-devices LAN server + mDNS advertisement (called when the dedicated Sync
+   * devices overlay closes) so an unscanned single-use server doesn't linger until its timeout →
+   * { ok }. Idempotent when nothing is serving.
+   */
+  syncDevicesStop: () => ipcRenderer.invoke('sync-devices-stop'),
+
+  /**
+   * Start (or REUSE) the always-on, reusable Sync-devices QR shown in the Connect-sources panel. The
+   * server + token persist across repeated phone scans and across reopening the panel, so the returned
+   * { host, port, deepLink, qrDataUrl } stays valid — no regeneration per open. Permission-free.
+   */
+  connectSyncServe: () => ipcRenderer.invoke('connect-sync-serve'),
+
+  /**
    * Subscribe to the CLOSED-LOOP convergence completing on THIS Mac (scan direction: the phone merged
    * then asked us to pull its union). Fires `{ counts }` on success or `{ error:true }`. The renderer
    * reloads the app view so the merged data shows. Returns an unsubscribe function.

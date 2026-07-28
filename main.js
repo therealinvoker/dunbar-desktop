@@ -208,9 +208,60 @@ let fullDbMirrorServer = null;
 // Mac's real reachable address/port even when the QR's baked-in IP is stale/unroutable. Torn down with
 // the server. Best-effort (see lib/mdnsAdvertise): a publish failure never breaks the QR/deep-link path.
 let syncAdvertisement = null;
+// The ALWAYS-ON, REUSABLE "Sync devices" LAN server behind the Connect-sources QR. Unlike
+// `fullDbMirrorServer` (single-use — dies after the first fetch/converge/timeout), this one stays live
+// so ONE QR/token keeps working across many phone scans AND across reopening the panel. Kept separate
+// from the single-use servers so opening/closing the dedicated Sync overlay never tears it down. Only
+// `closeReusableSyncServer()` (on quit) ends it. SECURITY TRADEOFF (at the user's explicit request):
+// this drops the single-use posture for reusability — it remains loopback/LAN-bound + token-authed.
+let reusableSyncServer = null;
+// The stable session token baked into the reusable QR, persisted under userData so reopening the panel
+// (and app restarts) reuse the SAME token rather than minting a fresh one each time. Read/created
+// lazily on first use — reading/writing our OWN userData file needs no macOS permission (no TCC "App
+// Data" prompt) and touches no other app's data.
+let reusableSyncToken = null;
 // platform -> absolute path of the last Meta DYI archive the user picked. Held in main (not the
 // renderer) so filesystem paths never leak into the page; the sync reads from here.
 const pickedArchives = {};
+
+/**
+ * The stable, reusable Sync-devices session token. Persisted at `userData/sync-session-token` so the
+ * QR is identical every time Connect sources is opened and across restarts. Permission-free: it only
+ * ever reads/writes Dunbar's own userData directory. Falls back to an in-memory token if the file
+ * can't be read/written (e.g. a locked disk) so the QR still works for the session.
+ */
+function getReusableSyncToken() {
+  if (reusableSyncToken) return reusableSyncToken;
+  const tokenPath = path.join(app.getPath('userData'), 'sync-session-token');
+  try {
+    const existing = fs.readFileSync(tokenPath, 'utf8').trim();
+    if (/^[0-9a-f]{32}$/.test(existing)) {
+      reusableSyncToken = existing;
+      return reusableSyncToken;
+    }
+  } catch {
+    // no token file yet (first run) — fall through and create one
+  }
+  reusableSyncToken = dbServe.generateToken();
+  try {
+    fs.writeFileSync(tokenPath, reusableSyncToken, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // couldn't persist (harmless) — keep the in-memory token for this session
+  }
+  return reusableSyncToken;
+}
+
+/** Tear down the reusable Sync-devices server (idempotent; called on quit). */
+function closeReusableSyncServer() {
+  if (reusableSyncServer) {
+    try {
+      reusableSyncServer.stop();
+    } catch {
+      // already torn down
+    }
+    reusableSyncServer = null;
+  }
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -748,6 +799,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   closeActiveServer();
   closeFullDbMirrorServer();
+  closeReusableSyncServer();
   // Tear down the loopback MCP server (best-effort; never block quit on it).
   mcpServer.stop().catch(() => {});
   if (desktopNudges) {
@@ -1159,4 +1211,65 @@ ipcMain.handle('sync-devices-converge-peer', async (_event, peer = {}) => {
     { host: started.host, port: started.port, token: started.token },
   );
   return { ok };
+});
+
+// Tear down any live Sync-devices LAN server + its mDNS advertisement. Called by the renderer when the
+// dedicated Sync devices overlay closes so a single-use server that was started (QR shown) but never
+// scanned doesn't linger on the LAN until its timeout. `closeFullDbMirrorServer()` resolves the
+// server's `done` promise with 'stopped' (→ a `handoff-done` the renderer uses to clear its session
+// flag), so the next open regenerates a fresh code. Idempotent when nothing is running.
+ipcMain.handle('sync-devices-stop', async () => {
+  closeFullDbMirrorServer();
+  return { ok: true };
+});
+
+// ALWAYS-ON, REUSABLE Sync-devices QR for the Connect-sources panel. Idempotent: the FIRST call starts
+// a persistent, reusable LAN server (non-destructive union — same `mode=syncdevices` contract as the
+// dedicated overlay, but it never tears down after a fetch/converge/timeout) and returns its QR;
+// subsequent calls (reopening the panel) REUSE that live server and re-render the SAME QR from its
+// stable token. So the code stays valid across multiple phone scans and across reopening the panel.
+//
+// Permission-free: it serves only Dunbar's own DB (appdb.exportBytes / readSnapshotJson) + LAN coords
+// + the persisted token — no Full Disk Access, no other-app data, no macOS "App Data" TCC prompt, and
+// no boot/panel-open source probe. mDNS is intentionally NOT advertised here (that stays paired with
+// the single-use `fullDbMirrorServer`); the QR's baked-in host/`hosts=` list carries the LAN coords.
+ipcMain.handle('connect-sync-serve', async () => {
+  if (!reusableSyncServer) {
+    reusableSyncServer = await dbServe.startFullDbServer({
+      getBytes: () => appdb.exportBytes(),
+      getSnapshotJson: () => appdb.readSnapshotJson(),
+      // Same closed-loop converge as `sync-devices-serve`, but the reusable server lets it fire again
+      // for a LATER phone scan (a fresh phone can combine against the same still-live QR).
+      onConverge: (merger) => {
+        Promise.resolve()
+          .then(() => dbSync.fetchFullDb({ host: merger.host, port: merger.port, token: merger.token }))
+          .then((bytes) => runExclusive(() => appdb.hydrateFromBytes(bytes)))
+          .then((counts) => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('sync-devices-converged', { counts });
+            }
+          })
+          .catch(() => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('sync-devices-converged', { error: true });
+            }
+          });
+      },
+      token: getReusableSyncToken(),
+      reusable: true,
+    });
+    // A reusable session only ends on stop() (quit) — but if it ever does, drop the stale reference so
+    // the next open starts a fresh one.
+    reusableSyncServer.done
+      .then(() => {
+        reusableSyncServer = null;
+      })
+      .catch(() => {});
+  }
+
+  const started = reusableSyncServer;
+  const qrDataUrl = started.deepLink
+    ? await QRCode.toDataURL(started.deepLink, { margin: 1, width: 320 })
+    : null;
+  return { host: started.host, port: started.port, deepLink: started.deepLink, qrDataUrl };
 });
