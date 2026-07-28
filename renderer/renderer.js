@@ -1186,8 +1186,11 @@ async function startSyncDevices({ force = false } = {}) {
     const result = await window.dunbar.syncDevicesServe();
     renderHandoff(result);
     syncSessionActive = true;
+    // On success the static body copy + the QR carry the description, so the status line stays blank
+    // until a real status (e.g. "Both devices combined ✓ — N people here") replaces it. Only surface a
+    // status when there's no LAN address to scan.
     els.syncDevicesStatus.textContent = result.deepLink
-      ? 'Ready — scan the QR with your iPhone Camera. Your phone combines both, then brings this Mac to match automatically.'
+      ? ''
       : 'Prepared the data, but no Wi-Fi/LAN address was found — connect to Wi-Fi and try again.';
   } catch (err) {
     // Inline error state (with a Try again affordance) instead of a silently blank panel.
