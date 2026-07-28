@@ -111,6 +111,21 @@ function pushSyncToast(payload) {
 }
 
 /**
+ * Push a throttled transfer-progress tick to the renderer so the Sync overlay + toast can show a
+ * determinate bar while the Mac pulls the phone's DB. Best-effort — a missing/destroyed window (the
+ * converge can run with the window closed) is a silent no-op; the completion toast is the source of
+ * truth. Payload is the pure {@link syncNotify.formatSyncProgress} shape.
+ */
+function pushSyncProgress(progress) {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('sync-devices-progress', progress);
+  } catch (err) {
+    console.warn(`[sync] progress dispatch failed: ${describeError(err)}`);
+  }
+}
+
+/**
  * Fire a native OS banner for a completed/failed sync as the SECONDARY channel: only when the user
  * can't see the in-window toast — window hidden/minimized/unfocused/gone, or the toast never reached
  * the renderer (see `syncNotify.shouldNotifyNatively`). On a focused window the toast alone speaks, so
@@ -141,8 +156,13 @@ function notifySyncCompletion(message, options) {
 
 async function runDesktopConverge(merger, source) {
   let before = { people: 0, circles: 0, touchpoints: 0 };
+  // Cheap circle-assignment checksum BEFORE hydrating. Compared to the post-hydrate value, it tells a
+  // circle-reassignment-only sync (no row counts moved) apart from a genuine no-op — see syncNotify's
+  // "Circles synced" copy. Defaults to 0 so a read failure just degrades to "no circle change".
+  let beforeCircleSig = 0;
   try {
     before = appdb.summarize();
+    beforeCircleSig = appdb.circleAssignmentSignature();
   } catch {
     // fall through with zeros — the fetch/hydrate logs below still tell the story
   }
@@ -151,7 +171,18 @@ async function runDesktopConverge(merger, source) {
   );
   try {
     console.log(`[sync] converge fetchFullDb http://${merger.host}:${merger.port}/db.sqlite?token=${tokenTag(merger.token)}`);
-    const bytes = await dbSync.fetchFullDb({ host: merger.host, port: merger.port, token: merger.token });
+    // Throttle byte progress (first tick, every ~5%, and the terminal 100%) and forward it to the
+    // renderer's overlay bar + toast so a multi-MB pull is visibly working instead of a static line.
+    const emitProgress = syncNotify.createSyncProgressThrottle();
+    const bytes = await dbSync.fetchFullDb({
+      host: merger.host,
+      port: merger.port,
+      token: merger.token,
+      onProgress: (received, total) => {
+        const tick = emitProgress(received, total);
+        if (tick) pushSyncProgress(tick);
+      },
+    });
     console.log(`[sync] converge received ${bytes.length} bytes from ${merger.host}:${merger.port}`);
     // Capture the phone's UNTOUCHED database before any local processing sees it. hydrateFromBytes
     // below migrates + overwrites the canonical DB, and the app's later repair pass rewrites
@@ -161,8 +192,18 @@ async function runDesktopConverge(merger, source) {
     // Serialize the handle swap against any in-flight MCP write (shared mutex) so the sync can't swap
     // the DB mid-write.
     const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
+    // Re-read the circle-assignment checksum on the freshly hydrated DB. A difference with no row-count
+    // delta is exactly the "someone moved circles" case; syncNotify gates the "Circles synced" copy on
+    // there being no count delta, so this signal can't mislabel an ordinary additive sync.
+    let afterCircleSig = beforeCircleSig;
+    try {
+      afterCircleSig = appdb.circleAssignmentSignature();
+    } catch {
+      // keep afterCircleSig == beforeCircleSig → treated as "no circle change"
+    }
+    const circlesChanged = afterCircleSig !== beforeCircleSig;
     console.log(
-      `[sync] converge hydrate OK · people ${before.people}→${counts.people} · circles ${before.circles}→${counts.circles} · touchpoints ${before.touchpoints}→${counts.touchpoints} · settings ${counts.settings}`,
+      `[sync] converge hydrate OK · people ${before.people}→${counts.people} · circles ${before.circles}→${counts.circles} · touchpoints ${before.touchpoints}→${counts.touchpoints} · settings ${counts.settings} · circleSig ${circlesChanged ? 'changed' : 'unchanged'}`,
     );
     // Push a success confirmation that reports what actually changed (before → after). The renderer
     // toast is the primary channel (visible whether or not the Sync overlay is open); the native banner
@@ -176,7 +217,7 @@ async function runDesktopConverge(merger, source) {
     //   const details = [describeCircleMerge(...)];
     // Nothing downstream (syncNotify, the IPC payload, the toast) needs to change to carry them.
     const details = [];
-    const success = syncNotify.buildSyncSuccessMessage(before, counts, details);
+    const success = syncNotify.buildSyncSuccessMessage(before, counts, details, { circlesChanged });
     const toastDelivered = pushSyncToast({ counts, before, summary: success.body, message: success });
     notifySyncCompletion(success, { toastDelivered });
   } catch (err) {
