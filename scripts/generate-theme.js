@@ -90,9 +90,21 @@ function main() {
   const serif = /Newsreader/.test(fonts.serif || '') ? "'Newsreader', Georgia, serif" : fonts.serif;
   const sans = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
 
+  // The dark token set, emitted twice: once under the OS `prefers-color-scheme` media query (the
+  // default when the chrome hasn't been explicitly pinned) and once under `:root[data-theme='dark']`
+  // (the deterministic pin renderer.js sets from the app's theme_pref). Same values both times — a
+  // single source of truth (theme.ts), NOT a parallel palette.
+  const darkVarsMedia = colorVars(dark, '    ');
+  const darkVarsPinned = colorVars(dark, '  ');
+
   const css = `/* AUTO-GENERATED from ../dunbar-app/src/constants/theme.ts by scripts/generate-theme.js.
    Do NOT edit by hand — run \`npm run gen:theme\`. Light = BrightColors, dark = BrightDarkColors (the
-   app's DEFAULT circle theme), following the system color scheme (same as the app's useColors). */
+   app's DEFAULT circle theme). Light is the :root default; dark applies via the OS
+   \`prefers-color-scheme\` media query AND via an explicit \`:root[data-theme='dark']\` pin that
+   renderer.js sets from the app's in-app theme preference. The pin exists because this window uses
+   macOS vibrancy, where the renderer's \`prefers-color-scheme\` can lag \`nativeTheme.themeSource\`;
+   the opaque chrome surfaces (Connect/Sync overlays + toasts) would otherwise paint the wrong-scheme
+   tokens while the translucent nav (which reveals the correctly-themed frost) looked fine. */
 :root {
 ${colorVars(light, '  ')}
 
@@ -105,15 +117,32 @@ ${radiusVars}
 
   /* lightCardLift() surface treatment (light mode only). */
   --card-shadow: 0 ${offsetY}px ${radiusPx}px rgba(0, 0, 0, ${opacity});
+
+  /* UA color-scheme (native form controls, scrollbars); the dark rules below flip it. */
+  color-scheme: light;
 }
 
+/* OS-driven dark — applies only while the chrome has NOT been explicitly pinned to a scheme by
+   renderer.js (\`data-theme\`). Once a pin is present the \`:root[data-theme='dark']\` /
+   \`:root[data-theme='light']\` rules win, so an explicit in-app light/dark choice is honored even if
+   this vibrancy window's \`prefers-color-scheme\` is stuck on the OS value. */
 @media (prefers-color-scheme: dark) {
-  :root {
-${colorVars(dark, '    ')}
+  :root:not([data-theme='light']) {
+${darkVarsMedia}
 
     /* Dark mode is intentionally flat (no card lift) — mirrors the app. */
     --card-shadow: none;
+    color-scheme: dark;
   }
+}
+
+/* Explicit pin (renderer.js resolves 'system' via matchMedia, and light/dark straight from the
+   app's theme_pref). Deterministic: independent of prefers-color-scheme. */
+:root[data-theme='dark'] {
+${darkVarsPinned}
+
+  --card-shadow: none;
+  color-scheme: dark;
 }
 `;
 

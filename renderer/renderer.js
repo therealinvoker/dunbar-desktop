@@ -1662,6 +1662,31 @@ renderSectionFromCache();
   // until the first non-empty read, and reset on each (re)load so a fresh guest re-announces.
   let lastThemePref = null;
 
+  // Pin the chrome's color scheme on <html> from the app's in-app theme preference. main.js already
+  // drives `nativeTheme.themeSource` (which themes the native frost/menus and the app <webview>), but
+  // this window uses macOS vibrancy, where the RENDERER's `prefers-color-scheme` can lag
+  // `nativeTheme.themeSource`. The translucent nav still looked right (it reveals the frost, which
+  // tracks themeSource), but the OPAQUE chrome surfaces — the Connect/Sync overlays and toasts —
+  // painted the stale-scheme tokens (e.g. a DARK Sync devices panel while the app was light). Setting
+  // an explicit `data-theme` + `color-scheme` makes theme.generated.css resolve its `--c-*` tokens
+  // deterministically from the preference, independent of the media query. 'system' still defers to
+  // the OS via matchMedia (the only signal we have for it).
+  const prefersDarkMql = window.matchMedia('(prefers-color-scheme: dark)');
+  function resolveChromeScheme(pref) {
+    if (pref === 'light' || pref === 'dark') return pref;
+    return prefersDarkMql.matches ? 'dark' : 'light';
+  }
+  function applyChromeScheme(pref) {
+    const scheme = resolveChromeScheme(pref);
+    document.documentElement.dataset.theme = scheme;
+    document.documentElement.style.colorScheme = scheme;
+  }
+  // Boot: follow the OS until the app view announces its preference (matches the pre-pin behavior,
+  // but now explicit so the opaque surfaces never trust a stuck media query).
+  applyChromeScheme(lastThemePref);
+  // Keep a 'system' preference in step with live OS light/dark toggles.
+  prefersDarkMql.addEventListener('change', () => applyChromeScheme(lastThemePref));
+
   // Single guest poll: read the current route (for top-bar highlight) AND both overlay open-requests
   // (Connect & Sync, Sync devices) AND the in-app theme preference in one round-trip. Opening either
   // overlay lives ONLY here (Settings-driven) and in no top-bar button.
@@ -1682,6 +1707,9 @@ renderSectionFromCache();
         // leave the boot value (read from the DB in main) in place.
         if (typeof state.themePref === 'string' && state.themePref !== '' && state.themePref !== lastThemePref) {
           lastThemePref = state.themePref;
+          // Pin the chrome renderer's scheme locally (survives the vibrancy prefers-color-scheme lag)…
+          applyChromeScheme(state.themePref);
+          // …and forward to main so the native frost/menus + the app <webview> flip too.
           if (window.dunbar && typeof window.dunbar.setChromeTheme === 'function') {
             window.dunbar.setChromeTheme(state.themePref);
           }
