@@ -294,6 +294,42 @@ test('sync-devices mode: snapshot serve stays alive, then /sync-converge fires o
   assert.equal(await srv.done, 'converged');
 });
 
+test('sync-devices mode: serving the snapshot EXTENDS the timeout so a slow conflict resolution still converges (return-hop regression)', async () => {
+  // Regression for "a conflict-resolved sync never reaches the desktop": the timer was armed ONCE at
+  // listen() and never re-armed, so if the phone's user spent longer than the (here tiny) timeout on
+  // the circle-conflict screens before calling /sync-converge, the server had already timed out and
+  // the return hop hit a dead port. A no-conflict sync converged within the window, so it worked.
+  let converged = null;
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    onConverge: (m) => {
+      converged = m;
+    },
+    token: 'secret',
+    host: '127.0.0.1',
+    // A tiny initial window that a slow conflict resolution would blow past. The fix re-arms the timer
+    // to the generous SYNC_CONVERGE_TIMEOUT_MS the moment the snapshot is pulled.
+    timeoutMs: 40,
+  });
+
+  // Phone pulls our snapshot (hop 1) — this must re-arm the idle timer to the generous return-hop
+  // window instead of leaving the 40ms one running.
+  const snap = await get(srv.port, '/sync-snapshot.json?token=secret');
+  assert.equal(snap.status, 200);
+
+  // Simulate the user taking WELL past the original 40ms window to resolve circle conflicts on the
+  // phone. Before the fix the server would have fired 'timeout' by now.
+  assert.equal(await settledWithin(srv.done, 200), false); // still alive after 5x the original timeout
+
+  // The (delayed) return hop still lands and converges both devices — the whole point.
+  const conv = await get(srv.port, `${SYNC_CONVERGE_PATH}?token=secret&host=10.0.0.2&port=5051&ctoken=mtok`);
+
+  assert.equal(conv.status, 200);
+  assert.deepEqual(converged, { host: '10.0.0.2', port: '5051', token: 'mtok' });
+  assert.equal(await srv.done, 'converged');
+});
+
 test('/sync-converge with missing coords returns 400 and does not fire onConverge', async () => {
   let fired = false;
   const srv = await startFullDbServer({
