@@ -446,6 +446,63 @@ function closeReusableSyncServer() {
   }
 }
 
+/**
+ * Ensure the ALWAYS-ON, REUSABLE "Sync devices" LAN server is running and return it. Idempotent: the
+ * FIRST call starts a persistent, reusable server (non-destructive union — same `mode=syncdevices`
+ * contract as before, but it NEVER tears down after a fetch/converge/timeout), keyed to the stable
+ * persisted token; every later call reuses that same live server. BOTH entry points go through here —
+ * the Connect-sources QR (`connect-sync-serve`) and the dedicated Sync-devices overlay
+ * (`sync-devices-serve`) — so they render the SAME byte-identical QR, and opening/closing either panel
+ * never invalidates the code or tears the server down. Only `closeReusableSyncServer()` (on quit) ends
+ * it, or a spontaneous `done` (which drops the reference so the next call restarts it).
+ *
+ * Permission-free: it serves only Dunbar's own DB (appdb.exportBytes / readSnapshotJson) + LAN coords
+ * + the persisted token — no Full Disk Access, no other-app data, no macOS "App Data" TCC prompt, and
+ * no boot/panel-open source probe. mDNS is intentionally NOT advertised here (that stays paired with
+ * the single-use `fullDbMirrorServer`); the QR's baked-in host/`hosts=` list carries the LAN coords.
+ *
+ * SECURITY TRADEOFF (at the user's explicit request): a reusable QR is a longer-lived LAN bearer
+ * credential granting a full-DB pull — it does not expire per-scan like the old single-use overlay
+ * code did. It remains loopback/LAN-bound + token-authed and is not mDNS-broadcast, which keeps the
+ * blast radius to a token holder already on the same LAN.
+ */
+async function ensureReusableSyncServer() {
+  if (!reusableSyncServer) {
+    reusableSyncServer = await dbServe.startFullDbServer({
+      getBytes: () => appdb.exportBytes(),
+      getSnapshotJson: () => appdb.readSnapshotJson(),
+      // Closed-loop converge (sync-devices mode). The reusable server lets this fire again for EACH
+      // later phone scan, so one still-live QR supports many syncs — every converge runs the tested
+      // full-DB pull + hydrate + progress/toast/backup path in runDesktopConverge.
+      onConverge: (merger) => {
+        void runDesktopConverge(merger, 'reusable-sync');
+      },
+      token: getReusableSyncToken(),
+      reusable: true,
+    });
+    console.log(
+      `[sync] reusable sync server listening on ${reusableSyncServer.host || '(no-lan)'}:${reusableSyncServer.port} token=${tokenTag(reusableSyncServer.token)}`,
+    );
+    logSyncIdentity('reusable-sync');
+    // A reusable session only ends on stop() (quit) — but if it ever does, drop the stale reference so
+    // the next open starts a fresh one.
+    reusableSyncServer.done
+      .then(() => {
+        reusableSyncServer = null;
+      })
+      .catch(() => {});
+  }
+  return reusableSyncServer;
+}
+
+/** Render the QR payload the renderer needs (host/port/deepLink/qrDataUrl) from a started server. */
+async function reusableSyncQrPayload(started) {
+  const qrDataUrl = started.deepLink
+    ? await QRCode.toDataURL(started.deepLink, { margin: 1, width: 320 })
+    : null;
+  return { host: started.host, port: started.port, deepLink: started.deepLink, qrDataUrl };
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 980,
@@ -1426,40 +1483,18 @@ ipcMain.handle('mirror-full-db-to-phone', async () => {
 // desktop deliberately does NOT run the merge itself (no Node re-implementation): after the phone holds
 // the union, the desktop converges by pulling the phone's (now-merged) DB via the existing full-DB
 // hydrate, which is non-destructive in effect since the phone's DB is a superset of this Mac's.
+//
+// REUSABLE (multi-sync): the dedicated Sync-devices overlay now shows the SAME always-on, reusable QR
+// as Connect-sources — one shared server + persisted token via `ensureReusableSyncServer()` — instead
+// of minting a single-use code that died after the first fetch/converge/timeout and regenerated on
+// reopen. So ONE code supports MANY phone scans/converges, and closing + reopening the overlay never
+// invalidates a previously-shown code (the server is not torn down on overlay close — see
+// `sync-devices-stop`). The closed-loop converge (each scan → runDesktopConverge → progress/toast/
+// backup) fires for every scan against the still-live token. Consistent with the reusable server's
+// posture, this path does NOT advertise mDNS (the QR's baked-in `hosts=` list carries the LAN coords).
 ipcMain.handle('sync-devices-serve', async () => {
-  closeFullDbMirrorServer();
-  const started = await dbServe.startFullDbServer({
-    getBytes: () => appdb.exportBytes(),
-    getSnapshotJson: () => appdb.readSnapshotJson(),
-    // CLOSED LOOP (scan direction): after the phone pulls this Mac's snapshot, unions it, and resolves
-    // conflicts, it calls back here with its OWN coords (now serving the union). We pull the phone's
-    // whole DB and hydrate — non-destructive in effect since the phone now holds a SUPERSET of this
-    // Mac — so BOTH devices end at the union from the single handshake. Reuses the tested full-DB pull.
-    onConverge: (merger) => {
-      void runDesktopConverge(merger, 'sync-devices-serve');
-    },
-  });
-  fullDbMirrorServer = started;
-  // Advertise over mDNS so the phone can discover this Mac even if the QR's baked-in IP is unroutable.
-  startSyncAdvertisement(started);
-  console.log(`[sync] sync-devices overlay serving on ${started.host || '(no-lan)'}:${started.port} token=${tokenTag(started.token)}`);
-  logSyncIdentity('sync-devices-serve');
-
-  const qrDataUrl = started.deepLink
-    ? await QRCode.toDataURL(started.deepLink, { margin: 1, width: 320 })
-    : null;
-
-  started.done
-    .then((reason) => {
-      fullDbMirrorServer = null;
-      stopSyncAdvertisement();
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('handoff-done', { reason });
-      }
-    })
-    .catch(() => {});
-
-  return { host: started.host, port: started.port, deepLink: started.deepLink, qrDataUrl };
+  const started = await ensureReusableSyncServer();
+  return reusableSyncQrPayload(started);
 });
 
 // "Sync devices" (non-destructive union), DESKTOP as the PULLER (the Mac pastes the phone's link). The
@@ -1500,55 +1535,23 @@ ipcMain.handle('sync-devices-converge-peer', async (_event, peer = {}) => {
   return { ok };
 });
 
-// Tear down any live Sync-devices LAN server + its mDNS advertisement. Called by the renderer when the
-// dedicated Sync devices overlay closes so a single-use server that was started (QR shown) but never
-// scanned doesn't linger on the LAN until its timeout. `closeFullDbMirrorServer()` resolves the
-// server's `done` promise with 'stopped' (→ a `handoff-done` the renderer uses to clear its session
-// flag), so the next open regenerates a fresh code. Idempotent when nothing is running.
+// Called by the renderer when the dedicated Sync devices overlay closes. It tears down only any
+// SINGLE-USE mirror server (`fullDbMirrorServer` — e.g. a lingering paste-link return hop from
+// `sync-devices-converge-peer`) + its mDNS advertisement, so an unscanned single-use server doesn't
+// linger on the LAN until its timeout. It intentionally does NOT touch the always-on REUSABLE sync
+// server behind the overlay QR (that lives in `reusableSyncServer` and only ends on quit), so closing
+// and reopening the overlay never invalidates a previously-shown code — the same QR keeps working for
+// repeated phone scans. Idempotent when nothing single-use is running.
 ipcMain.handle('sync-devices-stop', async () => {
   closeFullDbMirrorServer();
   return { ok: true };
 });
 
-// ALWAYS-ON, REUSABLE Sync-devices QR for the Connect-sources panel. Idempotent: the FIRST call starts
-// a persistent, reusable LAN server (non-destructive union — same `mode=syncdevices` contract as the
-// dedicated overlay, but it never tears down after a fetch/converge/timeout) and returns its QR;
-// subsequent calls (reopening the panel) REUSE that live server and re-render the SAME QR from its
-// stable token. So the code stays valid across multiple phone scans and across reopening the panel.
-//
-// Permission-free: it serves only Dunbar's own DB (appdb.exportBytes / readSnapshotJson) + LAN coords
-// + the persisted token — no Full Disk Access, no other-app data, no macOS "App Data" TCC prompt, and
-// no boot/panel-open source probe. mDNS is intentionally NOT advertised here (that stays paired with
-// the single-use `fullDbMirrorServer`); the QR's baked-in host/`hosts=` list carries the LAN coords.
+// ALWAYS-ON, REUSABLE Sync-devices QR for the Connect-sources panel. Shares the SAME reusable server +
+// persisted token as the dedicated Sync-devices overlay via `ensureReusableSyncServer()` (see its doc
+// for the idempotency, permission, mDNS, and security-tradeoff notes), so both entry points render the
+// same byte-identical QR that stays valid across multiple phone scans and across reopening the panel.
 ipcMain.handle('connect-sync-serve', async () => {
-  if (!reusableSyncServer) {
-    reusableSyncServer = await dbServe.startFullDbServer({
-      getBytes: () => appdb.exportBytes(),
-      getSnapshotJson: () => appdb.readSnapshotJson(),
-      // Same closed-loop converge as `sync-devices-serve`, but the reusable server lets it fire again
-      // for a LATER phone scan (a fresh phone can combine against the same still-live QR).
-      onConverge: (merger) => {
-        void runDesktopConverge(merger, 'connect-sync-serve');
-      },
-      token: getReusableSyncToken(),
-      reusable: true,
-    });
-    console.log(
-      `[sync] reusable connect-sync server listening on ${reusableSyncServer.host || '(no-lan)'}:${reusableSyncServer.port} token=${tokenTag(reusableSyncServer.token)}`,
-    );
-    logSyncIdentity('connect-sync-serve');
-    // A reusable session only ends on stop() (quit) — but if it ever does, drop the stale reference so
-    // the next open starts a fresh one.
-    reusableSyncServer.done
-      .then(() => {
-        reusableSyncServer = null;
-      })
-      .catch(() => {});
-  }
-
-  const started = reusableSyncServer;
-  const qrDataUrl = started.deepLink
-    ? await QRCode.toDataURL(started.deepLink, { margin: 1, width: 320 })
-    : null;
-  return { host: started.host, port: started.port, deepLink: started.deepLink, qrDataUrl };
+  const started = await ensureReusableSyncServer();
+  return reusableSyncQrPayload(started);
 });
