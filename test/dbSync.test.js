@@ -108,6 +108,50 @@ test('fetchFullDb rejects a wrong/expired token (403)', async () => {
   }
 });
 
+/**
+ * Start a server that advertises a large Content-Length, sends only a little, then abruptly destroys the
+ * socket — mimicking the phone's ~128KB send-buffer truncation. The desktop must REJECT (not hang).
+ */
+function startTruncatingServer() {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname !== '/db.sqlite') {
+      res.writeHead(404).end('nope');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(4 * 1024 * 1024), // promise 4MB…
+    });
+    res.write(Buffer.concat([Buffer.from('SQLite format 3\u0000', 'latin1'), Buffer.alloc(2048)])); // …deliver a sliver
+    setImmediate(() => {
+      try {
+        res.socket.destroy(); // premature close, exactly like the truncating phone socket
+      } catch {
+        /* already gone */
+      }
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+  });
+}
+
+test('fetchFullDb REJECTS (never hangs) when the phone truncates the body / closes early', async () => {
+  const { server, port } = await startTruncatingServer();
+  try {
+    // If the fix regressed, this promise would never settle and the test would hit node:test's timeout.
+    // With the fix, a premature close (aborted/close before end, or received < Content-Length) rejects
+    // with a clear message; the 2s inactivity timeout is a further backstop.
+    await assert.rejects(
+      dbSync.fetchFullDb({ host: '127.0.0.1', port, token: 'secret', timeoutMs: 2000 }),
+      /aborted|closed|truncated|timed out|finished|reach your phone/i,
+    );
+  } finally {
+    server.close();
+  }
+});
+
 test('hydrateFromBytes adopts synced bytes, migrates an older schema, persists, and reports counts', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-sync-')), 'dunbar.db');
   await appdb.initAppDb(file);
