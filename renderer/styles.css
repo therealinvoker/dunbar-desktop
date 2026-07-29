@@ -1266,10 +1266,13 @@ body {
    via the same --c-* tokens), and adds a few view-specific pieces: the Requirements rows, the
    selector fields, and the action row. Everything is token-driven — no hardcoded colors. */
 
+/* The requirement rows share ONE card with the settings fields, so close the group with a divider
+   and some breathing room before the first .assistant-field below. */
 .assistant-reqs {
   list-style: none;
-  margin: var(--space-sm) 0 0;
-  padding: 0;
+  margin: var(--space-sm) 0 var(--space-md);
+  padding: 0 0 var(--space-md);
+  border-bottom: 1px solid var(--c-border);
 }
 
 .assistant-req {
