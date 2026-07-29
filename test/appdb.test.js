@@ -85,6 +85,35 @@ test('appdb: readSnapshotJson emits the versioned camelCase envelope the app-vie
   assert.strictEqual(payload.circles[0].cadenceDays, 7);
 });
 
+test('appdb: listContactsForSearch unions primary + contact_points and excludes hidden people', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Alice: primary phone + a secondary phone via contact_points. Bob: primary email only.
+  // Carl: hidden — must be excluded entirely.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,phone,email,hidden) VALUES " +
+      "('a','Alice','A','inner','weekly','',0,0,'+16045551234',NULL,0)," +
+      "('b','Bob','B','inner','weekly','',0,0,NULL,'bob@example.com',0)," +
+      "('c','Carl','C','inner','weekly','',0,0,'+15550001111',NULL,1)",
+  });
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO contact_points (id,person_id,kind,value,normalized_key,is_primary,created_at) VALUES " +
+      "('cp1','a','phone','+16045559999','6045559999',0,0)",
+  });
+
+  const contacts = appdb.listContactsForSearch();
+  const byId = Object.fromEntries(contacts.map((c) => [c.personId, c]));
+
+  assert.deepStrictEqual(byId.a.values.sort(), ['+16045551234', '+16045559999']);
+  assert.deepStrictEqual(byId.b.values, ['bob@example.com']);
+  assert.ok(!('c' in byId), 'hidden person excluded');
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
