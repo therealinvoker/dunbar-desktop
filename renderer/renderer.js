@@ -171,6 +171,21 @@ const els = {
   assistantDiscover: document.getElementById('assistant-discover'),
   assistantDiscoverHint: document.getElementById('assistant-discover-hint'),
   assistantRequestInfo: document.getElementById('assistant-request-info'),
+  // Provider sub-UI (WS-D): MLX one-click download + BYO local-endpoint config.
+  assistantMlxStatus: document.getElementById('assistant-mlx-status'),
+  assistantMlxDetail: document.getElementById('assistant-mlx-detail'),
+  assistantMlxControls: document.getElementById('assistant-mlx-controls'),
+  assistantMlxProgress: document.getElementById('assistant-mlx-progress'),
+  assistantMlxProgressFill: document.getElementById('assistant-mlx-progress-fill'),
+  assistantMlxProgressLabel: document.getElementById('assistant-mlx-progress-label'),
+  assistantByoConfig: document.getElementById('assistant-byo-config'),
+  assistantByoEndpoint: document.getElementById('assistant-byo-endpoint'),
+  assistantByoModel: document.getElementById('assistant-byo-model'),
+  assistantByoTest: document.getElementById('assistant-byo-test'),
+  assistantByoDetail: document.getElementById('assistant-byo-detail'),
+  assistantByoWarning: document.getElementById('assistant-byo-warning'),
+  assistantByoWarningText: document.getElementById('assistant-byo-warning-text'),
+  assistantByoAllow: document.getElementById('assistant-byo-allow'),
 };
 
 // ── Toasts ────────────────────────────────────────────────────────────────────────────────────────
@@ -1197,10 +1212,19 @@ const ASSISTANT_SETTING_DEFAULTS = {
   [ASSISTANT_SETTING_KEYS.reviewMode]: 'review',
   [ASSISTANT_SETTING_KEYS.scanScope]: '2y',
 };
+// BYO (bring-your-own) provider config keys — text/checkbox, handled separately from the selects.
+const ASSISTANT_BYO_KEYS = {
+  endpoint: 'assistant_byo_endpoint',
+  model: 'assistant_byo_model',
+  allowNonLoopback: 'assistant_byo_allow_nonloopback',
+};
 
-// Last known Apple Intelligence availability, so the Discover gate can be recomputed without a
-// re-probe. Mirrors the module-level `fdaGranted` used by the Connect panel.
+// Last known Apple Intelligence availability + FDA grant + the SELECTED provider's availability, so
+// the Discover gate can be recomputed without re-probing. Mirrors the module-level `fdaGranted`.
 let assistantAiAvailable = false;
+let assistantFdaGranted = false;
+let assistantSelectedProviderAvailable = false;
+let assistantDownloadInProgress = false;
 
 /**
  * Render one Requirements row: a description line plus a status badge and (when not satisfied) a fix
@@ -1279,15 +1303,125 @@ async function refreshAssistantPrereqs() {
     });
   }
 
-  // Discover gate: selected provider ready (Apple FM = available for WS-A) AND FDA granted.
-  // TODO(WS-D): generalize "provider ready" to MLX (downloaded+verified) / BYO (endpoint reachable).
-  const discoverEnabled = Boolean(assistantAiAvailable && fda);
+  assistantFdaGranted = Boolean(fda);
+
+  // Discover gate is now provider-aware: it needs FDA granted AND the SELECTED provider available.
+  // refreshAssistantProviderUi probes the selected provider (Apple FM / MLX / BYO), paints its
+  // sub-UI, and calls updateAssistantDiscoverGate.
+  await refreshAssistantProviderUi();
+}
+
+// Discover unlocks when Full Disk Access is granted AND the selected model provider is available
+// (Apple FM ready / MLX downloaded + runner present / BYO endpoint reachable).
+function updateAssistantDiscoverGate() {
+  const discoverEnabled = Boolean(assistantFdaGranted && assistantSelectedProviderAvailable);
   if (els.assistantDiscover) els.assistantDiscover.disabled = !discoverEnabled;
   if (els.assistantDiscoverHint) {
     els.assistantDiscoverHint.textContent = discoverEnabled
       ? ''
-      : 'Discover unlocks once Apple Intelligence and Full Disk Access are both ready above.';
+      : 'Discover unlocks once Full Disk Access is granted and your selected model is ready above.';
   }
+}
+
+// Show the sub-UI for the SELECTED provider and refresh its availability, then re-gate Discover.
+// Apple FM reuses the already-probed availability; MLX/BYO probe via the provider IPC. Never throws.
+async function refreshAssistantProviderUi() {
+  const provider = els.assistantModelProvider ? els.assistantModelProvider.value : 'apple-fm';
+  if (els.assistantMlxStatus) els.assistantMlxStatus.hidden = provider !== 'mlx';
+  if (els.assistantByoConfig) els.assistantByoConfig.hidden = provider !== 'byo';
+
+  if (provider === 'mlx') {
+    assistantSelectedProviderAvailable = await refreshMlxStatus();
+  } else if (provider === 'byo') {
+    assistantSelectedProviderAvailable = await refreshByoStatus();
+  } else {
+    assistantSelectedProviderAvailable = assistantAiAvailable; // apple-fm
+  }
+  updateAssistantDiscoverGate();
+}
+
+// ── MLX one-click download UI (WS-D) ────────────────────────────────────────────────────────────
+/** Probe MLX availability, paint the download/ready controls, and return whether it's runnable. */
+async function refreshMlxStatus() {
+  if (assistantDownloadInProgress) return false; // gate stays closed while downloading
+  let avail = { available: false, reason: 'check-failed', detail: 'Could not check the MLX model.' };
+  try {
+    avail = await window.dunbar.assistantCheckProvider('mlx');
+  } catch {
+    /* keep the fallback */
+  }
+  if (els.assistantMlxDetail) els.assistantMlxDetail.textContent = avail.detail || '';
+  if (els.assistantMlxProgress) els.assistantMlxProgress.hidden = true;
+  if (els.assistantMlxControls) {
+    els.assistantMlxControls.replaceChildren();
+    if (avail.available) {
+      els.assistantMlxControls.append(badge('✓ Ready', 'ok'));
+    } else if (avail.downloadable) {
+      els.assistantMlxControls.append(button('Download (~1.8 GB)', 'primary', startMlxDownload));
+    } else {
+      els.assistantMlxControls.append(badge('Unavailable', 'warn'));
+    }
+  }
+  return Boolean(avail.available);
+}
+
+/** Show/update the MLX download progress bar. */
+function showMlxProgress(percent, label) {
+  if (els.assistantMlxProgress) els.assistantMlxProgress.hidden = false;
+  if (els.assistantMlxProgressFill) els.assistantMlxProgressFill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  if (els.assistantMlxProgressLabel) els.assistantMlxProgressLabel.textContent = label || '';
+}
+
+/** Kick off the one-click MLX weights download; progress arrives via onAssistantDownloadProgress. */
+async function startMlxDownload() {
+  if (assistantDownloadInProgress) return;
+  assistantDownloadInProgress = true;
+  assistantSelectedProviderAvailable = false;
+  updateAssistantDiscoverGate();
+  showMlxProgress(0, 'Starting download…');
+  if (els.assistantMlxControls) {
+    els.assistantMlxControls.replaceChildren(button('Cancel', 'secondary', () => {
+      window.dunbar.assistantCancelDownload().catch(() => {});
+    }));
+  }
+  let res = { ok: false };
+  try {
+    res = await window.dunbar.assistantDownloadModel('mlx');
+  } catch (err) {
+    res = { ok: false, error: err && err.message ? err.message : String(err) };
+  } finally {
+    assistantDownloadInProgress = false;
+  }
+  if (res.ok) {
+    showToast({ kind: 'success', title: 'Local model ready', body: 'The MLX model downloaded and verified.' });
+  } else if (res.cancelled) {
+    showToast({ title: 'Download cancelled', body: 'Your progress is kept — resume any time.' });
+  } else {
+    showToast({ kind: 'error', title: 'Download failed', body: res.error || 'The model download did not complete.' });
+  }
+  await refreshAssistantProviderUi();
+}
+
+// ── BYO local-endpoint UI (WS-D) ────────────────────────────────────────────────────────────────
+/** Probe the configured BYO endpoint, paint status + the non-loopback warning, return availability. */
+async function refreshByoStatus() {
+  const endpoint = els.assistantByoEndpoint ? els.assistantByoEndpoint.value.trim() : '';
+  const model = els.assistantByoModel ? els.assistantByoModel.value.trim() : '';
+  const allowNonLoopback = Boolean(els.assistantByoAllow && els.assistantByoAllow.checked);
+  let avail = { available: false, reason: 'not-configured', detail: '' };
+  try {
+    avail = await window.dunbar.assistantCheckProvider('byo', { endpoint, model, allowNonLoopback });
+  } catch {
+    /* keep the fallback */
+  }
+  if (els.assistantByoDetail) els.assistantByoDetail.textContent = avail.detail || '';
+  const blocked = avail.reason === 'non-loopback-blocked' || avail.requiresConfirm === true;
+  if (els.assistantByoWarning) els.assistantByoWarning.hidden = !blocked;
+  if (blocked && els.assistantByoWarningText) {
+    els.assistantByoWarningText.textContent = avail.detail
+      || 'This endpoint is not a local address. Message text would be sent off this Mac.';
+  }
+  return Boolean(avail.available);
 }
 
 // Load persisted selector values + wire change→persist. Idempotent (wires listeners once). The
@@ -1304,9 +1438,10 @@ async function initAssistantSelectors() {
     [els.assistantScanScope, ASSISTANT_SETTING_KEYS.scanScope],
   ];
 
+  const allKeys = [...Object.values(ASSISTANT_SETTING_KEYS), ...Object.values(ASSISTANT_BYO_KEYS)];
   let stored = {};
   try {
-    stored = (await window.dunbar.assistantGetSettings(Object.values(ASSISTANT_SETTING_KEYS))) || {};
+    stored = (await window.dunbar.assistantGetSettings(allKeys)) || {};
   } catch {
     stored = {};
   }
@@ -1314,12 +1449,47 @@ async function initAssistantSelectors() {
   for (const [selectEl, key] of fields) {
     if (!selectEl) continue;
     const desired = stored[key] || ASSISTANT_SETTING_DEFAULTS[key];
-    // Never select a disabled placeholder option (e.g. a persisted 'mlx' before WS-D lands).
     const usable = [...selectEl.options].some((o) => o.value === desired && !o.disabled);
     selectEl.value = usable ? desired : ASSISTANT_SETTING_DEFAULTS[key];
     selectEl.addEventListener('change', () => {
-      // TODO(WS-D): a provider change will drive availability/download flows; WS-A just persists.
       window.dunbar.assistantSetSettings({ [key]: selectEl.value }).catch(() => {});
+      // A provider change swaps which sub-UI shows + which availability gates Discover.
+      if (selectEl === els.assistantModelProvider) refreshAssistantProviderUi();
+    });
+  }
+
+  // BYO config (endpoint / model / non-loopback trust) — load, persist on change, and re-probe.
+  if (els.assistantByoEndpoint) els.assistantByoEndpoint.value = stored[ASSISTANT_BYO_KEYS.endpoint] || '';
+  if (els.assistantByoModel) els.assistantByoModel.value = stored[ASSISTANT_BYO_KEYS.model] || '';
+  if (els.assistantByoAllow) els.assistantByoAllow.checked = stored[ASSISTANT_BYO_KEYS.allowNonLoopback] === 'true';
+
+  const persistByo = () => {
+    window.dunbar.assistantSetSettings({
+      [ASSISTANT_BYO_KEYS.endpoint]: els.assistantByoEndpoint ? els.assistantByoEndpoint.value.trim() : '',
+      [ASSISTANT_BYO_KEYS.model]: els.assistantByoModel ? els.assistantByoModel.value.trim() : '',
+      [ASSISTANT_BYO_KEYS.allowNonLoopback]: els.assistantByoAllow && els.assistantByoAllow.checked ? 'true' : 'false',
+    }).catch(() => {});
+  };
+  const reprobeByo = async () => {
+    assistantSelectedProviderAvailable = await refreshByoStatus();
+    updateAssistantDiscoverGate();
+  };
+  if (els.assistantByoEndpoint) els.assistantByoEndpoint.addEventListener('change', () => { persistByo(); reprobeByo(); });
+  if (els.assistantByoModel) els.assistantByoModel.addEventListener('change', persistByo);
+  if (els.assistantByoAllow) els.assistantByoAllow.addEventListener('change', () => { persistByo(); reprobeByo(); });
+  if (els.assistantByoTest) els.assistantByoTest.addEventListener('click', () => { persistByo(); reprobeByo(); });
+
+  // Live MLX download progress → the determinate bar + label (received / total).
+  if (window.dunbar.onAssistantDownloadProgress) {
+    window.dunbar.onAssistantDownloadProgress((p) => {
+      if (!p || p.id !== 'mlx') return;
+      if (p.phase === 'downloading') {
+        const mb = (n) => `${(n / (1024 * 1024)).toFixed(0)} MB`;
+        const label = p.total ? `${mb(p.received || 0)} / ${mb(p.total)} (${p.percent || 0}%)` : 'Downloading…';
+        showMlxProgress(p.percent || 0, label);
+      } else if (p.phase === 'done') {
+        showMlxProgress(100, 'Verifying…');
+      }
     });
   }
 }
