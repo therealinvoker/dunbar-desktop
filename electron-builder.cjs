@@ -94,6 +94,21 @@ module.exports = {
       from: '../dunbar-app/dist',
       to: 'dunbar-app/dist',
     },
+    {
+      // Native Apple Intelligence helper (native/fm-helper → fm-extractor). It is a Mach-O binary, so
+      // it MUST live OUTSIDE app.asar (asar can't hold an executable) — extraResources places it at
+      // Contents/Resources/fm-helper/fm-extractor, which lib/fmHelper.js resolves via
+      // process.resourcesPath. The `prepack:mac` / `predist:mac` hooks run scripts/build-fm-helper.sh
+      // first so a FRESH release binary is embedded on every packaged build.
+      //
+      // SIGNING: electron-builder code-signs nested Mach-O files it finds under the bundle (this one
+      // included) with the same Developer ID + hardened runtime as the app, so the notary service
+      // accepts it and Gatekeeper runs it. The app already ships `com.apple.security.cs.disable-
+      // library-validation` (build/entitlements.mac.plist), which lets the separately-spawned helper
+      // load the system FoundationModels framework. See docs/signing.md for verification steps.
+      from: 'native/fm-helper/.build/release/fm-extractor',
+      to: 'fm-helper/fm-extractor',
+    },
   ],
   mac: {
     category: 'public.app-category.productivity',
