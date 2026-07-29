@@ -24,9 +24,13 @@ let systemPrompt = """
 You extract family information from a short chat message. Return ONLY JSON with this exact shape: \
 {"family":[{"name":str,"relationship":str,"birthday":str|null}],"birthdays":[{"person":str,"date":str}]}. \
 relationship is like wife, husband, son, daughter, mom, dad, brother, sister. Copy names EXACTLY as \
-written. A first-person possessive ('my wife') is a relative of the SENDER of the message; a \
-second-person possessive ('your daughter') is the RECIPIENT's; a third-person possessive \
-('Anna's husband') is that named person's. Extract the relationship exactly as stated. Put a birthday \
+written. Only include a relationship when the message TEXT explicitly states it ('my wife Paola', \
+'her brother Sam', 'Joyce, my mom'); NEVER infer one from a birthday wish, an event/party mention, \
+or the mere presence of a name ('Happy Birthday, James' does NOT make James a husband) — leave \
+relationship empty if none is stated. A first-person possessive ('my wife') is a relative of the \
+SENDER of the message; a second-person possessive ('your daughter') is the RECIPIENT's; a \
+third-person possessive ('Anna's husband') is that named person's. Extract the relationship exactly \
+as stated. Put a birthday \
 in 'birthdays' (and on the family member if known). Use a date string like 'March 3'. Extract ONLY \
 what is stated; never invent names or dates. If nothing relevant, use empty arrays. No prose, no \
 markdown, JSON only.
