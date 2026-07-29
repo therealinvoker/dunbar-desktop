@@ -190,14 +190,19 @@ const els = {
   assistantResults: document.getElementById('assistant-results'),
   assistantProgressPanel: document.getElementById('assistant-progress-panel'),
   assistantProgressTitle: document.getElementById('assistant-progress-title'),
+  assistantScanProgressBar: document.getElementById('assistant-scan-progress-bar'),
   assistantScanProgressFill: document.getElementById('assistant-scan-progress-fill'),
   assistantScanProgressLabel: document.getElementById('assistant-scan-progress-label'),
   assistantCancelScan: document.getElementById('assistant-cancel-scan'),
+  assistantErrorPanel: document.getElementById('assistant-error-panel'),
+  assistantErrorDetail: document.getElementById('assistant-error-detail'),
+  assistantErrorClear: document.getElementById('assistant-error-clear'),
   assistantReviewPanel: document.getElementById('assistant-review-panel'),
   assistantReviewSummary: document.getElementById('assistant-review-summary'),
   assistantReviewList: document.getElementById('assistant-review-list'),
   assistantReviewEmpty: document.getElementById('assistant-review-empty'),
   assistantClearScan: document.getElementById('assistant-clear-scan'),
+  assistantNavtab: document.querySelector('.navtab[data-view="assistant"]'),
 };
 
 // ── Toasts ────────────────────────────────────────────────────────────────────────────────────────
@@ -1560,7 +1565,14 @@ function renderAssistantJob(snap) {
   if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = !ready;
   if (ready) renderAssistantReview(snap);
 
+  // Error is its OWN calm end state (not a blank results card): show a message + "Start over" and
+  // surface the reason, e.g. the selected model going unavailable mid-run. Toast once too, for a user
+  // who navigated away. Hidden in every non-error state.
+  if (els.assistantErrorPanel) els.assistantErrorPanel.hidden = st !== 'error';
   if (st === 'error') {
+    if (els.assistantErrorDetail) {
+      els.assistantErrorDetail.textContent = snap.error || 'Something interrupted the scan. You can start over.';
+    }
     showToast({ kind: 'error', key: 'assistant', title: 'Discover didn’t finish', body: snap.error || 'Something interrupted the scan.' });
   }
 
@@ -1571,6 +1583,7 @@ function renderAssistantJob(snap) {
   if (justFinished) {
     assistantToastArmed = false;
     const review = snap.reviewCount || 0;
+    const sum = summarizeAssistantFindings(snap);
     if (snap.autoApplied && snap.autoApplied.applied > 0) {
       showToast({
         key: 'assistant',
@@ -1580,25 +1593,77 @@ function renderAssistantJob(snap) {
           : `Applied ${snap.autoApplied.applied} automatically`,
       });
     } else if (review > 0) {
-      showToast({ key: 'assistant', title: 'Assistant found some things', body: `${review} ${review === 1 ? 'finding is' : 'findings are'} ready to review` });
-    } else if ((snap.counts && snap.counts.total) >= 0) {
-      showToast({ key: 'assistant', title: 'Discover finished', body: 'No new birthdays or family were found.' });
+      // Findings to review. In auto mode with nothing applied, say so plainly (edge state: nothing was
+      // high-confidence enough to auto-apply) rather than implying the assistant did nothing.
+      const nothingConfident = snap.reviewMode === 'auto';
+      showToast({
+        key: 'assistant',
+        title: nothingConfident ? 'Assistant found things to check' : 'Assistant found some things',
+        body: nothingConfident
+          ? `Nothing was confident enough to apply automatically — ${review} ${review === 1 ? 'finding is' : 'findings are'} ready to review`
+          : `${review} ${review === 1 ? 'finding is' : 'findings are'} ready to review`,
+      });
+    } else if (sum.total > 0) {
+      // Findings existed but none need review and none were newly applied → Dunbar already had them all.
+      showToast({ key: 'assistant', title: 'Everything was already saved', body: `Dunbar already had ${sum.total === 1 ? 'this detail' : 'these details'} — nothing new to add.` });
+    } else {
+      // Truly nothing: distinguish "no messages in the window" from "scanned, found nothing new".
+      const scanned = snap.counts && snap.counts.total;
+      showToast({
+        key: 'assistant',
+        title: 'Discover finished',
+        body: scanned ? 'No new birthdays or family were found.' : 'No messages to scan in that time window.',
+      });
     }
   }
   assistantPrevState = st;
+}
+
+/**
+ * Tally the staged findings' terminal states across all contacts, so the toast + review summary + the
+ * empty state can tell apart "nothing found", "all already saved" (every write skipped), and "still to
+ * review". Reads only the job snapshot — no job-logic change.
+ */
+function summarizeAssistantFindings(snap) {
+  const contacts = Array.isArray(snap.contacts) ? snap.contacts : [];
+  let total = 0;
+  let applied = 0;
+  let skipped = 0;
+  let pending = 0;
+  for (const c of contacts) {
+    for (const f of c.findings || []) {
+      total += 1;
+      const status = f.applyResult ? f.applyResult.status : null;
+      if (status === 'applied') applied += 1;
+      else if (status === 'skipped') skipped += 1;
+      else if (!status) pending += 1;
+    }
+  }
+  return { total, applied, skipped, pending };
 }
 
 /** Paint the determinate/indeterminate progress bar + status line. */
 function updateAssistantScanProgress(snap) {
   if (els.assistantProgressTitle) els.assistantProgressTitle.textContent = ASSISTANT_PHASE_TITLE[snap.state] || 'Discovering…';
   const fill = els.assistantScanProgressFill;
+  const indeterminate = snap.indeterminate || snap.percent == null;
+  const pct = indeterminate ? null : Math.max(0, Math.min(100, snap.percent));
   if (fill) {
-    if (snap.indeterminate || snap.percent == null) {
+    if (indeterminate) {
       fill.classList.add('indeterminate');
       fill.style.width = '100%';
     } else {
       fill.classList.remove('indeterminate');
-      fill.style.width = `${Math.max(0, Math.min(100, snap.percent))}%`;
+      fill.style.width = `${pct}%`;
+    }
+  }
+  // Keep the progressbar's value in step for assistive tech: drop aria-valuenow while the total is
+  // unknown (a sweeping/indeterminate bar), else set the percentage. Mirrors the Sync overlay's bar.
+  if (els.assistantScanProgressBar) {
+    if (indeterminate) {
+      els.assistantScanProgressBar.removeAttribute('aria-valuenow');
+    } else {
+      els.assistantScanProgressBar.setAttribute('aria-valuenow', String(pct));
     }
   }
   if (els.assistantScanProgressLabel) {
@@ -1620,18 +1685,37 @@ function renderAssistantReview(snap) {
   if (els.assistantReviewEmpty) els.assistantReviewEmpty.hidden = hasResults;
   if (els.assistantReviewList) els.assistantReviewList.hidden = !hasResults;
 
+  // Empty scan: give a calm, actionable reason instead of a bare "none found". A zero message total
+  // means nothing was in range (no chat.db/WhatsApp history yet, or the window is too narrow); a
+  // non-zero total means we read messages but nothing new surfaced.
+  if (!hasResults && els.assistantReviewEmpty) {
+    const scanned = (snap.counts && snap.counts.total) || 0;
+    els.assistantReviewEmpty.textContent = scanned
+      ? `Dunbar read ${scanned.toLocaleString()} ${scanned === 1 ? 'message' : 'messages'} but didn’t find any new birthdays or family to add.`
+      : 'Dunbar didn’t find any messages to scan in this time window. Try widening “How far back to look”, or check that there are Messages on this Mac.';
+  }
+
   if (els.assistantReviewSummary) {
-    if (snap.autoApplied && snap.autoApplied.applied > 0) {
+    const sum = summarizeAssistantFindings(snap);
+    const review = snap.reviewCount || 0;
+    if (!hasResults) {
+      // The empty line already carries the message; keep the summary quiet so it isn't read twice.
+      els.assistantReviewSummary.textContent = '';
+    } else if (snap.autoApplied && snap.autoApplied.applied > 0) {
       const applied = snap.autoApplied.applied;
-      const review = snap.reviewCount || 0;
       els.assistantReviewSummary.textContent = review > 0
         ? `Applied ${applied} confident ${applied === 1 ? 'finding' : 'findings'} automatically. ${review} ${review === 1 ? 'item needs' : 'items need'} your review.`
         : `Applied ${applied} confident ${applied === 1 ? 'finding' : 'findings'} automatically.`;
+    } else if (review > 0) {
+      // In auto mode with nothing applied, name the edge state (nothing was confident enough).
+      els.assistantReviewSummary.textContent = snap.reviewMode === 'auto'
+        ? 'Nothing was confident enough to apply automatically — review everything below.'
+        : 'Pre-checked the confident findings — uncheck anything you don’t want, then apply per contact.';
+    } else if (sum.skipped > 0 && sum.applied === 0) {
+      // Everything Dunbar found was already saved — every write was skipped (fill-empty-only).
+      els.assistantReviewSummary.textContent = 'Everything here was already saved in Dunbar — nothing new to add.';
     } else {
-      const n = snap.reviewCount || 0;
-      els.assistantReviewSummary.textContent = n > 0
-        ? `Pre-checked the confident findings — uncheck anything you don’t want, then apply per contact.`
-        : 'All findings have been applied.';
+      els.assistantReviewSummary.textContent = 'All findings have been applied.';
     }
   }
 
@@ -1662,12 +1746,17 @@ function describeFinding(finding) {
 function buildAssistantContactCard(contact) {
   const card = document.createElement('div');
   card.className = 'assistant-contact';
+  // Group the contact's findings + controls under an accessible name so assistive tech announces
+  // whose findings these are when entering the card.
+  const contactLabel = contact.matched ? contact.personName : contact.handle;
+  card.setAttribute('role', 'group');
+  card.setAttribute('aria-label', `Findings for ${contactLabel}`);
 
   const header = document.createElement('div');
   header.className = 'assistant-contact-header';
   const title = document.createElement('span');
   title.className = 'assistant-contact-name';
-  title.textContent = contact.matched ? contact.personName : contact.handle;
+  title.textContent = contactLabel;
   header.append(title);
   if (contact.matched) {
     header.append(badge('Matched', 'ok'));
@@ -1683,6 +1772,9 @@ function buildAssistantContactCard(contact) {
     createCheckbox = document.createElement('input');
     createCheckbox.type = 'checkbox';
     createCheckbox.checked = true; // an unmatched contact has no target person; creating is the path
+    // The wrapping label holds two controls (checkbox + text field), so give each its own explicit
+    // accessible name rather than relying on the ambiguous shared label text.
+    createCheckbox.setAttribute('aria-label', `Create ${contact.handle} as a new person`);
     createRow.append(createCheckbox);
     const createText = document.createElement('span');
     createText.textContent = 'Create as a new person named';
@@ -1692,6 +1784,7 @@ function buildAssistantContactCard(contact) {
     nameInput.className = 'assistant-input assistant-newname';
     nameInput.placeholder = 'Name';
     nameInput.value = '';
+    nameInput.setAttribute('aria-label', 'New person’s name');
     createRow.append(nameInput);
     card.append(createRow);
   }
@@ -1709,6 +1802,9 @@ function buildAssistantContactCard(contact) {
     check.checked = Boolean(finding.defaultAccept) && !applied;
     check.disabled = Boolean(applied);
     check.dataset.findingId = finding.id;
+    // A bare checkbox next to (unassociated) text has no accessible name; label it with the finding it
+    // accepts so screen-reader users know what they're ticking.
+    check.setAttribute('aria-label', applied ? `${describeFinding(finding)} (already handled)` : `Accept ${describeFinding(finding)}`);
     findingInputs.push({ check, finding });
     li.append(check);
 
@@ -2483,11 +2579,21 @@ renderSectionFromCache();
   // A CHROME view (not an embedded app route), opened from the left-nav Assistant tab. Mirrors
   // openConnect/closeConnect: toggle the overlay's hidden attr, keep the navtab highlight in sync, and
   // (on open + on focus) re-probe the prerequisites so the Discover gate reflects reality.
+  // Remember what had focus before the Assistant opened, so closing restores it (typically the
+  // Assistant navtab that triggered it) — proper dialog focus management.
+  let assistantReturnFocus = null;
   function openAssistant() {
     if (!els.assistantView) return;
+    assistantReturnFocus = document.activeElement;
     els.assistantView.hidden = false;
     openChromeView = 'assistant';
+    if (els.assistantNavtab) els.assistantNavtab.setAttribute('aria-expanded', 'true');
     highlightActive();
+    // Move focus INTO the dialog so keyboard/screen-reader users land inside it (Escape still closes).
+    if (closeAssistantBtn && typeof closeAssistantBtn.focus === 'function') {
+      // Defer a tick so the element is unhidden/laid out before we focus it.
+      requestAnimationFrame(() => closeAssistantBtn.focus());
+    }
     // Probe Apple Intelligence + Full Disk Access and toggle Discover accordingly.
     refreshAssistantPrereqs();
     // Rehydrate any in-flight/completed Discover job so leaving the view and returning shows live
@@ -2497,10 +2603,20 @@ renderSectionFromCache();
   }
   function closeAssistant() {
     if (!els.assistantView) return;
+    const wasOpen = !els.assistantView.hidden;
+    // Only reclaim focus if it was still INSIDE the dialog when we closed (Escape or the ✕). If the
+    // user closed the view by clicking a different nav tab, focus already moved there — don't yank it
+    // back to the Assistant navtab.
+    const focusWasInside = wasOpen && (els.assistantView.contains(document.activeElement) || document.activeElement === document.body);
     els.assistantView.hidden = true;
     if (openChromeView === 'assistant') openChromeView = null;
+    if (els.assistantNavtab) els.assistantNavtab.setAttribute('aria-expanded', 'false');
     // Re-light the app tab for the current route now that the chrome view is gone.
     highlightActive(currentPath);
+    if (focusWasInside && assistantReturnFocus && typeof assistantReturnFocus.focus === 'function' && document.contains(assistantReturnFocus)) {
+      assistantReturnFocus.focus();
+    }
+    assistantReturnFocus = null;
   }
   // Host-side hook (QA parity with __dunbarOpenConnect/__dunbarOpenSync).
   window.__dunbarOpenAssistant = openAssistant;
@@ -2517,28 +2633,31 @@ renderSectionFromCache();
       startAssistantDiscover();
     });
   }
-  // Cancel an in-flight scan; Start over clears staged results (+ the userData checkpoint).
+  // Cancel an in-flight scan; the job returns to idle (collapsing the results panel), so acknowledge
+  // the cancel with a calm toast rather than leaving the user wondering what happened.
   if (els.assistantCancelScan) {
     els.assistantCancelScan.addEventListener('click', () => {
       window.dunbar.assistantCancelDiscover().catch(() => {});
+      showToast({ key: 'assistant', title: 'Scan cancelled', body: 'You can run Discover again any time.' });
     });
   }
-  if (els.assistantClearScan) {
-    els.assistantClearScan.addEventListener('click', async () => {
-      try {
-        await window.dunbar.assistantClearDiscover();
-        renderAssistantJob(await window.dunbar.assistantJobState());
-      } catch {
-        /* ignore */
-      }
-    });
-  }
+  // Start over / error "Start over" both clear staged results (+ the userData checkpoint) → idle.
+  const clearAssistantScan = async () => {
+    try {
+      await window.dunbar.assistantClearDiscover();
+      renderAssistantJob(await window.dunbar.assistantJobState());
+    } catch {
+      /* ignore */
+    }
+  };
+  if (els.assistantClearScan) els.assistantClearScan.addEventListener('click', clearAssistantScan);
+  if (els.assistantErrorClear) els.assistantErrorClear.addEventListener('click', clearAssistantScan);
   // Subscribe to background job progress so the view updates live even while it's open.
   ensureAssistantProgressSub();
 
-  // "Request info from a circle" → reuse the app's existing /request-info route. Close the Assistant
-  // chrome view first (like the post-import Continue), then drive the embedded app to the route.
-  // TODO(WS-F): richer request-info entry (prefill / circle picker); a working button is enough here.
+  // Request-info card (WS-F) → reuse the app's existing /request-info SidePanel route unchanged. Close
+  // the Assistant chrome view FIRST (like the post-import Continue) so the app's SidePanel isn't left
+  // rendered visually behind the chrome panel, then drive the embedded app to the route.
   if (els.assistantRequestInfo) {
     els.assistantRequestInfo.addEventListener('click', () => {
       closeAssistant();
