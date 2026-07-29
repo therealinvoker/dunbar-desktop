@@ -514,6 +514,113 @@ test('cancel mid-stream keeps the already-found results staged (does not wipe th
   assert.ok(snap.contacts.length >= 1, 'cancel keeps whatever was already found visible');
 });
 
+// ── pause / resume (feed-loop suspend) ────────────────────────────────────────────────────────────
+/** A provider that mirrors the real feed loop: it suspends BETWEEN candidates while `pause.isPaused()`
+ *  (awaiting `pause.wait()`), aborts on `signal`, and parks on a test-controlled gate after each
+ *  candidate so the test can deterministically interleave pause/resume/cancel mid-stream. */
+function makeManualProvider() {
+  let resolvers = [];
+  const gate = () => new Promise((res) => { resolvers.push(res); });
+  const advance = () => { const pending = resolvers; resolvers = []; for (const r of pending) r(); };
+  const provider = {
+    id: 'fake',
+    isAvailable: async () => ({ available: true }),
+    async extract(candidates, { onProgress, signal, pause } = {}) {
+      const results = [];
+      for (let i = 0; i < candidates.length; i += 1) {
+        while (pause && pause.isPaused && pause.isPaused() && !(signal && signal.aborted)) {
+          await pause.wait();
+        }
+        if (signal && signal.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
+        const c = candidates[i];
+        const extraction = extractionFor(c);
+        const result = { id: c.id, ok: true, extraction };
+        results.push(result);
+        if (onProgress) onProgress({ processed: i + 1, total: candidates.length, index: i, id: c.id, extraction, result });
+        await gate(); // wait for the test to advance to the next candidate
+      }
+      return results;
+    },
+  };
+  return { provider, advance };
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('pause: holds in `paused`, keeps findings; resume continues without losing them', async () => {
+  const { provider, advance } = makeManualProvider();
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH, TOMMY],
+    scanWhatsapp: () => [],
+    getProvider: () => provider,
+    listContacts: () => CONTACTS,
+  });
+
+  const started = j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  await tick(); // SARAH streamed in, loop parked on the inter-candidate gate
+  assert.strictEqual(j.getState().state, 'extracting');
+
+  const paused = j.pause();
+  assert.deepStrictEqual(paused, { paused: true });
+  assert.strictEqual(j.getState().state, 'paused');
+  advance(); // let the loop reach the next candidate — it must PARK at the pause gate, not process it
+  await tick();
+  const pausedSnap = j.getState();
+  assert.strictEqual(pausedSnap.state, 'paused');
+  assert.ok(pausedSnap.contacts.length >= 1, 'already-found results stay staged while paused');
+  const processedWhilePaused = pausedSnap.counts.processed;
+
+  // Nothing advances while paused, even given time.
+  await tick();
+  assert.strictEqual(j.getState().counts.processed, processedWhilePaused);
+
+  const resumed = j.resume();
+  assert.deepStrictEqual(resumed, { resumed: true });
+  assert.strictEqual(j.getState().state, 'extracting');
+  await tick(); // TOMMY now streams in
+  advance(); // let the loop finish
+  const result = await started;
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(j.getState().state, 'ready');
+  assert.strictEqual(j.getState().reviewCount, 3); // nothing lost: Sarah family+birthday + Tommy family
+});
+
+test('pause: is a no-op unless extracting; resume is a no-op unless paused', async () => {
+  const j = job.createAssistantJob({ scanImessage: () => [], scanWhatsapp: () => [] });
+
+  assert.deepStrictEqual(j.pause(), { paused: false }); // idle
+  assert.deepStrictEqual(j.resume(), { resumed: false });
+});
+
+test('cancel works from paused: lands idle, keeps found results, no restart', async () => {
+  const { provider, advance } = makeManualProvider();
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH, TOMMY],
+    scanWhatsapp: () => [],
+    getProvider: () => provider,
+    listContacts: () => CONTACTS,
+  });
+
+  const started = j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  await tick(); // SARAH streamed in
+  j.pause();
+  advance(); // loop parks at the pause gate (mid-stream)
+  await tick();
+  assert.strictEqual(j.getState().state, 'paused');
+  const foundWhilePaused = j.getState().contacts.length;
+  assert.ok(foundWhilePaused >= 1);
+
+  const cancel = j.cancel(); // must work from paused
+  const result = await started;
+
+  assert.deepStrictEqual(cancel, { cancelled: true });
+  assert.strictEqual(result.cancelled, true);
+  const snap = j.getState();
+  assert.strictEqual(snap.state, 'idle');
+  assert.ok(snap.contacts.length >= 1, 'cancel from paused keeps whatever was already found visible');
+});
+
 // ── empty scan ──────────────────────────────────────────────────────────────────────────────────
 test('start: no candidates yields an empty ready result (no provider call)', async () => {
   let extractCalls = 0;
@@ -547,7 +654,7 @@ test('checkpoint: a completed scan survives a relaunch via the userData checkpoi
 
     // Simulate a relaunch: a brand-new job instance rehydrates the completed scan.
     const relaunched = job.createAssistantJob({ checkpointPath });
-    const resumed = relaunched.resume();
+    const resumed = relaunched.rehydrate();
 
     assert.strictEqual(resumed, true);
     const snap = relaunched.getState();

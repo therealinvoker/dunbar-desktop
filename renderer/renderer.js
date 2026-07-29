@@ -1576,6 +1576,7 @@ function ensureAssistantProgressSub() {
 const ASSISTANT_PHASE_TITLE = {
   scanning: 'Scanning your messages…',
   extracting: 'Reading with the on-device model…',
+  paused: 'Paused',
   applying: 'Saving your changes…',
 };
 
@@ -1607,6 +1608,15 @@ function resetAssistantTeaser() {
     assistantTeaserTimer = null;
   }
   assistantTeaserLastText = null;
+}
+
+/** Freeze the subway-flip on pause: stop the pacing timer so it doesn't keep strobing through the
+ *  queue, but KEEP the queue + last line so resume can pick the flips back up. */
+function freezeAssistantTeaser() {
+  if (assistantTeaserTimer) {
+    clearTimeout(assistantTeaserTimer);
+    assistantTeaserTimer = null;
+  }
 }
 
 /** Flip the progress toast's teaser line to `text` (split-flap out → swap → in). Reduced-motion users
@@ -1679,6 +1689,35 @@ function ingestAssistantTeaser(el, teaser) {
   enqueueAssistantTeaser(teaser.text);
 }
 
+/** Ensure the Pause/Resume toggle button exists in a progress toast's content (created once). */
+function ensureAssistantPauseButton(el) {
+  const content = el && el.querySelector('.toast-content');
+  if (!content || content.querySelector('.toast-pause-btn')) return;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn small secondary toast-pause-btn';
+  content.append(btn);
+}
+
+/** Toggle the Pause/Resume button's label + action from the job state. Only shown while there's a feed
+ *  to hold (extracting/paused); hidden during scanning/applying where pausing is meaningless. */
+function updateAssistantPauseButton(el, st) {
+  const btn = el && el.querySelector('.toast-pause-btn');
+  if (!btn) return;
+  const canToggle = st === 'extracting' || st === 'paused';
+  btn.hidden = !canToggle;
+  if (!canToggle) return;
+  if (st === 'paused') {
+    btn.textContent = 'Resume';
+    btn.setAttribute('aria-label', 'Resume scan');
+    btn.onclick = () => { window.dunbar.assistantResumeDiscover().catch(() => {}); };
+  } else {
+    btn.textContent = 'Pause';
+    btn.setAttribute('aria-label', 'Pause scan');
+    btn.onclick = () => { window.dunbar.assistantPauseDiscover().catch(() => {}); };
+  }
+}
+
 /** Build the progress toast's determinate/indeterminate sub-label from a snapshot — mirrors the copy
  *  the inline Assistant panel shows (see updateAssistantScanProgress). */
 function describeAssistantProgressLabel(snap) {
@@ -1702,17 +1741,27 @@ function describeAssistantProgressLabel(snap) {
  */
 function updateAssistantProgressToast(snap) {
   const st = (snap && snap.state) || 'idle';
-  const active = st === 'scanning' || st === 'extracting' || st === 'applying';
+  // 'paused' keeps the persistent toast up (holding, not finished) so its Resume button is reachable.
+  const active = st === 'scanning' || st === 'extracting' || st === 'paused' || st === 'applying';
   if (!active) {
     resetAssistantTeaser();
     dismissToast(ASSISTANT_PROGRESS_TOAST_KEY);
     return;
   }
-  const title = ASSISTANT_PHASE_TITLE[st] || 'Discovering…';
+  // Title carries the live found-count during extraction/pause ("Reading… · 3 found" / "Paused · 3
+  // found"); the Resume affordance is the button appended below.
+  const found = summarizeAssistantFindings(snap).total;
+  let title = ASSISTANT_PHASE_TITLE[st] || 'Discovering…';
+  if ((st === 'extracting' || st === 'paused') && found > 0) {
+    title += ` · ${found} found`;
+  }
   const indeterminate = snap.indeterminate || snap.percent == null;
   const percent = indeterminate ? null : Math.max(0, Math.min(100, snap.percent));
   const progress = { indeterminate, percent };
   const describe = describeAssistantProgressLabel(snap);
+
+  // Freeze the subway-flip while paused (no strobing); it resumes flipping any queue on resume.
+  if (st === 'paused') freezeAssistantTeaser();
 
   // Update in place when the toast already exists (title can change across phases; bar tracks counts).
   const existing = liveToasts.get(ASSISTANT_PROGRESS_TOAST_KEY);
@@ -1726,7 +1775,10 @@ function updateAssistantProgressToast(snap) {
       progress,
       describe,
     );
-    ingestAssistantTeaser(existing.el, snap.teaser);
+    // Don't ingest new teasers while paused — the line is frozen on its last finding.
+    if (st !== 'paused') ingestAssistantTeaser(existing.el, snap.teaser);
+    ensureAssistantPauseButton(existing.el);
+    updateAssistantPauseButton(existing.el, st);
     return;
   }
 
@@ -1749,11 +1801,14 @@ function updateAssistantProgressToast(snap) {
       showToast({ key: 'assistant', title: 'Scan cancelled', body: 'You can run Discover again any time.' });
     },
   });
-  // Attach the (hidden) flip line to the fresh card and feed any teaser already on this snapshot.
+  // Attach the (hidden) flip line + the Pause/Resume toggle to the fresh card and feed any teaser
+  // already on this snapshot.
   const created = liveToasts.get(ASSISTANT_PROGRESS_TOAST_KEY);
   if (created && created.el) {
     ensureAssistantTeaserLine(created.el);
-    ingestAssistantTeaser(created.el, snap.teaser);
+    ensureAssistantPauseButton(created.el);
+    updateAssistantPauseButton(created.el, st);
+    if (st !== 'paused') ingestAssistantTeaser(created.el, snap.teaser);
   }
 }
 
@@ -1766,14 +1821,17 @@ function renderAssistantJob(snap) {
   if (!snap) return;
   assistantJobSnapshot = snap;
   const st = snap.state || 'idle';
-  const running = st === 'scanning' || st === 'extracting';
+  const paused = st === 'paused';
+  // 'paused' is still an in-flight run (feed suspended, findings held) — treat it like running for the
+  // progress panel, the disabled Discover button, and the persistent progress toast.
+  const running = st === 'scanning' || st === 'extracting' || paused;
   const applying = st === 'applying';
   const ready = st === 'ready' || st === 'done';
   const hasContacts = Array.isArray(snap.contacts) && snap.contacts.length > 0;
-  // Stream findings into the in-view list AS THEY ARRIVE (extraction), and keep whatever was already
-  // found visible after a mid-scan cancel (idle with contacts) — not only at the terminal 'ready'.
+  // Stream findings into the in-view list AS THEY ARRIVE (extraction/paused), and keep whatever was
+  // already found visible after a mid-scan cancel (idle with contacts) — not only at terminal 'ready'.
   // A LIVE (non-ready) list is a read-only preview: apply is gated to 'ready' by the job.
-  const liveReview = !ready && hasContacts && (st === 'extracting' || st === 'idle');
+  const liveReview = !ready && hasContacts && (st === 'extracting' || paused || st === 'idle');
   const showReview = ready || liveReview;
 
   // Persistent bottom-right progress toast: always driven from the snapshot (this paint runs from the
@@ -1913,13 +1971,16 @@ function updateAssistantScanProgress(snap) {
   }
   if (els.assistantScanProgressLabel) {
     const { processed = 0, total = 0 } = snap.counts || {};
+    const counted = total ? `${processed.toLocaleString()} of ${total.toLocaleString()} messages` : '';
     els.assistantScanProgressLabel.textContent = snap.state === 'extracting' && total
-      ? `${processed.toLocaleString()} of ${total.toLocaleString()} messages`
-      : snap.state === 'scanning'
-        ? 'Reading your local Messages…'
-        : snap.state === 'applying'
-          ? 'Writing to your Dunbar…'
-          : '';
+      ? counted
+      : snap.state === 'paused'
+        ? (counted ? `Paused · ${counted}` : 'Paused')
+        : snap.state === 'scanning'
+          ? 'Reading your local Messages…'
+          : snap.state === 'applying'
+            ? 'Writing to your Dunbar…'
+            : '';
   }
 }
 

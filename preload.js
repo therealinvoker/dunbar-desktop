@@ -93,6 +93,12 @@ contextBridge.exposeInMainWorld('dunbar', {
   /** Assistant (WS-E): cancel an in-flight scan/extraction → { cancelled }. */
   assistantCancelDiscover: () => ipcRenderer.invoke('assistant-cancel-discover'),
 
+  /** Assistant (WS-E): pause an in-flight extraction (holds work, keeps findings) → { paused }. */
+  assistantPauseDiscover: () => ipcRenderer.invoke('assistant-pause-discover'),
+
+  /** Assistant (WS-E): resume a paused extraction from where it left off → { resumed }. */
+  assistantResumeDiscover: () => ipcRenderer.invoke('assistant-resume-discover'),
+
   /**
    * Assistant (WS-E): apply the user's accepted findings via the write bridge →
    * { ok, results:[{ findingId, status }], contacts }. `payload` =

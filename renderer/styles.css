@@ -1171,6 +1171,17 @@ body {
   }
 }
 
+/* Pause/Resume toggle inside the Discover progress toast. Sits under the bar/teaser, right-aligned so
+   it reads as a secondary action distinct from the ✕ (which cancels). Hidden in scanning/applying. */
+.toast-pause-btn {
+  margin-top: var(--space-xs);
+  align-self: flex-start;
+}
+
+.toast-pause-btn[hidden] {
+  display: none;
+}
+
 /* Round glyph badge: ✓ for success, ! for failure. Decorative (aria-hidden) — the title carries the
    meaning — but it keeps the two kinds distinguishable without relying on color alone. */
 .toast-icon {

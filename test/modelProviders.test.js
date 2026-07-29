@@ -254,6 +254,69 @@ test('streamJsonl never rejects when stdin emits a stray EPIPE during a normal r
   assert.strictEqual(results[0].ok, true);
 });
 
+// ------------------------------------------------------------------ pause/resume feed gate
+const { createFeedGate } = require('../lib/assistantJob');
+
+// A fake child with an EventEmitter stdin that tracks writes and closes on demand — enough to observe
+// that the feed loop suspends while paused and continues after resume.
+function makeFeedChild() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  const stdin = new EventEmitter();
+  stdin.writable = true;
+  stdin.destroyed = false;
+  stdin.writes = 0;
+  stdin.written = '';
+  stdin.write = (s) => { stdin.writes += 1; stdin.written += s; return true; };
+  stdin.end = () => { stdin.destroyed = true; };
+  child.stdin = stdin;
+  child.kill = () => { stdin.destroyed = true; stdin.writable = false; queueMicrotask(() => child.emit('close', null)); return true; };
+  return child;
+}
+
+const flush = () => new Promise((r) => setImmediate(r));
+
+test('streamJsonl suspends the feed while paused and continues writing on resume', async () => {
+  const child = makeFeedChild();
+  const gate = createFeedGate();
+  gate.pause(); // paused before the run starts → the first iteration parks at the pause gate
+
+  const candidates = [{ id: '0', text: 'a' }, { id: '1', text: 'b' }, { id: '2', text: 'c' }];
+  const pending = streamJsonl('/bin/x', ['--jsonl'], candidates, { spawnImpl: () => child, pause: gate });
+
+  await flush();
+  assert.strictEqual(child.stdin.writes, 0, 'no lines fed while paused (helper left idle, not killed)');
+
+  gate.resume();
+  await flush();
+  assert.strictEqual(child.stdin.writes, 3, 'all lines fed after resume — nothing re-spawned or lost');
+
+  child.emit('close', 0);
+  const results = await pending;
+  assert.strictEqual(results.length, 3);
+});
+
+test('streamJsonl cancel WHILE paused resolves cleanly (no throw / EPIPE), no further writes', async () => {
+  const controller = new AbortController();
+  const child = makeFeedChild();
+  const gate = createFeedGate();
+  gate.pause();
+
+  const candidates = [{ id: '0', text: 'a' }, { id: '1', text: 'b' }];
+  const pending = streamJsonl('/bin/x', ['--jsonl'], candidates, {
+    spawnImpl: () => child, signal: controller.signal, pause: gate,
+  });
+  await flush();
+  assert.strictEqual(child.stdin.writes, 0);
+
+  controller.abort(); // onAbort releases the paused feed loop, ends stdin, kills the child
+  const results = await pending; // must RESOLVE, never reject on a torn-down pipe
+
+  assert.strictEqual(results.length, 2);
+  assert.strictEqual(child.stdin.writes, 0, 'a paused→cancelled run never writes to the killed helper');
+});
+
 // ------------------------------------------------------------------ MLX provider
 test('mlx.isAvailable reports weights-missing (downloadable) when weights are absent', async () => {
   const p = providers.getProvider('mlx', {
