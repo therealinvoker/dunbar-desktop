@@ -217,6 +217,16 @@ body {
   display: none;
 }
 
+/* Request-info-from-Assistant: while the app's /request-info SidePanel drawer is presented from the
+   Assistant view, the embedded app <webview> is lifted above the Assistant overlay (z-index:100) so
+   its own drawer paints OVER the Assistant view (a <webview> can't paint above sibling chrome DOM
+   otherwise). The Assistant view stays open beneath it — see openAssistantRequestInfo() in
+   renderer.js — so dismissing the drawer reveals the Assistant again rather than the circles board.
+   Kept below the email modal (200), info pop (300) and toasts (400) so those still layer on top. */
+#view-app.request-info-fronted {
+  z-index: 150;
+}
+
 .overlay-panel {
   width: 100%;
   height: 100%;
@@ -1382,7 +1392,7 @@ body {
   color: var(--c-muted);
 }
 
-/* Action row: Discover (primary, gated) beside Request info (secondary). */
+/* Action row: Discover (primary, gated) beside Request information (secondary). */
 .assistant-actions {
   display: flex;
   flex-wrap: wrap;

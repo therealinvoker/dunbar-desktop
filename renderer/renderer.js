@@ -2439,6 +2439,15 @@ renderSectionFromCache();
   // Which CHROME view (not an embedded app route) is currently open, if any. Today only 'assistant'.
   // While a chrome view is open the app tabs de-highlight and the chrome view's own navtab lights up.
   let openChromeView = null;
+  // Request-info-from-Assistant state. When the Assistant's "Request information" card is clicked we
+  // keep the Assistant view OPEN and drive the embedded app to /request-info, then lift the app
+  // <webview> above the Assistant overlay so the app's own SidePanel drawer shows OVER the Assistant
+  // (see openAssistantRequestInfo). `assistantRequestActive` gates the dedicated watcher below;
+  // `assistantRequestSeenOpen` flips true once we've observed the drawer actually mount, so the raise
+  // happens only when the drawer is up and a dismiss (route leaving /request-info) tears it back down.
+  let assistantRequestActive = false;
+  let assistantRequestSeenOpen = false;
+  let assistantRequestWatch = null;
   // The app <webview>'s last-reported route (group-stripped), cached so closeAssistant can re-light
   // the correct app tab immediately without waiting for the next 700ms poll.
   let currentPath = '';
@@ -2603,6 +2612,10 @@ renderSectionFromCache();
   }
   function closeAssistant() {
     if (!els.assistantView) return;
+    // Any exit from the Assistant view (✕, Escape, a nav-tab click, a nudge deep link) also ends an
+    // in-flight request-info presentation: stop the watcher and drop the webview back beneath the
+    // overlay so we never leave the app view lifted with no Assistant behind it.
+    endAssistantRequestInfo();
     const wasOpen = !els.assistantView.hidden;
     // Only reclaim focus if it was still INSIDE the dialog when we closed (Escape or the ✕). If the
     // user closed the view by clicking a different nav tab, focus already moved there — don't yank it
@@ -2655,13 +2668,64 @@ renderSectionFromCache();
   // Subscribe to background job progress so the view updates live even while it's open.
   ensureAssistantProgressSub();
 
-  // Request-info card (WS-F) → reuse the app's existing /request-info SidePanel route unchanged. Close
-  // the Assistant chrome view FIRST (like the post-import Continue) so the app's SidePanel isn't left
-  // rendered visually behind the chrome panel, then drive the embedded app to the route.
+  // Request-info card (WS-F) → reuse the app's existing /request-info SidePanel route unchanged, but
+  // present it OVER the Assistant view instead of dropping the user onto the circles board. The app
+  // <webview> sits beneath the Assistant overlay, so navigating it to /request-info alone would hide
+  // the drawer behind the chrome panel; and a <webview> can't paint above sibling chrome DOM. So we
+  // keep the Assistant view OPEN (it stays the active/return context) and lift the webview above the
+  // overlay ONLY once the drawer has actually mounted — then the drawer paints over the Assistant,
+  // and dismissing it (scrim / ✕ / Escape / Done → router.back()) drops the webview back beneath the
+  // overlay, revealing the Assistant view again rather than the circles board.
+  function stopAssistantRequestWatch() {
+    if (assistantRequestWatch) {
+      clearInterval(assistantRequestWatch);
+      assistantRequestWatch = null;
+    }
+  }
+  // Tear down a request-info presentation: stop the watcher, clear state, and lower the webview.
+  // Safe to call when nothing is active (idempotent) — closeAssistant() calls it unconditionally.
+  function endAssistantRequestInfo() {
+    stopAssistantRequestWatch();
+    assistantRequestActive = false;
+    assistantRequestSeenOpen = false;
+    if (viewApp) viewApp.classList.remove('request-info-fronted');
+  }
+  function openAssistantRequestInfo() {
+    if (!appWebview || !appWebviewReady) return;
+    // Leave the Assistant view open (do NOT closeAssistant) so it remains the active context and the
+    // Assistant navtab stays lit; drive the embedded app to the drawer route.
+    assistantRequestActive = true;
+    assistantRequestSeenOpen = false;
+    navigateApp('/request-info');
+    // Poll the guest route faster than the 700ms shell poll so the raise (on mount) and the reveal
+    // (on dismiss) feel immediate rather than laggy. The webview publishes its route on
+    // `window.__dunbarPathname`, exactly like pollGuestState reads for the tab highlight.
+    stopAssistantRequestWatch();
+    assistantRequestWatch = setInterval(() => {
+      if (!assistantRequestActive || !appWebview || !appWebviewReady) return;
+      appWebview
+        .executeJavaScript('(window.__dunbarPathname || (location && location.pathname) || "")')
+        .then((path) => {
+          if (!assistantRequestActive) return;
+          const onRequestInfo = typeof path === 'string' && path.endsWith('/request-info');
+          if (onRequestInfo) {
+            // Drawer is mounted → lift the webview above the Assistant overlay so it shows over it.
+            if (!assistantRequestSeenOpen) {
+              assistantRequestSeenOpen = true;
+              if (viewApp) viewApp.classList.add('request-info-fronted');
+            }
+            return;
+          }
+          // Route left /request-info — but only treat it as a dismiss AFTER we've seen the drawer
+          // open, so an early tick that races ahead of the navigation doesn't tear down instantly.
+          if (assistantRequestSeenOpen) endAssistantRequestInfo();
+        })
+        .catch(() => {});
+    }, 120);
+  }
   if (els.assistantRequestInfo) {
     els.assistantRequestInfo.addEventListener('click', () => {
-      closeAssistant();
-      navigateApp('/request-info');
+      openAssistantRequestInfo();
     });
   }
 
