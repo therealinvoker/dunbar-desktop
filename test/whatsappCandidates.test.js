@@ -55,6 +55,24 @@ test('rowToCandidate: no keyword, empty text, or no phone handle → null', () =
   assert.strictEqual(rowToCandidate({ ...base, text: 'my wife rocks', jid: '@s.whatsapp.net' }), null); // no digits
 });
 
+test('rowToCandidate: drops Dunbar\'s own outreach message but keeps a real "my wife" message', () => {
+  const base = { is_from_me: 0, date_seconds: 631_152_000, jid: '15551234567@s.whatsapp.net' };
+  const outreach = {
+    ...base,
+    id: 200,
+    text:
+      "Hi Sam, this is Ryan's assistant Dunbar. Ryan asked me to reach out so I can help them keep "
+      + 'in better touch with you. They were hoping to get your birthday and mailing address.',
+  };
+  const genuine = { ...base, id: 201, text: 'my wife Paola says hi' };
+
+  const droppedOutreach = rowToCandidate(outreach);
+  const keptGenuine = rowToCandidate(genuine);
+
+  assert.strictEqual(droppedOutreach, null);
+  assert.strictEqual(keptGenuine.text, 'my wife Paola says hi');
+});
+
 test('buildScanQuery: 1:1 filter always present; date cutoff only when bounded', () => {
   const bounded = buildScanQuery(500);
   const unbounded = buildScanQuery(null);

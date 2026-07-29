@@ -415,6 +415,28 @@ test('aggregate: groups guarded findings per handle with model tags, source tags
   assert.deepStrictEqual(fam.sources.map((s) => s.id), ['1', '99']);
 });
 
+test('aggregate: carries the FULL message text on each source (untruncated), alongside the snippet', () => {
+  // A message longer than the 240-char snippet cap, so we can prove `text` is the whole thing while
+  // `snippet` is the short form the list used to rely on.
+  const longText = `my wife Sarah is coming over. ${'details '.repeat(60)}see you soon`;
+  assert.ok(longText.length > 240, 'fixture must exceed the snippet cap to be meaningful');
+
+  const records = [
+    {
+      candidate: { id: '1', source: 'imessage', handle: '+15550001111', date: '2021-01-01', is_from_me: 0, text: longText },
+      model: 'apple-fm',
+      extraction: { family: [{ name: 'Sarah', relationship: 'wife' }] },
+    },
+  ];
+
+  const out = aggregate(records);
+  const source = out['+15550001111'].family[0].sources[0];
+
+  assert.strictEqual(source.text, longText); // full, untruncated
+  assert.ok(source.snippet.length <= 240 && source.snippet.endsWith('...'), 'snippet stays capped');
+  assert.notStrictEqual(source.text, source.snippet);
+});
+
 test('aggregate: skips failed model runs (ok:false) and contacts with no guarded findings', () => {
   const records = [
     {
