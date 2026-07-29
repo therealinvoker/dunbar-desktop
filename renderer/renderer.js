@@ -1514,6 +1514,11 @@ async function initAssistantSelectors() {
 
 let assistantJobSnapshot = null;
 let assistantProgressSubscribed = false;
+// Tracks the previous job state so we fire the "results ready" toast exactly once per run (a snapshot
+// can repaint many times). `armed` is set only when THIS session started a run, so reopening the view
+// to a previously-completed (rehydrated) scan never re-toasts.
+let assistantPrevState = 'idle';
+let assistantToastArmed = false;
 
 /** Subscribe once to background job progress → repaint on every snapshot. */
 function ensureAssistantProgressSub() {
@@ -1558,6 +1563,29 @@ function renderAssistantJob(snap) {
   if (st === 'error') {
     showToast({ kind: 'error', key: 'assistant', title: 'Discover didn’t finish', body: snap.error || 'Something interrupted the scan.' });
   }
+
+  // Fire a completion toast once per run so a user who navigated away learns results are ready. In
+  // auto-apply mode this is the "N items need review" notification (M4/§4); in review mode it invites
+  // the user back to the list. Only on the extracting/applying → ready edge.
+  const justFinished = assistantToastArmed && st === 'ready' && assistantPrevState !== 'ready' && assistantPrevState !== 'done';
+  if (justFinished) {
+    assistantToastArmed = false;
+    const review = snap.reviewCount || 0;
+    if (snap.autoApplied && snap.autoApplied.applied > 0) {
+      showToast({
+        key: 'assistant',
+        title: 'Assistant applied confident findings',
+        body: review > 0
+          ? `Applied ${snap.autoApplied.applied} automatically · ${review} ${review === 1 ? 'item needs' : 'items need'} review`
+          : `Applied ${snap.autoApplied.applied} automatically`,
+      });
+    } else if (review > 0) {
+      showToast({ key: 'assistant', title: 'Assistant found some things', body: `${review} ${review === 1 ? 'finding is' : 'findings are'} ready to review` });
+    } else if ((snap.counts && snap.counts.total) >= 0) {
+      showToast({ key: 'assistant', title: 'Discover finished', body: 'No new birthdays or family were found.' });
+    }
+  }
+  assistantPrevState = st;
 }
 
 /** Paint the determinate/indeterminate progress bar + status line. */
@@ -1654,6 +1682,7 @@ function buildAssistantContactCard(contact) {
     createRow.className = 'assistant-create-new';
     createCheckbox = document.createElement('input');
     createCheckbox.type = 'checkbox';
+    createCheckbox.checked = true; // an unmatched contact has no target person; creating is the path
     createRow.append(createCheckbox);
     const createText = document.createElement('span');
     createText.textContent = 'Create as a new person named';
@@ -1776,6 +1805,7 @@ async function applyAssistantContact(contact, findingInputs, createCheckbox, nam
 /** Kick off a background Discover run with the persisted provider/mode + selected scope. */
 async function startAssistantDiscover() {
   ensureAssistantProgressSub();
+  assistantToastArmed = true; // this session started the run → allow one completion toast
   const scope = els.assistantScanScope ? els.assistantScanScope.value : '2y';
   if (els.assistantResults) els.assistantResults.hidden = false;
   if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = true;
