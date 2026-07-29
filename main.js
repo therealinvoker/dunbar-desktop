@@ -1445,6 +1445,44 @@ ipcMain.handle('messages-search', async (_event, params = {}) => {
   return messages.search({ query, contacts, ...opts });
 });
 
+// Fetch ONE bounded page of a person's combined Messages + WhatsApp CONVERSATION for the friend
+// card's "Conversation" section. The renderer calls this via `window.__dunbarMessages.getThread(...)`.
+// Full-Disk-Access-gated exactly like the search handler: with no FDA we return
+// `available:false, needsFullDiskAccess:true` (no DB read attempted). The person's contact scope
+// (name + all phone/email points) comes from the app DB; the heavy scan + attributedBody decode +
+// Messages/WhatsApp merge + zero-in windowing live in the reused helper reader
+// (lib/messages → dunbar-app/src/sources/messagesThread).
+//
+// Deep-link ("zero in"): the renderer threads `chatId` + `aroundMessageRowId` + `aroundMacSeconds`
+// from the clicked search hit so the reader centers the returned window on that exact message and
+// returns its `focusId` for highlight + scroll. Older paging threads `beforeMacSeconds` back.
+ipcMain.handle('messages-thread', async (_event, params = {}) => {
+  const fda = probeFullDiskAccess();
+  if (!fda.granted) {
+    return { available: false, items: [], nextCursor: null, hasMore: false, whatsappAvailable: false, needsFullDiskAccess: true };
+  }
+  const contacts = appdb.listContactsForSearch();
+  const {
+    personId,
+    handle,
+    chatId,
+    aroundMessageRowId,
+    aroundMacSeconds,
+    beforeMacSeconds,
+    limit,
+  } = params || {};
+  return messages.getThread({
+    personId,
+    handle,
+    contacts,
+    chatId,
+    aroundMessageRowId,
+    aroundMacSeconds,
+    beforeMacSeconds,
+    limit,
+  });
+});
+
 // Provider presets (Gmail/iCloud/Outlook) for the Email connect form: host/port/secure only — never
 // any credential. Lets the renderer prefill the form while staying provider-agnostic.
 ipcMain.handle('email-presets', async () => helper.PROVIDER_PRESETS);

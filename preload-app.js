@@ -84,6 +84,17 @@ globalThis.__dunbarMessages = {
       return Promise.resolve({ available: false, hits: [], error: String(err) });
     }
   },
+  // Fetch one bounded page of a person's combined Messages + WhatsApp conversation for the friend
+  // card's "Conversation" section. `params`: { personId, handle, chatId?, aroundMessageRowId?,
+  // aroundMacSeconds?, beforeMacSeconds?, limit? }. Always resolves (never rejects) so the UI can
+  // degrade gracefully; main gates it on Full Disk Access and scopes to the user's own contacts.
+  getThread(params) {
+    try {
+      return ipcRenderer.invoke('messages-thread', params || {});
+    } catch (err) {
+      return Promise.resolve({ available: false, items: [], error: String(err) });
+    }
+  },
 };
 
 // ── External URL schemes (Text / Call / Email / Maps) ────────────────────────────────────────────

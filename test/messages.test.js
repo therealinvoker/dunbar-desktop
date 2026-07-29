@@ -116,6 +116,125 @@ test('search short-circuits (available, no DB touch) for empty query or no conta
   });
 });
 
+// --- getThread (combined Messages + WhatsApp conversation) ---
+
+// A fake chat.db honoring the thread reader's bounded scan (chat IN(...), `< cursor`, newest-first,
+// LIMIT) plus the handle / membership lookups used to resolve the person's 1:1 chat.
+const THREAD_MESSAGE_ROWS = [
+  { chat_id: 100, rowid: 10, text: 'coffee?', attributed_body: null, handle_id: 1, is_from_me: 0, mac_seconds: 1050 },
+  { chat_id: 100, rowid: 11, text: null, attributed_body: buildBlob('sure!'), handle_id: 0, is_from_me: 1, mac_seconds: 1250 },
+];
+
+function makeThreadChatDb() {
+  return {
+    prepare(sql) {
+      return {
+        all() {
+          if (sql.includes('chat_message_join')) {
+            const inList = sql.match(/chat_id IN \(([^)]*)\)/);
+            const ids = inList ? inList[1].split(',').map((s) => Number(s.trim())) : [];
+            const before = sql.match(/<\s*(\d+)/);
+            const limit = sql.match(/LIMIT\s+(\d+)/);
+            let rows = THREAD_MESSAGE_ROWS.filter((r) => ids.includes(r.chat_id)).map((r) => ({ ...r }));
+            if (before) rows = rows.filter((r) => r.mac_seconds < Number(before[1]));
+            rows = rows.sort((a, b) => b.mac_seconds - a.mac_seconds);
+            if (limit) rows = rows.slice(0, Number(limit[1]));
+            return rows;
+          }
+          if (sql.includes('chat_handle_join')) return [{ chat_id: 100, handle_id: 1 }];
+          if (sql.includes('FROM handle')) return [{ rowid: 1, handle: '+16045551234' }];
+          return [];
+        },
+      };
+    },
+  };
+}
+
+function makeThreadWaDb() {
+  const SESSIONS = [{ pk: 1, jid: '16045551234@s.whatsapp.net' }];
+  const MSGS = [{ rowid: 20, session: 1, text: 'wa: running late', message_type: 0, is_from_me: 0, mac_seconds: 1150 }];
+  return {
+    prepare(sql) {
+      return {
+        all() {
+          if (sql.includes('FROM ZWACHATSESSION')) return SESSIONS.map((r) => ({ ...r }));
+          if (sql.includes('FROM ZWAMESSAGE')) {
+            const inList = sql.match(/ZCHATSESSION IN \(([^)]*)\)/);
+            const pks = inList ? inList[1].split(',').map((s) => Number(s.trim())) : [];
+            const before = sql.match(/<\s*(\d+)/);
+            let rows = MSGS.filter((r) => pks.includes(r.session)).map((r) => ({
+              rowid: r.rowid, text: r.text, message_type: r.message_type, is_from_me: r.is_from_me, mac_seconds: r.mac_seconds,
+            }));
+            if (before) rows = rows.filter((r) => r.mac_seconds < Number(before[1]));
+            return rows.sort((a, b) => b.mac_seconds - a.mac_seconds);
+          }
+          return [];
+        },
+      };
+    },
+  };
+}
+
+test('getThread merges Messages + WhatsApp into one ascending timeline from injected DBs', () => {
+  const result = messages.getThread({
+    contacts: CONTACTS,
+    personId: 'p1',
+    db: makeThreadChatDb(),
+    waDb: makeThreadWaDb(),
+    whatsappAvailable: true,
+  });
+
+  assert.equal(result.available, true);
+  assert.equal(result.whatsappAvailable, true);
+  // msg@1050, wa@1150, msg@1250 → interleaved by time, newest last.
+  assert.deepEqual(result.items.map((i) => i.id), ['messages:10', 'whatsapp:20', 'messages:11']);
+  assert.equal(result.items[0].text, 'coffee?');
+});
+
+test('getThread shows Messages only (available, whatsappAvailable:false) when WhatsApp is unavailable', () => {
+  const result = messages.getThread({
+    contacts: CONTACTS,
+    personId: 'p1',
+    db: makeThreadChatDb(),
+    whatsappAvailable: false, // no WhatsApp store / handle
+  });
+
+  assert.equal(result.available, true);
+  assert.equal(result.whatsappAvailable, false);
+  assert.deepEqual(result.items.map((i) => i.source), ['messages', 'messages']);
+});
+
+test('getThread zeroes in on a deep-linked message and returns its focusId', () => {
+  const result = messages.getThread({
+    contacts: CONTACTS,
+    personId: 'p1',
+    db: makeThreadChatDb(),
+    waDb: makeThreadWaDb(),
+    whatsappAvailable: true,
+    chatId: 100,
+    aroundMessageRowId: 11,
+    aroundMacSeconds: 1250,
+  });
+
+  assert.equal(result.focusId, 'messages:11');
+  assert.ok(result.items.some((i) => i.id === 'messages:11'));
+});
+
+test('getThread surfaces a driver (wrong-ABI) error as available:false with driverError', () => {
+  const abiError = {
+    prepare() {
+      const err = new Error('The module was compiled against a different Node.js version using NODE_MODULE_VERSION 148');
+      err.code = 'ERR_DLOPEN_FAILED';
+      throw err;
+    },
+  };
+
+  const result = messages.getThread({ contacts: CONTACTS, personId: 'p1', db: abiError, whatsappAvailable: false });
+
+  assert.equal(result.available, false);
+  assert.ok(result.driverError && result.driverError.includes('NODE_MODULE_VERSION'));
+});
+
 test('search surfaces a driver (wrong-ABI) error as available:false with driverError', () => {
   const abiError = {
     prepare() {
