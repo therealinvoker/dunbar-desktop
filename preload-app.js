@@ -70,6 +70,22 @@ const client = {
 // Install synchronously, before the app bundle evaluates, so db.ts finds it at module-eval time.
 globalThis.__DUNBAR_SQLJS_CLIENT__ = client;
 
+// ── Message content search bridge ────────────────────────────────────────────────────────────────
+// Async (ipcRenderer.invoke, NOT sendSync) because a message scan can be heavy and must never block
+// the sql.js IPC channel above. The app's `messages-bridge.ts` picks this up on web
+// (Platform.OS === 'web' && !!window.__dunbarMessages) to render the "Messages" results section.
+// Main gates it on Full Disk Access and scopes results to the user's own contacts; always resolves
+// (never rejects) so the UI can degrade gracefully.
+globalThis.__dunbarMessages = {
+  search(query, opts) {
+    try {
+      return ipcRenderer.invoke('messages-search', { query, opts: opts || {} });
+    } catch (err) {
+      return Promise.resolve({ available: false, hits: [], error: String(err) });
+    }
+  },
+};
+
 // ── External URL schemes (Text / Call / Email / Maps) ────────────────────────────────────────────
 // The app's "Text" action calls react-native-web's Linking.openURL('sms:…'), which dispatches via
 // `window.open(...)`. Our host embeds the app in a <webview> WITHOUT `allowpopups`, so Chromium drops
