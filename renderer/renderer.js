@@ -265,8 +265,14 @@ function pauseToastTimer(key) {
  *   details?: string[],
  *   dismissAfterMs?: number,
  *   key?: string,
+ *   onClick?: () => void,
+ *   onClose?: () => void,
+ *   closeLabel?: string,
  * }} message  Composed message (see lib/syncNotify.js `composeSyncMessage`). `details` renders one
- *   line per entry under the body — the seam for additional sync reporting.
+ *   line per entry under the body — the seam for additional sync reporting. `onClick` makes the whole
+ *   card activatable (click / Enter / Space) → runs the handler then dismisses (used by the Assistant
+ *   "ready" toast to jump to review). `onClose` overrides what the ✕ does (e.g. cancel a running job
+ *   instead of merely dismissing); `closeLabel` sets its accessible name.
  * @returns {() => void} dismiss handle
  */
 function showToast(message) {
@@ -332,22 +338,50 @@ function showToast(message) {
     const track = document.createElement('div');
     track.className = 'toast-progress toast-progress-track';
     track.setAttribute('role', 'progressbar');
-    track.setAttribute('aria-label', 'Reading your phone’s data');
+    track.setAttribute('aria-label', msg.progressLabel || 'Reading your phone’s data');
     track.setAttribute('aria-valuemin', '0');
     track.setAttribute('aria-valuemax', '100');
     const fill = document.createElement('div');
     fill.className = 'toast-progress-fill';
     track.append(fill);
     content.append(track);
-    applyProgressBar(track, fill, label, msg.progress);
+    applyProgressBar(track, fill, label, msg.progress, msg.describeProgress);
+  }
+
+  // A clickable card (e.g. the Assistant "ready" toast) reads as a button to assistive tech and lands
+  // keyboard focus on the content, so it activates with click / Enter / Space. The ✕ stays a separate
+  // control: a click on it is excluded below so dismissing never also fires the card action.
+  if (typeof msg.onClick === 'function') {
+    el.classList.add('toast--clickable');
+    content.setAttribute('role', 'button');
+    content.setAttribute('tabindex', '0');
+    const activate = () => {
+      msg.onClick();
+      dismissToast(key);
+    };
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('.toast-close')) return;
+      activate();
+    });
+    content.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        activate();
+      }
+    });
   }
 
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'icon-btn toast-close';
-  close.setAttribute('aria-label', `Dismiss: ${msg.title || 'notification'}`);
+  close.setAttribute('aria-label', msg.closeLabel || `Dismiss: ${msg.title || 'notification'}`);
   close.textContent = '✕';
-  close.addEventListener('click', () => dismissToast(key));
+  // `onClose` lets a caller repurpose the ✕ (e.g. cancel a running Discover job); it owns the teardown
+  // (the resulting state change dismisses the toast), so we don't also auto-dismiss here.
+  close.addEventListener('click', () => {
+    if (typeof msg.onClose === 'function') msg.onClose();
+    else dismissToast(key);
+  });
 
   el.append(icon, content, close);
   region.append(el);
@@ -390,21 +424,27 @@ function showSyncToast(message) {
  * the overlay bar and the progress toast so both read identically and stay accessible: a known percent
  * sets the fill width + `aria-valuenow`; an unknown total drops `aria-valuenow` and shows a sweeping
  * indeterminate bar via the `progress--indeterminate` class.
+ *
+ * `describe(percent|null)` is an optional label builder so a non-sync caller (the Assistant Discover
+ * toast) can supply its own copy; it defaults to the phone-sync wording.
  */
-function applyProgressBar(track, fill, label, progress) {
+function applyProgressBar(track, fill, label, progress, describe) {
   if (!track || !fill) return;
   const percent = progress && typeof progress.percent === 'number' ? progress.percent : null;
   const indeterminate = !progress || progress.indeterminate || percent === null;
+  const labelFor = typeof describe === 'function'
+    ? describe
+    : (pct) => (pct === null ? 'Reading your phone’s data…' : `Reading your phone’s data… ${pct}%`);
   if (indeterminate) {
     track.classList.add('progress--indeterminate');
     track.removeAttribute('aria-valuenow');
     fill.style.width = '40%';
-    if (label) label.textContent = 'Reading your phone’s data…';
+    if (label) label.textContent = labelFor(null);
   } else {
     track.classList.remove('progress--indeterminate');
     track.setAttribute('aria-valuenow', String(percent));
     fill.style.width = `${percent}%`;
-    if (label) label.textContent = `Reading your phone’s data… ${percent}%`;
+    if (label) label.textContent = labelFor(percent);
   }
 }
 
@@ -1539,6 +1579,82 @@ const ASSISTANT_PHASE_TITLE = {
   applying: 'Saving your changes…',
 };
 
+// A dedicated, persistent toast slot for the always-visible Discover progress — SEPARATE from the
+// 'assistant' completion/error slot so a finished run's clickable "ready" toast reads as a clean
+// REPLACEMENT (progress fades out, ready appears) rather than mutating the same card. This toast is
+// driven purely from the job snapshot, so it shows regardless of which view (or none) is open, and it
+// rehydrates correctly after a renderer reload while a scan runs in main.
+const ASSISTANT_PROGRESS_TOAST_KEY = 'assistant-progress';
+
+/** Build the progress toast's determinate/indeterminate sub-label from a snapshot — mirrors the copy
+ *  the inline Assistant panel shows (see updateAssistantScanProgress). */
+function describeAssistantProgressLabel(snap) {
+  return (percent) => {
+    const { processed = 0, total = 0 } = snap.counts || {};
+    if (snap.state === 'extracting' && total) {
+      return `${processed.toLocaleString()} of ${total.toLocaleString()} messages`;
+    }
+    if (percent !== null) return `${percent}%`;
+    if (snap.state === 'scanning') return 'Reading your local Messages…';
+    if (snap.state === 'applying') return 'Writing to your Dunbar…';
+    return 'Working…';
+  };
+}
+
+/**
+ * Show/update/dismiss the persistent bottom-right Discover progress toast from a job snapshot. Active
+ * states (scanning/extracting/applying) create or update it IN PLACE (so it doesn't flash each tick);
+ * any terminal/idle state clears it, handing the corner to the completion/error/cancel toast in the
+ * 'assistant' slot. The ✕ cancels the running job (existing IPC) rather than just hiding the card.
+ */
+function updateAssistantProgressToast(snap) {
+  const st = (snap && snap.state) || 'idle';
+  const active = st === 'scanning' || st === 'extracting' || st === 'applying';
+  if (!active) {
+    dismissToast(ASSISTANT_PROGRESS_TOAST_KEY);
+    return;
+  }
+  const title = ASSISTANT_PHASE_TITLE[st] || 'Discovering…';
+  const indeterminate = snap.indeterminate || snap.percent == null;
+  const percent = indeterminate ? null : Math.max(0, Math.min(100, snap.percent));
+  const progress = { indeterminate, percent };
+  const describe = describeAssistantProgressLabel(snap);
+
+  // Update in place when the toast already exists (title can change across phases; bar tracks counts).
+  const existing = liveToasts.get(ASSISTANT_PROGRESS_TOAST_KEY);
+  if (existing && existing.el && existing.el.classList.contains('toast--progress')) {
+    const titleEl = existing.el.querySelector('.toast-title');
+    if (titleEl) titleEl.textContent = title;
+    applyProgressBar(
+      existing.el.querySelector('.toast-progress-track'),
+      existing.el.querySelector('.toast-progress-fill'),
+      existing.el.querySelector('.toast-body'),
+      progress,
+      describe,
+    );
+    return;
+  }
+
+  showToast({
+    kind: 'success',
+    key: ASSISTANT_PROGRESS_TOAST_KEY,
+    title,
+    progressBar: true,
+    progress,
+    describeProgress: describe,
+    progressLabel: 'Discover progress',
+    dismissAfterMs: 0,
+    closeLabel: 'Cancel scan',
+    onClose: () => {
+      window.dunbar.assistantCancelDiscover().catch(() => {});
+      // Drop the progress card at once for a responsive ✕; the resulting idle snapshot would clear it
+      // anyway. Acknowledge with the same calm copy the in-view Cancel button uses.
+      dismissToast(ASSISTANT_PROGRESS_TOAST_KEY);
+      showToast({ key: 'assistant', title: 'Scan cancelled', body: 'You can run Discover again any time.' });
+    },
+  });
+}
+
 /**
  * Master paint for the job snapshot: toggles the idle explainer vs the progress bar vs the review
  * list, and keeps the Discover button in step. Called from the progress subscription AND on view open
@@ -1551,6 +1667,14 @@ function renderAssistantJob(snap) {
   const running = st === 'scanning' || st === 'extracting';
   const applying = st === 'applying';
   const ready = st === 'ready' || st === 'done';
+
+  // Persistent bottom-right progress toast: always driven from the snapshot (this paint runs from the
+  // global progress subscription), so it shows on ANY view and rehydrates after a reload. Arm the
+  // completion toast whenever we OBSERVE the job running this session — that way a reload mid-scan
+  // still gets the "ready" toast on completion, while a fresh load onto an already-finished scan
+  // (rehydrate) does not re-toast.
+  updateAssistantProgressToast(snap);
+  if (running || applying) assistantToastArmed = true;
 
   if (els.assistantResults) els.assistantResults.hidden = st === 'idle';
   // Keep Discover disabled while a job is in flight (re-gated by prereqs otherwise).
@@ -1584,6 +1708,12 @@ function renderAssistantJob(snap) {
     assistantToastArmed = false;
     const review = snap.reviewCount || 0;
     const sum = summarizeAssistantFindings(snap);
+    // Clicking any completion toast jumps to the Assistant view, where the ready snapshot paints the
+    // review list (openAssistant re-reads assistant-job-state → renderAssistantReview). Exposed on the
+    // window by initShell so this module-scope paint can reach the closure.
+    const openReview = () => {
+      if (typeof window.__dunbarOpenAssistant === 'function') window.__dunbarOpenAssistant();
+    };
     if (snap.autoApplied && snap.autoApplied.applied > 0) {
       showToast({
         key: 'assistant',
@@ -1591,6 +1721,7 @@ function renderAssistantJob(snap) {
         body: review > 0
           ? `Applied ${snap.autoApplied.applied} automatically · ${review} ${review === 1 ? 'item needs' : 'items need'} review`
           : `Applied ${snap.autoApplied.applied} automatically`,
+        onClick: openReview,
       });
     } else if (review > 0) {
       // Findings to review. In auto mode with nothing applied, say so plainly (edge state: nothing was
@@ -1602,10 +1733,11 @@ function renderAssistantJob(snap) {
         body: nothingConfident
           ? `Nothing was confident enough to apply automatically — ${review} ${review === 1 ? 'finding is' : 'findings are'} ready to review`
           : `${review} ${review === 1 ? 'finding is' : 'findings are'} ready to review`,
+        onClick: openReview,
       });
     } else if (sum.total > 0) {
       // Findings existed but none need review and none were newly applied → Dunbar already had them all.
-      showToast({ key: 'assistant', title: 'Everything was already saved', body: `Dunbar already had ${sum.total === 1 ? 'this detail' : 'these details'} — nothing new to add.` });
+      showToast({ key: 'assistant', title: 'Everything was already saved', body: `Dunbar already had ${sum.total === 1 ? 'this detail' : 'these details'} — nothing new to add.`, onClick: openReview });
     } else {
       // Truly nothing: distinguish "no messages in the window" from "scanned, found nothing new".
       const scanned = snap.counts && snap.counts.total;
@@ -1613,6 +1745,7 @@ function renderAssistantJob(snap) {
         key: 'assistant',
         title: 'Discover finished',
         body: scanned ? 'No new birthdays or family were found.' : 'No messages to scan in that time window.',
+        onClick: openReview,
       });
     }
   }
