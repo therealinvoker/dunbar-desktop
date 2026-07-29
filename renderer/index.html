@@ -372,11 +372,11 @@
                      the on-device/local + birthdays/family wording so both platforms read the same. -->
                 <h2>Let Dunbar fill in the gaps, on your Mac</h2>
                 <p class="panel-intro">
-                  The Assistant reads your local Messages <strong>on this Mac</strong> using Apple’s
-                  on-device intelligence — nothing is uploaded and no message text ever leaves your
-                  computer. It fills in the little gaps people mention in passing: birthdays, and the
-                  names of partners, kids and family, so Dunbar can remind you about the people who
-                  matter to the people you care about.
+                  The Assistant reads your local Messages and WhatsApp <strong>on this Mac</strong>
+                  using Apple’s on-device intelligence — nothing is uploaded and no message text ever
+                  leaves your computer. It looks for the little things people mention in passing:
+                  birthdays, and the names of partners, kids and family, so Dunbar can remind you
+                  about the people who matter to the people you care about.
                 </p>
               </section>
 
@@ -497,18 +497,19 @@
               </section>
 
               <!-- Request-info card (WS-F): the SAME action as the app's Settings ▸ Assistant entry,
-                   surfaced as a proper card. Title + subtitle mirror settings.tsx verbatim ("Request
-                   info from a circle" / "Ask a circle to share their address, birthday, email or
-                   phone"). The click handler closes THIS chrome view before navigating the embedded
-                   app to /request-info, so the app's SidePanel route isn't left layered behind the
-                   Assistant panel. The app route itself is reused unchanged (no RN changes). -->
+                   surfaced as a proper card. The click handler keeps THIS Assistant chrome view open
+                   and drives the embedded app to its /request-info SidePanel route, lifting the app
+                   <webview> above the Assistant overlay only once the drawer has mounted — so the
+                   drawer is presented OVER the Assistant view and dismissing it reveals the Assistant
+                   again (never the circles board). The app route itself is reused unchanged (no RN
+                   changes); see openAssistantRequestInfo() in renderer.js. -->
               <section class="panel assistant-request-card">
-                <h2>Request info from a circle</h2>
+                <h2>Request information</h2>
                 <p class="panel-intro">Ask a circle to share their address, birthday, email or phone.</p>
                 <div class="assistant-actions">
                   <button id="assistant-request-info" class="btn secondary" type="button"
-                          aria-label="Request info from a circle">
-                    Request info…
+                          aria-label="Request information">
+                    Request information…
                   </button>
                 </div>
               </section>
