@@ -19,7 +19,27 @@
 // so unsigned/dev builds (`npm run pack:mac`, or `dist:mac` on a machine without creds) still
 // succeed — they're just signed-only or unsigned, never notarized.
 
+const fs = require('node:fs');
+const path = require('node:path');
+
 const env = process.env;
+
+// The native MLX runner (native/mlx-runner → mlx-runner) is embedded next to fm-extractor ONLY when
+// it has been built. mlx-swift is a heavy, timeboxed build; keeping this conditional means `dist:mac`
+// still succeeds before the runner exists, and lib/modelProviders/mlx.js degrades to a clear,
+// tested "runner-missing" seam at runtime until the binary ships.
+//
+// scripts/build-mlx-runner.sh stages the binary AND its required resource bundles (chiefly
+// mlx-swift_Cmlx.bundle, which holds default.metallib) into native/mlx-runner/dist/. The whole
+// directory ships together so MLX finds the Metal library relative to the executable.
+const MLX_RUNNER_DIR = path.join(__dirname, 'native', 'mlx-runner', 'dist');
+const hasMlxRunner = (() => {
+  try {
+    return fs.existsSync(path.join(MLX_RUNNER_DIR, 'mlx-runner'));
+  } catch {
+    return false;
+  }
+})();
 
 const hasApiKeyCreds = Boolean(env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER);
 const hasAppleIdCreds = Boolean(env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID);
@@ -109,6 +129,18 @@ module.exports = {
       from: 'native/fm-helper/.build/release/fm-extractor',
       to: 'fm-helper/fm-extractor',
     },
+    // Native MLX runner (native/mlx-runner → mlx-runner) for the 'mlx' provider. Same nested-Mach-O
+    // signing story as fm-extractor. Included ONLY when built (see hasMlxRunner above) so packaging
+    // never fails on a missing timeboxed binary. Spread so it contributes zero entries when absent.
+    // The ENTIRE staged dist/ dir is copied (binary + mlx-swift_Cmlx.bundle + swift-transformers_Hub
+    // .bundle) into Contents/Resources/mlx-runner/, so default.metallib sits next to the executable
+    // and electron-builder signs the nested Mach-O binary with the app's Developer ID.
+    ...(hasMlxRunner
+      ? [{
+        from: 'native/mlx-runner/dist',
+        to: 'mlx-runner',
+      }]
+      : []),
   ],
   mac: {
     category: 'public.app-category.productivity',
