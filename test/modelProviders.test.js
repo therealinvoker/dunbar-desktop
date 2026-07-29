@@ -167,6 +167,93 @@ test('streamJsonl writes one {id,text,is_from_me} line per candidate to stdin', 
   );
 });
 
+// ------------------------------------------------------------------ EPIPE-safe cancel
+// A fake child whose stdin is a real EventEmitter so we can simulate the OS tearing the pipe down
+// under in-flight writes when the child is killed on cancel (the source of the "write EPIPE" bug).
+function makeCancelChild({ writeReturns = true } = {}) {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  const stdin = new EventEmitter();
+  stdin.writable = true;
+  stdin.destroyed = false;
+  stdin.written = '';
+  stdin.writes = 0;
+  stdin.write = (s) => { stdin.writes += 1; stdin.written += s; return writeReturns; };
+  stdin.end = () => { stdin.destroyed = true; };
+  child.stdin = stdin;
+  child.killed = false;
+  child.kill = () => {
+    child.killed = true;
+    // Kill tears down stdin; a pending/next write flush surfaces as an async 'error' (EPIPE) on it.
+    stdin.destroyed = true;
+    stdin.writable = false;
+    queueMicrotask(() => {
+      stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      child.emit('close', null);
+    });
+    return true;
+  };
+  return child;
+}
+
+test('streamJsonl swallows the EPIPE from a child killed mid-write (cancel) — resolves, never throws', async () => {
+  const controller = new AbortController();
+  const child = makeCancelChild({ writeReturns: true });
+  const candidates = Array.from({ length: 5 }, (_, i) => ({ id: String(i), text: `t${i}` }));
+
+  const pending = streamJsonl('/bin/x', ['--jsonl'], candidates, {
+    spawnImpl: () => child,
+    signal: controller.signal,
+  });
+  controller.abort(); // kill the child while its stdin is (about to be) torn down
+
+  const results = await pending; // must RESOLVE (with no-output rows), not reject on EPIPE
+
+  assert.strictEqual(results.length, 5);
+  assert.ok(results.every((r) => r.ok === false && r.error === 'no-output'));
+});
+
+test('streamJsonl stops the write loop promptly on cancel (async iteration aborts, no full flush)', async () => {
+  const controller = new AbortController();
+  const child = makeCancelChild({ writeReturns: false }); // backpressure → the loop awaits between lines
+  const candidates = Array.from({ length: 100 }, (_, i) => ({ id: String(i), text: 't' }));
+
+  const pending = streamJsonl('/bin/x', ['--jsonl'], candidates, {
+    spawnImpl: () => child,
+    signal: controller.signal,
+  });
+  controller.abort(); // cancel after the first (backpressured) write, before the loop drains
+
+  const results = await pending;
+
+  assert.strictEqual(results.length, 100);
+  assert.ok(child.stdin.writes < 100, `writing stopped early on cancel (wrote ${child.stdin.writes}/100)`);
+});
+
+test('streamJsonl never rejects when stdin emits a stray EPIPE during a normal run', async () => {
+  const child = makeFakeChild({
+    lines: [line({ id: '1', ok: true, extraction: { family: [], birthdays: [] } })],
+    autoClose: false,
+  });
+  // Give this fake an EventEmitter stdin so a stray 'error' has a home (mirrors a real child_process).
+  const stdin = new EventEmitter();
+  stdin.writable = true; stdin.destroyed = false;
+  stdin.write = () => true;
+  stdin.end = () => { stdin.destroyed = true; };
+  child.stdin = stdin;
+  const spawnImpl = () => { child.start(); return child; };
+
+  const pending = streamJsonl('/bin/x', ['--jsonl'], [{ id: '1', text: 'a' }], { spawnImpl });
+  // A stray pipe error must be absorbed, not crash the run; the close then resolves the results.
+  stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  queueMicrotask(() => child.emit('close', 0));
+
+  const results = await pending;
+
+  assert.strictEqual(results[0].ok, true);
+});
+
 // ------------------------------------------------------------------ MLX provider
 test('mlx.isAvailable reports weights-missing (downloadable) when weights are absent', async () => {
   const p = providers.getProvider('mlx', {
