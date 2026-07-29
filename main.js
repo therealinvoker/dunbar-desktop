@@ -1090,9 +1090,9 @@ app.whenReady().then(async () => {
     checkpointPath: path.join(app.getPath('userData'), 'assistant-scan.json'),
   });
   try {
-    assistant.resume();
+    assistant.rehydrate();
   } catch (err) {
-    console.warn(`[assistant] resume failed: ${describeError(err)}`);
+    console.warn(`[assistant] rehydrate failed: ${describeError(err)}`);
   }
 
   // Diagnostics for the embedded app <webview>: surface its console + load failures in the terminal,
@@ -1544,6 +1544,11 @@ ipcMain.handle('assistant-job-state', async () => (assistant ? assistant.getStat
 
 // Cancel an in-flight scan/extraction → { cancelled }.
 ipcMain.handle('assistant-cancel-discover', async () => (assistant ? assistant.cancel() : { cancelled: false }));
+
+// Pause an in-flight extraction (feed loop suspends, helper stays alive) → { paused }. Resume
+// continues from where it left off without re-spawning or losing already-found findings → { resumed }.
+ipcMain.handle('assistant-pause-discover', async () => (assistant ? assistant.pause() : { paused: false }));
+ipcMain.handle('assistant-resume-discover', async () => (assistant ? assistant.resume() : { resumed: false }));
 
 // Apply the user's accepted findings via the WS-C write bridge (serialized through the writeQueue).
 // `payload` = { contacts: [{ handle, personId, createAsNew?, newPerson?, acceptedFindingIds,
