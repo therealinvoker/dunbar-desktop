@@ -492,6 +492,38 @@
                 </div>
                 <span id="assistant-discover-hint" class="hint"></span>
               </section>
+
+              <!-- Discover results (WS-E). Hidden until a job starts. Shows a determinate progress
+                   bar while scanning/extracting/applying, then the per-contact review list. The user
+                   can navigate away and back — on return the view rehydrates from assistant-job-state. -->
+              <section class="panel" id="assistant-results" hidden>
+                <!-- Progress: shown while scanning / extracting / applying. -->
+                <div id="assistant-progress-panel" hidden>
+                  <h2 id="assistant-progress-title">Discovering…</h2>
+                  <div class="assistant-progress">
+                    <div class="assistant-progress-bar">
+                      <span id="assistant-scan-progress-fill" class="assistant-progress-fill"></span>
+                    </div>
+                    <span id="assistant-scan-progress-label" class="assistant-field-hint" role="status" aria-live="polite"></span>
+                  </div>
+                  <div class="assistant-actions">
+                    <button id="assistant-cancel-scan" class="btn secondary" type="button">Cancel</button>
+                  </div>
+                </div>
+
+                <!-- Review: the per-contact findings list with smart default-accept. -->
+                <div id="assistant-review-panel" hidden>
+                  <h2>Review what Dunbar found</h2>
+                  <p class="panel-intro" id="assistant-review-summary"></p>
+                  <div id="assistant-review-list" class="assistant-review-list"></div>
+                  <p class="panel-intro" id="assistant-review-empty" hidden>
+                    No new birthdays or family were found in this scan.
+                  </p>
+                  <div class="assistant-actions">
+                    <button id="assistant-clear-scan" class="btn secondary" type="button">Start over</button>
+                  </div>
+                </div>
+              </section>
             </main>
           </div>
         </aside>
