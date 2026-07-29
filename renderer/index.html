@@ -401,20 +401,62 @@
                 </ul>
               </section>
 
-              <!-- Selector scaffolding (WS-A). These persist to the synced `settings` table so a choice
-                   survives relaunch + syncs to the phone, but the actual provider/download logic and the
-                   Discover job are WS-D / WS-E — the controls are inert placeholders until then. -->
+              <!-- Selector scaffolding (WS-A) + live provider logic (WS-D). Selections persist to the
+                   synced `settings` table (survive relaunch + sync to the phone). The Model selector is
+                   now live: Apple FM (default), a one-click-downloadable local MLX model, and a
+                   bring-your-own local OpenAI-compatible endpoint. -->
               <section class="panel">
                 <h2>Assistant settings</h2>
                 <div class="assistant-field">
                   <label for="assistant-model-provider">Model</label>
                   <select id="assistant-model-provider" class="assistant-select">
                     <option value="apple-fm">Apple Intelligence (on-device, default)</option>
-                    <!-- TODO(WS-D): MLX one-click download + BYO local endpoint providers. -->
-                    <option value="mlx" disabled>Local MLX model — coming soon</option>
-                    <option value="byo" disabled>Bring your own local model — coming soon</option>
+                    <option value="mlx">Local MLX model (Llama 3.2 3B — downloadable)</option>
+                    <option value="byo">Bring your own local model (OpenAI-compatible)</option>
                   </select>
-                  <span class="assistant-field-hint">Runs entirely on this Mac. More providers arrive later.</span>
+                  <span class="assistant-field-hint">Runs entirely on this Mac. Pick the built-in on-device model or connect a local one.</span>
+
+                  <!-- MLX one-click download (WS-D): shown only when the MLX provider is selected. The
+                       controls area holds either a Download button or a ✓ ready badge; the progress bar
+                       appears while downloading. Populated by refreshAssistantProviderUi(). -->
+                  <div id="assistant-mlx-status" class="assistant-provider-status" hidden>
+                    <div class="assistant-provider-row">
+                      <span id="assistant-mlx-detail" class="assistant-field-hint"></span>
+                      <div class="assistant-provider-controls" id="assistant-mlx-controls"></div>
+                    </div>
+                    <div id="assistant-mlx-progress" class="assistant-progress" hidden>
+                      <div class="assistant-progress-bar">
+                        <span id="assistant-mlx-progress-fill" class="assistant-progress-fill"></span>
+                      </div>
+                      <span id="assistant-mlx-progress-label" class="assistant-field-hint"></span>
+                    </div>
+                  </div>
+
+                  <!-- BYO local endpoint (WS-D): shown only when the BYO provider is selected. Message
+                       text is NEVER sent to a non-loopback host until the user ticks the trust box. -->
+                  <div id="assistant-byo-config" class="assistant-provider-status" hidden>
+                    <label class="assistant-subfield">
+                      <span>Endpoint URL</span>
+                      <input id="assistant-byo-endpoint" class="assistant-input" type="text"
+                             inputmode="url" spellcheck="false" placeholder="http://127.0.0.1:11434/v1" />
+                    </label>
+                    <label class="assistant-subfield">
+                      <span>Model name</span>
+                      <input id="assistant-byo-model" class="assistant-input" type="text"
+                             spellcheck="false" placeholder="llama3.2" />
+                    </label>
+                    <div class="assistant-provider-row">
+                      <span id="assistant-byo-detail" class="assistant-field-hint"></span>
+                      <button id="assistant-byo-test" class="btn secondary" type="button">Test connection</button>
+                    </div>
+                    <div id="assistant-byo-warning" class="assistant-warning" hidden>
+                      <span id="assistant-byo-warning-text"></span>
+                      <label class="assistant-confirm">
+                        <input id="assistant-byo-allow" type="checkbox" />
+                        I trust this endpoint and allow Dunbar to send message text to it.
+                      </label>
+                    </div>
+                  </div>
                 </div>
                 <div class="assistant-field">
                   <label for="assistant-review-mode">When findings are ready</label>

@@ -1,0 +1,197 @@
+import Foundation
+import MLXLLM
+import MLXLMCommon
+
+// Minimal MLX family/birthday extractor — the bundled runtime for the 'mlx' provider. It mirrors the
+// Apple FM `fm-extractor`: one message-chunk in, one JSON line out, so lib/modelProviders/jsonlStream
+// can drive both identically.
+//
+// Modes:
+//   mlx-runner --model <dir> --jsonl        -> each stdin line {"id","text"} -> one JSON line out
+//   mlx-runner --model <dir> --text "..."   -> single extraction JSON to stdout
+//
+// Design (matches run_mlx.py, the validated spike):
+//   * loads the local MLX model directory ONCE (no network — weights are pre-downloaded).
+//   * same system + few-shot prompt asking for strict JSON.
+//   * tolerant JSON extraction (brace-match) then re-emitted in the guard-expected shape.
+//   * stdout is a clean JSON protocol; all logs/timings go to stderr.
+
+func err(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
+
+// MARK: - Prompt (behaviorally identical to run_mlx.py / the BYO provider)
+
+let systemPrompt = """
+You extract family information from a short chat message. Return ONLY JSON with this exact shape: \
+{"family":[{"name":str,"relationship":str,"birthday":str|null}],"birthdays":[{"person":str,"date":str}]}. \
+relationship is like wife, husband, son, daughter, mom, dad, brother, sister. Copy names EXACTLY as \
+written. Put a birthday in 'birthdays' (and on the family member if known). Use a date string like \
+'March 3'. Extract ONLY what is stated; never invent names or dates. If nothing relevant, use empty \
+arrays. No prose, no markdown, JSON only.
+"""
+let fewshotIn = "my wife Sarah's birthday is March 3rd, and our son Leo just turned 2"
+let fewshotOut = "{\"family\":[{\"name\":\"Sarah\",\"relationship\":\"wife\",\"birthday\":\"March 3\"},{\"name\":\"Leo\",\"relationship\":\"son\",\"birthday\":null}],\"birthdays\":[{\"person\":\"Sarah\",\"date\":\"March 3\"}]}"
+
+func buildPrompt(_ text: String) -> String {
+    "\(systemPrompt)\n\nExample message:\n\(fewshotIn)\nJSON:\n\(fewshotOut)\n\nMessage:\n\(text)\nJSON:\n"
+}
+
+// MARK: - Output structs (stable JSON protocol)
+
+struct FamilyOut: Codable { var name: String; var relationship: String; var birthday: String? }
+struct BirthdayOut: Codable { var person: String; var date: String }
+struct ExtractionOut: Codable { var family: [FamilyOut]; var birthdays: [BirthdayOut] }
+struct ResultLine: Codable { var id: String; var ok: Bool; var extraction: ExtractionOut?; var error: String?; var ms: Double? }
+struct InputLine: Codable { var id: String; var text: String }
+
+func encodeJSONLine<T: Encodable>(_ value: T) -> String {
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.withoutEscapingSlashes]
+    guard let data = try? enc.encode(value), let s = String(data: data, encoding: .utf8) else { return "{}" }
+    return s
+}
+
+// MARK: - Tolerant JSON extraction (mirrors run_mlx.py extract_json)
+
+func extractExtraction(from raw: String) -> ExtractionOut? {
+    var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    // strip ``` fences
+    if t.hasPrefix("```") {
+        t = t.replacingOccurrences(of: "```json", with: "").replacingOccurrences(of: "```", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    guard let start = t.firstIndex(of: "{") else { return nil }
+    var depth = 0
+    var end: String.Index?
+    var i = start
+    while i < t.endIndex {
+        let c = t[i]
+        if c == "{" { depth += 1 } else if c == "}" {
+            depth -= 1
+            if depth == 0 { end = i; break }
+        }
+        i = t.index(after: i)
+    }
+    guard let e = end else { return nil }
+    let frag = String(t[start...e])
+    guard let data = frag.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+
+    let famRaw = obj["family"] as? [[String: Any]] ?? []
+    let bdRaw = obj["birthdays"] as? [[String: Any]] ?? []
+    let family = famRaw.map { f in
+        FamilyOut(
+            name: (f["name"] as? String) ?? "",
+            relationship: (f["relationship"] as? String) ?? "",
+            birthday: f["birthday"] as? String
+        )
+    }
+    let birthdays = bdRaw.map { b in
+        BirthdayOut(person: (b["person"] as? String) ?? "", date: (b["date"] as? String) ?? "")
+    }
+    return ExtractionOut(family: family, birthdays: birthdays)
+}
+
+// MARK: - Arg parsing
+
+func parseArgs() -> (model: String?, jsonl: Bool, text: String?) {
+    var model: String?
+    var jsonl = false
+    var text: String?
+    var it = CommandLine.arguments.dropFirst().makeIterator()
+    while let a = it.next() {
+        switch a {
+        case "--model": model = it.next()
+        case "--jsonl": jsonl = true
+        case "--text": text = it.next()
+        default: break
+        }
+    }
+    return (model, jsonl, text)
+}
+
+// MARK: - Main
+
+@main
+struct Main {
+    static func main() async {
+        let (modelPath, jsonl, argText) = parseArgs()
+        guard let modelPath, !modelPath.isEmpty else {
+            err("error: --model <dir> is required")
+            exit(2)
+        }
+
+        err("[mlx] loading model from \(modelPath)")
+        let t0 = Date()
+        let container: ModelContainer
+        do {
+            container = try await LLMModelFactory.shared.loadContainer(
+                configuration: ModelConfiguration(directory: URL(fileURLWithPath: modelPath))
+            )
+        } catch {
+            err("error: failed to load model at \(modelPath): \(error)")
+            exit(1)
+        }
+        err("[mlx] loaded model in \(String(format: "%.1f", Date().timeIntervalSince(t0)))s")
+
+        let params = GenerateParameters(temperature: 0.0)
+
+        func extractOne(_ text: String) async -> (ExtractionOut?, Double, Double) {
+            let c0 = Date()
+            do {
+                let result = try await container.perform { context in
+                    let input = try await context.processor.prepare(
+                        input: UserInput(messages: [
+                            ["role": "system", "content": systemPrompt],
+                            ["role": "user", "content": buildPrompt(text)],
+                        ])
+                    )
+                    return try MLXLMCommon.generate(
+                        input: input, parameters: params, context: context
+                    ) { tokens in tokens.count >= 256 ? .stop : .more }
+                }
+                let ms = Date().timeIntervalSince(c0) * 1000
+                return (extractExtraction(from: result.output), ms, result.tokensPerSecond)
+            } catch {
+                err("[mlx] generate failed: \(error)")
+                return (nil, Date().timeIntervalSince(c0) * 1000, 0)
+            }
+        }
+
+        if jsonl {
+            err("[mlx] processing JSONL from stdin")
+            var processed = 0
+            let runStart = Date()
+            while let line = readLine(strippingNewline: true) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { continue }
+                guard let data = trimmed.data(using: .utf8),
+                      let input = try? JSONDecoder().decode(InputLine.self, from: data) else {
+                    err("[mlx] skipping unparseable input line")
+                    continue
+                }
+                processed += 1
+                let (extraction, ms, _) = await extractOne(input.text)
+                let out = extraction != nil
+                    ? ResultLine(id: input.id, ok: true, extraction: extraction, error: nil, ms: ms)
+                    : ResultLine(id: input.id, ok: false, extraction: nil, error: "unparseable", ms: ms)
+                print(encodeJSONLine(out))
+                fflush(stdout)
+            }
+            err("[mlx] done: \(processed) chunks in \(String(format: "%.1f", Date().timeIntervalSince(runStart)))s")
+            return
+        }
+
+        // Single-text mode (smoke test).
+        let text = argText ?? String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            err("error: no input text (use --text or --jsonl)")
+            exit(2)
+        }
+        let (extraction, ms, tps) = await extractOne(text)
+        err("[mlx] \(String(format: "%.1f", tps)) tok/s")
+        let out = extraction != nil
+            ? ResultLine(id: "0", ok: true, extraction: extraction, error: nil, ms: ms)
+            : ResultLine(id: "0", ok: false, extraction: nil, error: "unparseable", ms: ms)
+        print(encodeJSONLine(out))
+    }
+}

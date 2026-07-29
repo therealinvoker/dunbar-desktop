@@ -1284,6 +1284,104 @@ body {
   color: var(--c-muted);
 }
 
+/* Provider sub-panel (WS-D): the MLX download row / BYO endpoint config, shown under the Model
+   selector only for the matching provider. Indented slightly so it reads as belonging to the field. */
+.assistant-provider-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin-top: var(--space-xs);
+  padding: var(--space-md);
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+}
+
+.assistant-provider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+}
+
+.assistant-provider-controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.assistant-provider-controls .badge.ok {
+  color: var(--c-sage-ink);
+}
+
+/* Determinate download progress bar (reuses the sync-progress visual language). */
+.assistant-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.assistant-progress-bar {
+  width: 100%;
+  height: 6px;
+  background: var(--c-border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.assistant-progress-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--c-accent);
+  border-radius: 999px;
+  transition: width 160ms ease;
+}
+
+/* BYO endpoint / model text fields: label over a full-width input. */
+.assistant-subfield {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  font-size: 12.5px;
+  color: var(--c-muted);
+}
+
+.assistant-input {
+  width: 100%;
+  background: var(--c-surface);
+  color: var(--c-ink);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  padding: 8px var(--space-md);
+  font: 14px/1.4 var(--font-sans);
+}
+
+.assistant-input:focus {
+  outline: none;
+  border-color: var(--c-accent-soft);
+}
+
+/* Non-loopback egress warning: a tinted callout with an explicit trust checkbox. */
+.assistant-warning {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--c-accent);
+  border-radius: var(--radius-sm);
+  color: var(--c-ink);
+  font-size: 12.5px;
+}
+
+.assistant-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  color: var(--c-muted);
+}
+
 /* Action row: Discover (primary, gated) beside Request info (secondary). */
 .assistant-actions {
   display: flex;

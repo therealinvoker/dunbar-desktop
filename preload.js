@@ -50,6 +50,33 @@ contextBridge.exposeInMainWorld('dunbar', {
    */
   assistantSetSettings: (entries) => ipcRenderer.invoke('assistant-set-settings', entries),
 
+  /**
+   * Assistant (WS-D): check a model provider's availability → the provider's
+   * { available, reason, detail, ...extra } shape. `overrides` lets the UI probe a just-typed (unsaved)
+   * BYO endpoint/model or pass a one-shot non-loopback confirm. Never throws.
+   */
+  assistantCheckProvider: (id, overrides) => ipcRenderer.invoke('assistant-check-provider', id, overrides),
+
+  /**
+   * Assistant (WS-D): start the one-click MLX weights download (resumable + checksum-pinned) →
+   * { ok } / { ok:false, error, cancelled? }. Progress arrives via onAssistantDownloadProgress.
+   */
+  assistantDownloadModel: (id) => ipcRenderer.invoke('assistant-download-model', id),
+
+  /** Assistant (WS-D): cancel an in-flight model download (partial kept for resume) → { cancelled }. */
+  assistantCancelDownload: () => ipcRenderer.invoke('assistant-cancel-download'),
+
+  /**
+   * Assistant (WS-D): subscribe to MLX download progress. Fires
+   * `{ id, phase, file?, received, total, percent, error? }` (phase: downloading|done|cancelled|error).
+   * Returns an unsubscribe function.
+   */
+  onAssistantDownloadProgress: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('assistant-download-progress', listener);
+    return () => ipcRenderer.removeListener('assistant-download-progress', listener);
+  },
+
   /** Run the pipeline + start the handoff → { rows, people, perSource, deepLink, qrDataUrl, ... }. */
   syncToPhone: (payload) => ipcRenderer.invoke('sync-to-phone', payload),
 

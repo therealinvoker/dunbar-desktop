@@ -20,9 +20,10 @@
     "version:sync": "node scripts/sync-version.mjs",
     "version:check": "node scripts/sync-version.mjs --check",
     "build:fm-helper": "bash scripts/build-fm-helper.sh",
-    "prepack:mac": "node scripts/sync-version.mjs && node scripts/generate-theme.js && bash scripts/build-fm-helper.sh",
+    "build:mlx-runner": "bash scripts/build-mlx-runner.sh",
+    "prepack:mac": "node scripts/sync-version.mjs && node scripts/generate-theme.js && bash scripts/build-fm-helper.sh && (bash scripts/build-mlx-runner.sh || echo '[prepack] mlx-runner build skipped/failed — packaging without the MLX runner')",
     "pack:mac": "electron-builder --dir --config electron-builder.cjs",
-    "predist:mac": "node scripts/sync-version.mjs && node scripts/generate-theme.js && bash scripts/build-fm-helper.sh",
+    "predist:mac": "node scripts/sync-version.mjs && node scripts/generate-theme.js && bash scripts/build-fm-helper.sh && (bash scripts/build-mlx-runner.sh || echo '[predist] mlx-runner build skipped/failed — packaging without the MLX runner')",
     "dist:mac": "electron-builder --config electron-builder.cjs",
     "test": "node --test \"test/*.test.js\""
   },

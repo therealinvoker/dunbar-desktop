@@ -1,0 +1,234 @@
+'use strict';
+
+// Unit tests for the model-provider abstraction (lib/modelProviders): the registry contract, the
+// Apple FM streaming JSONL reader, the shared jsonlStream ordering guarantee, and the MLX
+// availability gates + runner seam. No real binaries are spawned — child_process is injected.
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fsp = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+
+const providers = require('../lib/modelProviders');
+const mlx = require('../lib/modelProviders/mlx');
+const { streamJsonl } = require('../lib/modelProviders/jsonlStream');
+
+// A fake child that emits pre-programmed stdout `lines` (optionally split into `chunks` pieces to
+// exercise the newline buffer), captures stdin, and closes. `emitError` simulates a spawn failure.
+function makeFakeChild({ lines = [], emitError = null, autoClose = true, chunks = 1 } = {}) {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdinData = '';
+  child.stdin = { write(s) { child.stdinData += s; }, end() {} };
+  child.killed = false;
+  child.kill = () => { child.killed = true; queueMicrotask(() => child.emit('close', null)); return true; };
+  child.start = () => {
+    queueMicrotask(() => {
+      if (emitError) { child.emit('error', emitError); return; }
+      const blob = lines.join('');
+      const size = Math.max(1, Math.ceil(blob.length / chunks));
+      for (let i = 0; i < blob.length; i += size) {
+        child.stdout.emit('data', Buffer.from(blob.slice(i, i + size)));
+      }
+      if (autoClose) child.emit('close', 0);
+    });
+  };
+  return child;
+}
+
+function fakeSpawn(opts) {
+  return () => { const c = makeFakeChild(opts); c.start(); return c; };
+}
+
+const line = (obj) => `${JSON.stringify(obj)}\n`;
+
+// ------------------------------------------------------------------ registry
+test('registry exposes the three provider ids and a default', () => {
+  assert.deepStrictEqual(providers.PROVIDER_IDS, ['apple-fm', 'mlx', 'byo']);
+  assert.strictEqual(providers.DEFAULT_PROVIDER_ID, 'apple-fm');
+  assert.strictEqual(providers.isProviderId('mlx'), true);
+  assert.strictEqual(providers.isProviderId('nope'), false);
+});
+
+test('getProvider returns a contract-conforming instance for each id', () => {
+  for (const id of providers.PROVIDER_IDS) {
+    const p = providers.getProvider(id, {});
+    assert.strictEqual(p.id, id);
+    assert.strictEqual(typeof p.isAvailable, 'function');
+    assert.strictEqual(typeof p.extract, 'function');
+  }
+});
+
+test('getProvider throws on an unknown id', () => {
+  assert.throws(() => providers.getProvider('bogus'), /Unknown model provider 'bogus'/);
+});
+
+// ------------------------------------------------------------------ Apple FM provider
+test('appleFm.isAvailable passes through the fmHelper availability shape', async () => {
+  const p = providers.getProvider('apple-fm', {
+    checkAvailability: async () => ({ available: true, reason: null, detail: 'ready', enableSteps: null }),
+  });
+
+  const avail = await p.isAvailable();
+
+  assert.strictEqual(avail.available, true);
+  assert.strictEqual(avail.detail, 'ready');
+});
+
+test('appleFm.extract streams one guard-shaped result per candidate, in input order', async () => {
+  const candidates = [
+    { id: '1', text: "my wife Sarah's birthday is March 3" },
+    { id: '2', text: 'nothing relevant here' },
+  ];
+  const p = providers.getProvider('apple-fm', {
+    binaryPath: __filename,
+    spawnImpl: fakeSpawn({
+      chunks: 3, // split output across data events to exercise the newline buffer
+      lines: [
+        line({ id: '1', ok: true, extraction: { family: [{ name: 'Sarah', relationship: 'wife', birthday: 'March 3' }], birthdays: [] }, ms: 12 }),
+        line({ id: '2', ok: true, extraction: { family: [], birthdays: [] }, ms: 4 }),
+      ],
+    }),
+  });
+  const progress = [];
+
+  const results = await p.extract(candidates, { onProgress: (x) => progress.push(x) });
+
+  assert.strictEqual(results.length, 2);
+  assert.deepStrictEqual(results.map((r) => r.id), ['1', '2']);
+  assert.strictEqual(results[0].ok, true);
+  assert.deepStrictEqual(results[0].extraction.family[0], { name: 'Sarah', relationship: 'wife', birthday: 'March 3' });
+  assert.ok(Array.isArray(results[0].extraction.birthdays));
+  assert.strictEqual(progress.length, 2);
+  assert.strictEqual(progress[1].processed, 2);
+  assert.strictEqual(progress[1].total, 2);
+});
+
+test('appleFm.extract fills missing candidate lines with ok:false / no-output', async () => {
+  const candidates = [{ id: '1', text: 'a' }, { id: '2', text: 'b' }];
+  const p = providers.getProvider('apple-fm', {
+    binaryPath: __filename,
+    spawnImpl: fakeSpawn({ lines: [line({ id: '2', ok: true, extraction: { family: [], birthdays: [] } })] }),
+  });
+
+  const results = await p.extract(candidates);
+
+  assert.strictEqual(results[0].ok, false);
+  assert.strictEqual(results[0].error, 'no-output');
+  assert.strictEqual(results[1].ok, true);
+});
+
+test('appleFm.extract returns [] for no candidates without spawning', async () => {
+  let spawned = false;
+  const p = providers.getProvider('apple-fm', { binaryPath: __filename, spawnImpl: () => { spawned = true; } });
+
+  const results = await p.extract([]);
+
+  assert.deepStrictEqual(results, []);
+  assert.strictEqual(spawned, false);
+});
+
+// ------------------------------------------------------------------ shared streamer
+test('streamJsonl rejects when the child fails to spawn', async () => {
+  await assert.rejects(
+    () => streamJsonl('/bin/x', ['--jsonl'], [{ id: '1', text: 'a' }], { spawnImpl: fakeSpawn({ emitError: new Error('ENOENT') }) }),
+    /ENOENT/,
+  );
+});
+
+test('streamJsonl writes one {id,text} line per candidate to stdin', async () => {
+  let captured = null;
+  const spawnImpl = () => {
+    const c = makeFakeChild({ lines: [line({ id: '1', ok: true, extraction: { family: [], birthdays: [] } })] });
+    const origEnd = c.stdin.end;
+    c.stdin.end = () => { captured = c.stdinData; origEnd(); };
+    c.start();
+    return c;
+  };
+
+  await streamJsonl('/bin/x', ['--jsonl'], [{ id: '1', text: 'hello' }], { spawnImpl });
+
+  assert.strictEqual(captured, `${JSON.stringify({ id: '1', text: 'hello' })}\n`);
+});
+
+// ------------------------------------------------------------------ MLX provider
+test('mlx.isAvailable reports weights-missing (downloadable) when weights are absent', async () => {
+  const p = providers.getProvider('mlx', {
+    modelDir: '/tmp/nope',
+    runnerPath: __filename,
+    isModelDownloaded: async () => false,
+  });
+
+  const avail = await p.isAvailable();
+
+  assert.strictEqual(avail.available, false);
+  assert.strictEqual(avail.reason, 'weights-missing');
+  assert.strictEqual(avail.downloadable, true);
+});
+
+test('mlx.isAvailable reports runner-missing when weights exist but the runner is absent', async () => {
+  const p = providers.getProvider('mlx', {
+    modelDir: '/tmp/present',
+    runnerPath: '/no/such/mlx-runner',
+    isModelDownloaded: async () => true,
+  });
+
+  const avail = await p.isAvailable();
+
+  assert.strictEqual(avail.available, false);
+  assert.strictEqual(avail.reason, 'runner-missing');
+  assert.strictEqual(avail.downloadable, false);
+});
+
+test('mlx.isAvailable is available when both weights and runner are present', async () => {
+  const p = providers.getProvider('mlx', {
+    modelDir: '/tmp/present',
+    runnerPath: __filename,
+    isModelDownloaded: async () => true,
+  });
+
+  const avail = await p.isAvailable();
+
+  assert.strictEqual(avail.available, true);
+  assert.strictEqual(avail.weightsPresent, true);
+  assert.strictEqual(avail.runnerPresent, true);
+});
+
+test('mlx.extract throws a clear error when weights are missing', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dunbar-mlx-x-'));
+  const p = providers.getProvider('mlx', { modelDir: dir, runnerPath: __filename });
+
+  await assert.rejects(() => p.extract([{ id: '1', text: 'a' }]), /weights are not present/);
+});
+
+test('mlx.extract throws the documented runner-seam error when the runner is missing', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dunbar-mlx-y-'));
+  await fsp.writeFile(path.join(dir, 'config.json'), '{}');
+  const p = providers.getProvider('mlx', { modelDir: dir, runnerPath: '/no/such/mlx-runner' });
+
+  await assert.rejects(() => p.extract([{ id: '1', text: 'a' }]), /MLX runner not found/);
+});
+
+test('mlx.extract streams through the runner when both weights and runner are present', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dunbar-mlx-z-'));
+  await fsp.writeFile(path.join(dir, 'config.json'), '{}');
+  const p = providers.getProvider('mlx', {
+    modelDir: dir,
+    runnerPath: __filename, // exists → passes the fileExists gate
+    spawnImpl: fakeSpawn({ lines: [line({ id: '1', ok: true, extraction: { family: [{ name: 'Amy', relationship: 'sister' }], birthdays: [] } })] }),
+  });
+
+  const results = await p.extract([{ id: '1', text: 'my sister Amy' }]);
+
+  assert.strictEqual(results[0].ok, true);
+  assert.strictEqual(results[0].extraction.family[0].name, 'Amy');
+});
+
+test('mlx resolveRunnerPath points at the staged dev runner when not packaged', () => {
+  const resolved = mlx.resolveRunnerPath({ packaged: false });
+
+  assert.ok(resolved.endsWith(path.join('native', 'mlx-runner', 'dist', 'mlx-runner')));
+});

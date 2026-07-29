@@ -35,6 +35,8 @@ const {
 } = require('./lib/fda');
 const appdb = require('./lib/appdb');
 const fmHelper = require('./lib/fmHelper');
+const modelProviders = require('./lib/modelProviders');
+const modelDownload = require('./lib/modelDownload');
 const messages = require('./lib/messages');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
@@ -1370,6 +1372,100 @@ ipcMain.handle('assistant-open-ai-settings', async () => {
     }
   }
   return { opened: false, url: null };
+});
+
+// ── Assistant model providers (WS-D) ───────────────────────────────────────────────────────────
+// Additive IPC over the WS-A settings surface: check a provider's availability, one-click download
+// the MLX weights (with progress), and cancel an in-flight download. Guards + extraction (WS-E) run
+// downstream unchanged regardless of provider. Persisted BYO config lives in the synced `settings`.
+const ASSISTANT_BYO_ENDPOINT_KEY = 'assistant_byo_endpoint';
+const ASSISTANT_BYO_MODEL_KEY = 'assistant_byo_model';
+const ASSISTANT_BYO_ALLOW_NONLOOPBACK_KEY = 'assistant_byo_allow_nonloopback';
+
+/**
+ * Build the per-provider config from persisted settings (+ any transient overrides the renderer
+ * passes, e.g. a just-typed BYO endpoint before it's saved, or a one-shot non-loopback confirm).
+ * MLX weights live under app.getPath('userData')/models/<id>.
+ */
+function buildProviderConfig(id, overrides = {}) {
+  if (id === 'mlx') {
+    return { modelDir: modelDownload.modelDir(app.getPath('userData')) };
+  }
+  if (id === 'byo') {
+    return {
+      endpoint: overrides.endpoint != null ? overrides.endpoint : (appdb.getSetting(ASSISTANT_BYO_ENDPOINT_KEY) || ''),
+      model: overrides.model != null ? overrides.model : (appdb.getSetting(ASSISTANT_BYO_MODEL_KEY) || ''),
+      allowNonLoopback: overrides.allowNonLoopback != null
+        ? Boolean(overrides.allowNonLoopback)
+        : appdb.getSetting(ASSISTANT_BYO_ALLOW_NONLOOPBACK_KEY) === 'true',
+    };
+  }
+  return {};
+}
+
+// Availability probe for a specific provider → the provider's { available, reason, detail, ...extra }
+// shape (MLX adds weightsPresent/runnerPresent/downloadable; BYO adds host/requiresConfirm). Always
+// resolves (never throws): an unknown id or an internal failure maps to available:false.
+ipcMain.handle('assistant-check-provider', async (_event, id, overrides = {}) => {
+  try {
+    if (!modelProviders.isProviderId(id)) {
+      return { available: false, reason: 'unknown-provider', detail: `Unknown provider '${id}'.` };
+    }
+    const provider = modelProviders.getProvider(id, buildProviderConfig(id, overrides || {}));
+    return await provider.isAvailable();
+  } catch (err) {
+    return { available: false, reason: 'check-failed', detail: describeError(err) };
+  }
+});
+
+// One in-flight MLX download at a time, tracked so `assistant-cancel-download` can abort it.
+let activeDownload = null; // { id, controller }
+
+/** Push throttled download progress to the renderer (mirrors pushSyncProgress). */
+function pushAssistantDownloadProgress(progress) {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('assistant-download-progress', progress);
+  } catch (err) {
+    console.warn(`[assistant] download progress dispatch failed: ${describeError(err)}`);
+  }
+}
+
+// Start a one-click MLX weights download to userData/models/<id> (resumable + checksum-pinned).
+// Emits `assistant-download-progress` events throughout and resolves { ok } / { ok:false, error }.
+// Only 'mlx' is downloadable; other providers return a clear error.
+ipcMain.handle('assistant-download-model', async (_event, id) => {
+  if (id !== 'mlx') return { ok: false, error: `Provider '${id}' has no downloadable weights.` };
+  if (activeDownload) return { ok: false, error: 'A model download is already in progress.' };
+
+  const controller = new AbortController();
+  activeDownload = { id, controller };
+  const destDir = modelDownload.modelDir(app.getPath('userData'));
+  try {
+    await modelDownload.downloadModel({
+      destDir,
+      signal: controller.signal,
+      onProgress: (p) => pushAssistantDownloadProgress({ id, ...p }),
+    });
+    pushAssistantDownloadProgress({ id, phase: 'done', percent: 100 });
+    return { ok: true, dir: destDir };
+  } catch (err) {
+    const cancelled = controller.signal.aborted;
+    pushAssistantDownloadProgress({ id, phase: cancelled ? 'cancelled' : 'error', error: describeError(err) });
+    return { ok: false, error: describeError(err), cancelled };
+  } finally {
+    activeDownload = null;
+  }
+});
+
+// Cancel the in-flight MLX download (if any). The partial `.part` is kept on disk so a later retry
+// resumes rather than restarting. Returns { cancelled }.
+ipcMain.handle('assistant-cancel-download', async () => {
+  if (activeDownload) {
+    activeDownload.controller.abort();
+    return { cancelled: true };
+  }
+  return { cancelled: false };
 });
 
 // Run the Phase-1 pipeline for the enabled sources and start the LAN handoff. Returns the counts +
