@@ -34,6 +34,7 @@ const {
   probeFullDiskAccess,
 } = require('./lib/fda');
 const appdb = require('./lib/appdb');
+const messages = require('./lib/messages');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
@@ -1362,6 +1363,21 @@ ipcMain.handle('open-export-url', async (_event, platform) => {
 ipcMain.handle('import-contacts', async () => {
   const { csv, count } = helper.buildContactsCsv();
   return { csv, count };
+});
+
+// Query-time message CONTENT search, scoped to the user's own contacts (incl. group chats). The
+// renderer's app-view calls this via `window.__dunbarMessages.search(query, opts)` when the
+// "Search all contacts" box is non-empty. Full-Disk-Access-gated exactly like the DB sources: with
+// no FDA we return `available:false, needsFullDiskAccess:true` (no chat.db read attempted). The
+// contact scope comes from the app DB (people + Part-A contact_points) via appdb.listContactsForSearch;
+// the heavy scan + attributedBody decode live in the reused helper reader (lib/messages → dunbar-app).
+ipcMain.handle('messages-search', async (_event, params = {}) => {
+  const fda = probeFullDiskAccess();
+  if (!fda.granted) return { available: false, hits: [], needsFullDiskAccess: true };
+  const query = typeof params.query === 'string' ? params.query : '';
+  const opts = params.opts || {};
+  const contacts = appdb.listContactsForSearch();
+  return messages.search({ query, contacts, ...opts });
 });
 
 // Provider presets (Gmail/iCloud/Outlook) for the Email connect form: host/port/secure only — never
