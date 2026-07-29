@@ -65,7 +65,8 @@
              data-route. The nav click handler branches on data-view → openAssistant()/closeAssistant()
              (mirrors the Connect/Sync overlays) rather than navigating the app <webview>. Placed
              directly BEFORE Settings. -->
-        <button class="navtab" type="button" data-view="assistant" aria-label="Assistant">
+        <button class="navtab" type="button" data-view="assistant" aria-label="Assistant"
+                aria-haspopup="dialog" aria-expanded="false" aria-controls="view-assistant">
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
             <path
               d="M10 2.2l1.8 4.1 4.1 1.8-4.1 1.8L10 14l-1.8-4.1L4.1 8.1l4.1-1.8L10 2.2z"
@@ -365,12 +366,16 @@
           <div class="overlay-body">
             <main class="app">
               <section class="panel">
-                <h2>Find birthdays &amp; family, on your Mac</h2>
+                <!-- Explainer copy is aligned with the mobile assistant intro (dunbar-app
+                     src/lib/assistant-intro.ts → ASSISTANT_INTRO_TITLE "Let Dunbar’s assistant fill
+                     in the gaps"): the shared "fill in the gaps" framing, kept desktop-specific with
+                     the on-device/local + birthdays/family wording so both platforms read the same. -->
+                <h2>Let Dunbar fill in the gaps, on your Mac</h2>
                 <p class="panel-intro">
                   The Assistant reads your local Messages <strong>on this Mac</strong> using Apple’s
                   on-device intelligence — nothing is uploaded and no message text ever leaves your
-                  computer. It looks for the little things people mention in passing: birthdays, and
-                  the names of partners, kids and family, so Dunbar can remind you about the people who
+                  computer. It fills in the little gaps people mention in passing: birthdays, and the
+                  names of partners, kids and family, so Dunbar can remind you about the people who
                   matter to the people you care about.
                 </p>
               </section>
@@ -479,29 +484,54 @@
               </section>
 
               <!-- Actions. Discover is DISABLED until both requirements are met (Apple Intelligence
-                   available AND Full Disk Access granted); its click handler is a WS-E seam (no-op for
-                   now). Request info reuses the app's existing /request-info route. -->
+                   available AND Full Disk Access granted). aria-describedby ties the gating hint to
+                   the button so assistive tech announces WHY it's disabled. -->
               <section class="panel">
                 <div class="assistant-actions">
-                  <button id="assistant-discover" class="btn primary" type="button" disabled>
+                  <button id="assistant-discover" class="btn primary" type="button" disabled
+                          aria-describedby="assistant-discover-hint">
                     Discover relationships
-                  </button>
-                  <button id="assistant-request-info" class="btn secondary" type="button">
-                    Request info from a circle
                   </button>
                 </div>
                 <span id="assistant-discover-hint" class="hint"></span>
+              </section>
+
+              <!-- Request-info card (WS-F): the SAME action as the app's Settings ▸ Assistant entry,
+                   surfaced as a proper card. Title + subtitle mirror settings.tsx verbatim ("Request
+                   info from a circle" / "Ask a circle to share their address, birthday, email or
+                   phone"). The click handler closes THIS chrome view before navigating the embedded
+                   app to /request-info, so the app's SidePanel route isn't left layered behind the
+                   Assistant panel. The app route itself is reused unchanged (no RN changes). -->
+              <section class="panel assistant-request-card">
+                <h2>Request info from a circle</h2>
+                <p class="panel-intro">Ask a circle to share their address, birthday, email or phone.</p>
+                <div class="assistant-actions">
+                  <button id="assistant-request-info" class="btn secondary" type="button"
+                          aria-label="Request info from a circle">
+                    Request info…
+                  </button>
+                </div>
               </section>
 
               <!-- Discover results (WS-E). Hidden until a job starts. Shows a determinate progress
                    bar while scanning/extracting/applying, then the per-contact review list. The user
                    can navigate away and back — on return the view rehydrates from assistant-job-state. -->
               <section class="panel" id="assistant-results" hidden>
-                <!-- Progress: shown while scanning / extracting / applying. -->
+                <!-- Progress: shown while scanning / extracting / applying. The bar carries
+                     role="progressbar" (mirroring the Sync overlay's transfer bar) so assistive tech
+                     reads the percentage; the status line below is a polite live region announcing the
+                     phase + message counts as they change. -->
                 <div id="assistant-progress-panel" hidden>
                   <h2 id="assistant-progress-title">Discovering…</h2>
                   <div class="assistant-progress">
-                    <div class="assistant-progress-bar">
+                    <div
+                      id="assistant-scan-progress-bar"
+                      class="assistant-progress-bar"
+                      role="progressbar"
+                      aria-label="Discover progress"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                    >
                       <span id="assistant-scan-progress-fill" class="assistant-progress-fill"></span>
                     </div>
                     <span id="assistant-scan-progress-label" class="assistant-field-hint" role="status" aria-live="polite"></span>
@@ -511,11 +541,30 @@
                   </div>
                 </div>
 
-                <!-- Review: the per-contact findings list with smart default-accept. -->
+                <!-- Error: a calm, non-blank end state when a run couldn't finish (e.g. the selected
+                     model became unavailable mid-run). role="alert" announces it; the detail is filled
+                     from the job's error, and "Start over" clears the staged run. -->
+                <div id="assistant-error-panel" hidden role="alert">
+                  <h2>Discover didn’t finish</h2>
+                  <p class="panel-intro" id="assistant-error-detail">Something interrupted the scan.</p>
+                  <div class="assistant-actions">
+                    <button id="assistant-error-clear" class="btn secondary" type="button">Start over</button>
+                  </div>
+                </div>
+
+                <!-- Review: the per-contact findings list with smart default-accept. The summary is a
+                     polite live region so a change in what needs review is announced; the list is a
+                     labelled group; the empty line's text is set per-run (no messages vs. nothing new
+                     vs. everything already saved). -->
                 <div id="assistant-review-panel" hidden>
-                  <h2>Review what Dunbar found</h2>
-                  <p class="panel-intro" id="assistant-review-summary"></p>
-                  <div id="assistant-review-list" class="assistant-review-list"></div>
+                  <h2 id="assistant-review-heading">Review what Dunbar found</h2>
+                  <p class="panel-intro" id="assistant-review-summary" role="status" aria-live="polite"></p>
+                  <div
+                    id="assistant-review-list"
+                    class="assistant-review-list"
+                    role="group"
+                    aria-labelledby="assistant-review-heading"
+                  ></div>
                   <p class="panel-intro" id="assistant-review-empty" hidden>
                     No new birthdays or family were found in this scan.
                   </p>
