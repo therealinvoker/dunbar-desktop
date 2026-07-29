@@ -1769,6 +1769,12 @@ function renderAssistantJob(snap) {
   const running = st === 'scanning' || st === 'extracting';
   const applying = st === 'applying';
   const ready = st === 'ready' || st === 'done';
+  const hasContacts = Array.isArray(snap.contacts) && snap.contacts.length > 0;
+  // Stream findings into the in-view list AS THEY ARRIVE (extraction), and keep whatever was already
+  // found visible after a mid-scan cancel (idle with contacts) — not only at the terminal 'ready'.
+  // A LIVE (non-ready) list is a read-only preview: apply is gated to 'ready' by the job.
+  const liveReview = !ready && hasContacts && (st === 'extracting' || st === 'idle');
+  const showReview = ready || liveReview;
 
   // Persistent bottom-right progress toast: always driven from the snapshot (this paint runs from the
   // global progress subscription), so it shows on ANY view and rehydrates after a reload. Arm the
@@ -1778,7 +1784,9 @@ function renderAssistantJob(snap) {
   updateAssistantProgressToast(snap);
   if (running || applying) assistantToastArmed = true;
 
-  if (els.assistantResults) els.assistantResults.hidden = st === 'idle';
+  // Keep the results container open whenever there's something to show — including a cancelled scan
+  // that already surfaced findings (idle + contacts), so they aren't wiped from view.
+  if (els.assistantResults) els.assistantResults.hidden = st === 'idle' && !hasContacts;
   // Keep Discover disabled while a job is in flight (re-gated by prereqs otherwise).
   if (els.assistantDiscover) {
     els.assistantDiscover.disabled = running || applying
@@ -1788,8 +1796,10 @@ function renderAssistantJob(snap) {
   if (els.assistantProgressPanel) els.assistantProgressPanel.hidden = !(running || applying);
   if (running || applying) updateAssistantScanProgress(snap);
 
-  if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = !ready;
-  if (ready) renderAssistantReview(snap);
+  // The review list can show DURING extraction (live streaming) and after a mid-scan cancel, not just
+  // at 'ready'. During extraction the progress panel stays visible alongside it.
+  if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = !showReview;
+  if (showReview) renderAssistantReview(snap, { live: !ready });
 
   // Error is its OWN calm end state (not a blank results card): show a message + "Start over" and
   // surface the reason, e.g. the selected model going unavailable mid-run. Toast once too, for a user
@@ -1913,8 +1923,10 @@ function updateAssistantScanProgress(snap) {
   }
 }
 
-/** Render the per-contact review list (smart default-accept pre-checks high-confidence findings). */
-function renderAssistantReview(snap) {
+/** Render the per-contact review list (smart default-accept pre-checks high-confidence findings).
+ *  `live` renders a read-only preview while the scan is still streaming findings in (apply is gated
+ *  to 'ready' by the job, so the per-contact Apply buttons stay disabled until the scan finishes). */
+function renderAssistantReview(snap, { live = false } = {}) {
   const contacts = Array.isArray(snap.contacts) ? snap.contacts : [];
   const hasResults = contacts.length > 0;
   if (els.assistantReviewEmpty) els.assistantReviewEmpty.hidden = hasResults;
@@ -1933,7 +1945,14 @@ function renderAssistantReview(snap) {
   if (els.assistantReviewSummary) {
     const sum = summarizeAssistantFindings(snap);
     const review = snap.reviewCount || 0;
-    if (!hasResults) {
+    if (live) {
+      // Streaming preview: name what's happening and that these fill in live. Apply stays gated until
+      // the scan finishes (buttons disabled below), so don't invite "apply per contact" yet.
+      const found = sum.total;
+      els.assistantReviewSummary.textContent = snap.state === 'idle'
+        ? `Scan cancelled — keeping the ${found} ${found === 1 ? 'finding' : 'findings'} found so far. Run Discover again to finish reviewing.`
+        : `Finding results as Dunbar reads your messages… ${found} so far.`;
+    } else if (!hasResults) {
       // The empty line already carries the message; keep the summary quiet so it isn't read twice.
       els.assistantReviewSummary.textContent = '';
     } else if (snap.autoApplied && snap.autoApplied.applied > 0) {
@@ -1955,7 +1974,7 @@ function renderAssistantReview(snap) {
   }
 
   if (els.assistantReviewList) {
-    els.assistantReviewList.replaceChildren(...contacts.map(buildAssistantContactCard));
+    els.assistantReviewList.replaceChildren(...contacts.map((c) => buildAssistantContactCard(c, { live })));
   }
 }
 
@@ -1977,8 +1996,10 @@ function describeFinding(finding) {
   return `${finding.person || 'Birthday'} · ${finding.date}`;
 }
 
-/** Build one contact review card (matched person or raw handle + "create as new"). */
-function buildAssistantContactCard(contact) {
+/** Build one contact review card (matched person or raw handle + "create as new"). When `live` (the
+ *  scan is still streaming), the card is a read-only preview: the Apply button is disabled because the
+ *  job only accepts apply from the terminal 'ready' state. */
+function buildAssistantContactCard(contact, { live = false } = {}) {
   const card = document.createElement('div');
   card.className = 'assistant-contact';
   // Group the contact's findings + controls under an accessible name so assistive tech announces
@@ -2078,8 +2099,10 @@ function buildAssistantContactCard(contact) {
   const footer = document.createElement('div');
   footer.className = 'assistant-actions';
   const applyBtn = button('Apply accepted', 'primary', () => applyAssistantContact(contact, findingInputs, createCheckbox, nameInput));
-  // Nothing left to apply on this contact → disable.
-  applyBtn.disabled = !findingInputs.some(({ check }) => !check.disabled);
+  // Nothing left to apply on this contact → disable. While the scan is still streaming (live preview),
+  // apply is not yet accepted by the job, so keep it disabled until the run reaches 'ready'.
+  applyBtn.disabled = live || !findingInputs.some(({ check }) => !check.disabled);
+  if (live) applyBtn.title = 'Available once the scan finishes';
   footer.append(applyBtn);
   card.append(footer);
 

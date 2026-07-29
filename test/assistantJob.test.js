@@ -433,6 +433,87 @@ test('cancel: aborting during extraction returns to idle with cancelled:true', a
   assert.strictEqual(j.getState().state, 'idle');
 });
 
+// ── live streaming into the review list (incremental findings) ────────────────────────────────────
+/** A provider that streams a guard-shaped extraction on onProgress per candidate (like appleFm/mlx),
+ *  carrying `index`/`extraction`/`result` so the job can guard + append each finding live. */
+function makeStreamingProvider() {
+  return {
+    id: 'fake',
+    isAvailable: async () => ({ available: true }),
+    async extract(candidates, { onProgress } = {}) {
+      const results = [];
+      candidates.forEach((c, i) => {
+        const extraction = extractionFor(c);
+        const result = { id: c.id, ok: true, extraction };
+        results.push(result);
+        if (onProgress) onProgress({ processed: i + 1, total: candidates.length, index: i, id: c.id, extraction, result });
+      });
+      return results;
+    },
+  };
+}
+
+test('start: findings stream into the live review list DURING extraction (not only at ready)', async () => {
+  const snaps = [];
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [TOMMY],
+    getProvider: () => makeStreamingProvider(),
+    listContacts: () => CONTACTS,
+    emit: (snap) => snaps.push(snap),
+  });
+
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+
+  // At least one snapshot emitted WHILE extracting already carried staged contacts (live append).
+  const liveExtracting = snaps.filter((s) => s.state === 'extracting' && Array.isArray(s.contacts) && s.contacts.length > 0);
+  assert.ok(liveExtracting.length > 0, 'live findings appear during extraction');
+  // By the last extracting snapshot the list holds both discovered contacts (de-duped, stable order).
+  const lastExtracting = [...snaps].reverse().find((s) => s.state === 'extracting');
+  const handles = new Set(lastExtracting.contacts.map((c) => c.handle));
+  assert.ok(handles.has(SARAH.handle) && handles.has(TOMMY.handle), 'both contacts present live');
+  // The authoritative end-of-pass result is unchanged (final source of truth).
+  assert.strictEqual(j.getState().reviewCount, 3);
+});
+
+test('cancel mid-stream keeps the already-found results staged (does not wipe the list)', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH, TOMMY],
+    scanWhatsapp: () => [],
+    getProvider: () => ({
+      id: 'fake',
+      isAvailable: async () => ({ available: true }),
+      async extract(candidates, { onProgress, signal } = {}) {
+        // Stream the FIRST finding, then park on the gate so the test can cancel mid-stream.
+        const c0 = candidates[0];
+        const ex0 = extractionFor(c0);
+        if (onProgress) onProgress({ processed: 1, total: candidates.length, index: 0, id: c0.id, extraction: ex0, result: { id: c0.id, ok: true, extraction: ex0 } });
+        await gate;
+        if (signal && signal.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
+        return candidates.map((c) => ({ id: c.id, ok: true, extraction: extractionFor(c) }));
+      },
+    }),
+    listContacts: () => CONTACTS,
+  });
+
+  const started = j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  await new Promise((r) => setImmediate(r)); // let the first finding stream in + park on the gate
+  const midStaged = j.getState().contacts;
+  assert.ok(midStaged.length >= 1, 'a finding was staged live before cancel');
+
+  const cancel = j.cancel();
+  release();
+  const result = await started;
+
+  assert.deepStrictEqual(cancel, { cancelled: true });
+  assert.strictEqual(result.cancelled, true);
+  const snap = j.getState();
+  assert.strictEqual(snap.state, 'idle');
+  assert.ok(snap.contacts.length >= 1, 'cancel keeps whatever was already found visible');
+});
+
 // ── empty scan ──────────────────────────────────────────────────────────────────────────────────
 test('start: no candidates yields an empty ready result (no provider call)', async () => {
   let extractCalls = 0;
