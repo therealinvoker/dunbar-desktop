@@ -66,12 +66,19 @@ test('appdb: readSnapshotJson emits the versioned camelCase envelope the app-vie
     sql:
       "INSERT INTO circles (key,label,short_label,position,cadence_days,created_at) VALUES ('inner','Inner','In',0,7,0)",
   });
+  // A v2 relationship row must surface camelCase so a peer's mergeRelationships unions it.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO relationships (id,person_id,name,normalized_name,relationship,birthday_month,birthday_day,birthday_year,source,created_at) " +
+      "VALUES ('rel_p1_jamie_wife','p1','Jamie','jamie','wife',3,14,null,'assistant',0)",
+  });
 
   const payload = JSON.parse(appdb.readSnapshotJson());
 
   assert.strictEqual(payload.v, appdb.SYNC_SNAPSHOT_VERSION);
-  // Envelope holds every synced table as an array.
-  for (const t of ['people', 'suppressed', 'touchpoints', 'circles', 'settings']) {
+  // Envelope holds every synced table as an array (relationships joins the union at v2).
+  for (const t of ['people', 'suppressed', 'touchpoints', 'circles', 'settings', 'relationships']) {
     assert.ok(Array.isArray(payload[t]), `${t} is an array`);
   }
   // snake_case → camelCase mapping matches the app's Drizzle row shape.
@@ -83,6 +90,15 @@ test('appdb: readSnapshotJson emits the versioned camelCase envelope the app-vie
   assert.strictEqual(ada.mailingAddress, '1 Analytical Ave');
   assert.strictEqual(payload.circles[0].shortLabel, 'In');
   assert.strictEqual(payload.circles[0].cadenceDays, 7);
+  // Relationship row round-trips with camelCase keys (normalizedName, birthday*).
+  const rel = payload.relationships[0];
+  assert.strictEqual(rel.id, 'rel_p1_jamie_wife');
+  assert.strictEqual(rel.personId, 'p1');
+  assert.strictEqual(rel.normalizedName, 'jamie');
+  assert.strictEqual(rel.relationship, 'wife');
+  assert.strictEqual(rel.birthdayMonth, 3);
+  assert.strictEqual(rel.birthdayDay, 14);
+  assert.strictEqual(rel.birthdayYear, null);
 });
 
 test('appdb: listContactsForSearch unions primary + contact_points and excludes hidden people', async () => {
