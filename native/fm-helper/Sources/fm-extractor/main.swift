@@ -27,7 +27,7 @@ struct Family: Equatable {
     @Guide(description: "The family member's given name, copied EXACTLY as it appears in the message. Empty string if no name is stated.")
     var name: String
 
-    @Guide(description: "The stated relationship, one word: wife, husband, spouse, son, daughter, child, mom, dad, brother, sister, etc. For a first-person possessive ('my wife') this is the relationship to the SENDER of the message.")
+    @Guide(description: "The relationship ONLY if the message TEXT explicitly states it (e.g. 'my wife Paola', 'her brother Sam', 'Joyce, my mom'), one word: wife, husband, spouse, son, daughter, child, mom, dad, brother, sister, etc. NEVER infer a relationship from a birthday wish, an event/party mention, or the mere presence of a name — 'Happy Birthday, James' does NOT make James a husband. If no relationship word is stated, leave this empty. For a first-person possessive ('my wife') this is the relationship to the SENDER of the message.")
     var relationship: String
 
     @Guide(description: "This person's birthday if stated in the message, e.g. 'March 3'. Null if not mentioned.")

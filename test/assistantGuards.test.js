@@ -15,6 +15,7 @@ const {
   isGenericRoleName,
   nameOk,
   relOk,
+  relationshipStatedInText,
   governingPossessive,
   familyOwner,
   birthdayOwner,
@@ -144,6 +145,77 @@ test('guardExtraction: drops family with a non-whitelisted relationship', () => 
 
   assert.strictEqual(family.length, 1);
   assert.deepStrictEqual(family[0], { name: 'Tom', relationship: 'brother', birthday: null });
+});
+
+// ---------------------------------------------------------------- grounding (relationship-in-text)
+test('relationshipStatedInText: requires a same-family kinship word to be present in the text', () => {
+  // Present, whole-word, synonym-aware → true.
+  assert.strictEqual(relationshipStatedInText('wife', 'my wife Paola is here'), true);
+  assert.strictEqual(relationshipStatedInText('husband', 'my hubby cooked dinner'), true); // synonym
+  assert.strictEqual(relationshipStatedInText('brother', 'her brother Sam called'), true);
+  assert.strictEqual(relationshipStatedInText('mother', 'Joyce, my mom, turns 60'), true); // synonym
+  assert.strictEqual(relationshipStatedInText('fiancee', 'my fiancée Dana'), true); // diacritics folded
+
+  // Absent → false (no kinship word anywhere).
+  assert.strictEqual(relationshipStatedInText('husband', 'Happy Birthday, James !!'), false);
+  assert.strictEqual(relationshipStatedInText('dad', 'Matt turns 49 today'), false);
+  // Wrong family present is not enough: text says "brother", finding claims "husband".
+  assert.strictEqual(relationshipStatedInText('husband', 'her brother Sam called'), false);
+  // Not fooled by substrings: "son" must not match inside "person"/"reason"; "mom" not in "moment".
+  assert.strictEqual(relationshipStatedInText('son', 'the person in that reason'), false);
+  assert.strictEqual(relationshipStatedInText('mother', 'just a moment ago'), false);
+});
+
+test('guardExtraction: FABRICATED relationships from birthday/event messages are all dropped', () => {
+  // The exact reported hallucinations (contact "Noel Pullen") — none of the texts assert a kinship,
+  // so every relationship finding must be dropped.
+  const cases = [
+    { text: 'Happy Birthday, James !!', family: [{ name: 'James', relationship: 'husband' }] },
+    { text: 'Happy Birthday to Joyce!', family: [{ name: 'Joyce', relationship: 'mom' }] },
+    { text: 'Happy Belated Birthday, Mr. Holmes!!', family: [{ name: 'Mr. Holmes', relationship: 'husband' }] },
+    { text: 'Matt Lennox-King. Turns 49 today.', family: [{ name: 'Matt Lennox-King', relationship: 'husband' }] },
+    {
+      text: "Ellie's party is at the same time as Matt's birthday ride. There will be a piñata and candy!",
+      family: [{ name: 'Ellie', relationship: 'mom' }, { name: 'Matt', relationship: 'dad' }],
+    },
+    { text: 'Happy Birthday, Dan!!', family: [{ name: 'Dan', relationship: 'husband' }] },
+  ];
+
+  for (const c of cases) {
+    const { family } = guardExtraction({ family: c.family }, c.text);
+    assert.deepStrictEqual(family, [], `should fabricate no relationship from: "${c.text}"`);
+  }
+});
+
+test('guardExtraction: legitimately STATED relationships still pass the grounding gate', () => {
+  const wife = guardExtraction({ family: [{ name: 'Paola', relationship: 'wife' }] }, 'my wife Paola').family;
+  const brother = guardExtraction({ family: [{ name: 'Sam', relationship: 'brother' }] }, 'her brother Sam').family;
+  const mom = guardExtraction({ family: [{ name: 'Joyce', relationship: 'mom' }] }, 'Joyce, my mom, is visiting').family;
+
+  assert.deepStrictEqual(wife, [{ name: 'Paola', relationship: 'wife', birthday: null }]);
+  assert.deepStrictEqual(brother, [{ name: 'Sam', relationship: 'brother', birthday: null }]);
+  assert.deepStrictEqual(mom, [{ name: 'Joyce', relationship: 'mom', birthday: null }]);
+});
+
+test('guardExtraction: a "Happy Birthday, <Name>" wish yields NO relationship (birthdays unchanged)', () => {
+  // No explicit date in the wish → no birthday finding either; the key requirement is zero relationships.
+  const noDate = guardExtraction(
+    { family: [{ name: 'James', relationship: 'husband' }], birthdays: [{ person: 'James', date: 'today' }] },
+    'Happy Birthday, James !!',
+  );
+  assert.deepStrictEqual(noDate.family, [], 'no fabricated relationship');
+  assert.deepStrictEqual(noDate.birthdays, [], 'no date in text → no birthday finding');
+
+  // With an explicit date present, the birthday-only finding is kept and carries NO relationship.
+  const withDate = guardExtraction(
+    { family: [{ name: 'James', relationship: 'husband' }], birthdays: [{ person: 'James', date: 'March 3' }] },
+    'Happy Birthday, James — March 3 already!',
+  );
+  assert.deepStrictEqual(withDate.family, [], 'still no fabricated relationship');
+  assert.strictEqual(withDate.birthdays.length, 1);
+  assert.strictEqual(withDate.birthdays[0].person, 'James');
+  assert.strictEqual(withDate.birthdays[0].date, 'March 3');
+  assert.strictEqual('relationship' in withDate.birthdays[0], false, 'birthday finding carries no relationship');
 });
 
 test('guardExtraction: keeps a family birthday only when the date is literally in the text', () => {
