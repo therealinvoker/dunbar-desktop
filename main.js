@@ -37,6 +37,7 @@ const appdb = require('./lib/appdb');
 const fmHelper = require('./lib/fmHelper');
 const modelProviders = require('./lib/modelProviders');
 const modelDownload = require('./lib/modelDownload');
+const assistantJob = require('./lib/assistantJob');
 const messages = require('./lib/messages');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
@@ -386,6 +387,10 @@ let mainWindow = null;
 // 'web-contents-created'). The MCP write bridge forwards create_friend/update_friend into it via
 // executeJavaScript. Null until the webview attaches / after it's destroyed.
 let appViewContents = null;
+// The Assistant background Discover job (WS-E). A main-process singleton so a long scan/extraction
+// survives the user navigating away from the Assistant chrome view and back. Created in whenReady
+// once the DB + write bridge are up; null before then.
+let assistant = null;
 // The desktop daily-nudge scheduler handle (native Notification + deep-link on click). Kept so we
 // can dispose its timer/power listener on quit.
 let desktopNudges = null;
@@ -1074,6 +1079,22 @@ app.whenReady().then(async () => {
   buildAppMenu();
   await maybeStartMcpServer();
 
+  // Assistant background Discover job (WS-E). maybeStartMcpServer() already wired the write bridge
+  // (mcpWriteBridge.configure), so apply() can forward create/update/addRelationships into the app
+  // view — serialized through the shared writeQueue. Resume rehydrates a completed scan checkpointed
+  // to userData so a relaunch can offer the last results (it emits a snapshot the renderer reads).
+  assistant = assistantJob.createAssistantJob({
+    listContacts: () => appdb.listContactsForSearch(),
+    forwardWrite: mcpWriteBridge.forwardWrite,
+    emit: (snapshot) => pushAssistantProgress(snapshot),
+    checkpointPath: path.join(app.getPath('userData'), 'assistant-scan.json'),
+  });
+  try {
+    assistant.resume();
+  } catch (err) {
+    console.warn(`[assistant] resume failed: ${describeError(err)}`);
+  }
+
   // Diagnostics for the embedded app <webview>: surface its console + load failures in the terminal,
   // and (defensively) pin its preload/prefs regardless of the attributes the renderer sets.
   app.on('web-contents-created', (_event, contents) => {
@@ -1227,6 +1248,11 @@ app.on('before-quit', () => {
   if (desktopNudges) {
     desktopNudges.dispose();
     desktopNudges = null;
+  }
+  // Abort any in-flight Assistant scan/extraction so a half-run doesn't linger past quit (a completed
+  // scan is already checkpointed to userData; an interrupted one is simply not resumed).
+  if (assistant) {
+    try { assistant.cancel(); } catch { /* best-effort */ }
   }
   appdb.flush();
 });
@@ -1467,6 +1493,69 @@ ipcMain.handle('assistant-cancel-download', async () => {
   }
   return { cancelled: false };
 });
+
+// ── Assistant background Discover job (WS-E) ───────────────────────────────────────────────────────
+// Additive IPC over the WS-A/D surface: start/cancel/read the background scan+extract+guard job and
+// apply the user's accepted findings. Progress arrives via `assistant-progress` events (below); the
+// renderer re-reads `assistant-job-state` whenever the view (re)opens, so navigating away and back
+// rehydrates live progress or the ready review list from the main-process singleton.
+
+/** The persisted (synced) settings that drive a Discover run — mirror WS-A's renderer keys. */
+const ASSISTANT_PROVIDER_KEY = 'assistant_model_provider';
+const ASSISTANT_REVIEW_MODE_KEY = 'assistant_review_mode';
+const ASSISTANT_SCAN_SCOPE_KEY = 'assistant_scan_scope';
+
+/** Push a job snapshot to the renderer as an `assistant-progress` event (mirrors pushSyncProgress). */
+function pushAssistantProgress(snapshot) {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('assistant-progress', snapshot);
+  } catch (err) {
+    console.warn(`[assistant] progress dispatch failed: ${describeError(err)}`);
+  }
+}
+
+// Start the background job with the currently-selected provider + persisted review mode, bounded by
+// the requested scope (falling back to the persisted/default 2-year window). Returns an ACK
+// immediately ({ ok, started, state }); the long scan/extract runs in the background and streams
+// progress via `assistant-progress`. A second start while one is running is rejected by the job.
+ipcMain.handle('assistant-discover', async (_event, opts = {}) => {
+  if (!assistant) return { ok: false, error: 'assistant not ready' };
+  const providerId = appdb.getSetting(ASSISTANT_PROVIDER_KEY) || modelProviders.DEFAULT_PROVIDER_ID;
+  const reviewMode = appdb.getSetting(ASSISTANT_REVIEW_MODE_KEY) === 'auto' ? 'auto' : 'review';
+  const scope = (opts && opts.scope) || appdb.getSetting(ASSISTANT_SCAN_SCOPE_KEY) || assistantJob.DEFAULT_SCOPE;
+  const config = buildProviderConfig(providerId);
+
+  const current = assistant.getState();
+  if (current.state === 'scanning' || current.state === 'extracting' || current.state === 'applying') {
+    return { ok: false, error: 'a Discover job is already running', state: current.state };
+  }
+
+  // Fire-and-forget: don't await the whole run (the renderer follows it via events + job-state).
+  assistant
+    .start({ provider: providerId, config, scope, reviewMode })
+    .catch((err) => console.error(`[assistant] discover failed: ${describeError(err)}`));
+  return { ok: true, started: true, state: assistant.getState().state };
+});
+
+// Return the job's current serializable snapshot (state + counts + staged results) so the renderer
+// can rehydrate progress or the review list on (re)opening the Assistant view.
+ipcMain.handle('assistant-job-state', async () => (assistant ? assistant.getState() : { state: 'idle', contacts: [] }));
+
+// Cancel an in-flight scan/extraction → { cancelled }.
+ipcMain.handle('assistant-cancel-discover', async () => (assistant ? assistant.cancel() : { cancelled: false }));
+
+// Apply the user's accepted findings via the WS-C write bridge (serialized through the writeQueue).
+// `payload` = { contacts: [{ handle, personId, createAsNew?, newPerson?, acceptedFindingIds,
+// replaceFindingIds? }] }. Returns { ok, results:[{ findingId, status }], contacts } so the renderer
+// can surface per-item applied/skipped/invalid outcomes.
+ipcMain.handle('assistant-apply', async (_event, payload) => (
+  assistant ? assistant.apply(payload || { contacts: [] }) : { ok: false, error: 'assistant not ready' }
+));
+
+// Drop all staged results + the userData checkpoint and return to idle (explicit "start over"/clear;
+// also the privacy cleanup that removes staged snippets from disk).
+ipcMain.handle('assistant-clear-discover', async () => (assistant ? assistant.clear() : { ok: true }));
 
 // Run the Phase-1 pipeline for the enabled sources and start the LAN handoff. Returns the counts +
 // the deep link + a QR data URL to render in-window. When the phone fetches the CSV (or the server

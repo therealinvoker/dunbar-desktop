@@ -77,6 +77,43 @@ contextBridge.exposeInMainWorld('dunbar', {
     return () => ipcRenderer.removeListener('assistant-download-progress', listener);
   },
 
+  /**
+   * Assistant (WS-E): start the background Discover job (scan → extract → guard → aggregate) with the
+   * currently-selected provider + persisted review mode, bounded by `{ scope }` → { ok, started, state }.
+   * Returns immediately; progress arrives via onAssistantProgress and the full state via assistantJobState.
+   */
+  assistantDiscover: (opts) => ipcRenderer.invoke('assistant-discover', opts),
+
+  /**
+   * Assistant (WS-E): read the background job's current snapshot (state + counts + staged review
+   * results) so the view rehydrates progress/results on (re)open after navigating away. Never rejects.
+   */
+  assistantJobState: () => ipcRenderer.invoke('assistant-job-state'),
+
+  /** Assistant (WS-E): cancel an in-flight scan/extraction → { cancelled }. */
+  assistantCancelDiscover: () => ipcRenderer.invoke('assistant-cancel-discover'),
+
+  /**
+   * Assistant (WS-E): apply the user's accepted findings via the write bridge →
+   * { ok, results:[{ findingId, status }], contacts }. `payload` =
+   * { contacts: [{ handle, personId, createAsNew?, newPerson?, acceptedFindingIds, replaceFindingIds? }] }.
+   */
+  assistantApply: (payload) => ipcRenderer.invoke('assistant-apply', payload),
+
+  /** Assistant (WS-E): drop all staged results + the checkpoint and return to idle (clear/start over). */
+  assistantClearDiscover: () => ipcRenderer.invoke('assistant-clear-discover'),
+
+  /**
+   * Assistant (WS-E): subscribe to background job progress. Fires the job snapshot
+   * `{ state, counts, percent, indeterminate, reviewCount, autoApplied, contacts, ... }` on every
+   * transition + throttled during extraction. Returns an unsubscribe function.
+   */
+  onAssistantProgress: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('assistant-progress', listener);
+    return () => ipcRenderer.removeListener('assistant-progress', listener);
+  },
+
   /** Run the pipeline + start the handoff → { rows, people, perSource, deepLink, qrDataUrl, ... }. */
   syncToPhone: (payload) => ipcRenderer.invoke('sync-to-phone', payload),
 
