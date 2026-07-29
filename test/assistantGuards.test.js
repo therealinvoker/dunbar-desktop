@@ -178,23 +178,12 @@ test('guardExtraction: drops a bare kinship-word name, keeps a real named relati
   assert.deepStrictEqual(family[0], { name: 'Sarah', relationship: 'daughter', birthday: null });
 });
 
-// ---------------------------------------------------------------- guardExtraction (partner)
-test('guardExtraction: drops nameless/generic "partner" (no given name)', () => {
-  // Missing name, and the generic role word used as a "name" — both dropped by nameOk.
-  const noName = guardExtraction({ family: [{ relationship: 'partner' }] }, 'my partner is coming').family;
-  const roleAsName = guardExtraction(
-    { family: [{ name: 'partner', relationship: 'partner' }] },
-    'my partner is coming',
-  ).family;
-
-  assert.deepStrictEqual(noName, []);
-  assert.deepStrictEqual(roleAsName, []);
-});
-
-test('guardExtraction: keeps a NAMED "X · partner" without requiring a spousal marker', () => {
-  // Per product decision the named finding is kept even in a business-sounding context; the
-  // reviewer confirms before it is applied. (business-vs-spouse ambiguity is a known follow-up.)
-  const plain = guardExtraction(
+// ---------------------------------------------------------------- guardExtraction (partner dropped)
+test('guardExtraction: drops "partner" (business-vs-spouse is unresolvable), even when named', () => {
+  // "partner" is intentionally NOT in FAMILY_REL — a named business partner reads the same as a life
+  // partner, so we discard the finding entirely rather than guess (and we never map it to spouse).
+  const nameless = guardExtraction({ family: [{ relationship: 'partner' }] }, 'my partner is coming').family;
+  const named = guardExtraction(
     { family: [{ name: 'Alex', relationship: 'partner' }] },
     'my partner Alex is coming',
   ).family;
@@ -203,13 +192,33 @@ test('guardExtraction: keeps a NAMED "X · partner" without requiring a spousal 
     'my business partner Ravi closed the deal',
   ).family;
   const lifePartner = guardExtraction(
-    { family: [{ name: 'Jordan', relationship: 'partner' }] },
+    { family: [{ name: 'Jordan', relationship: 'life partner' }] },
     'my life partner Jordan and I',
   ).family;
 
-  assert.deepStrictEqual(plain, [{ name: 'Alex', relationship: 'partner', birthday: null }]);
-  assert.deepStrictEqual(business, [{ name: 'Ravi', relationship: 'partner', birthday: null }]);
-  assert.deepStrictEqual(lifePartner, [{ name: 'Jordan', relationship: 'partner', birthday: null }]);
+  assert.deepStrictEqual(nameless, []);
+  assert.deepStrictEqual(named, []);
+  assert.deepStrictEqual(business, []);
+  assert.deepStrictEqual(lifePartner, []);
+});
+
+test('guardExtraction: keeps spouse-type relationships (wife/husband/spouse) with a name', () => {
+  const wife = guardExtraction(
+    { family: [{ name: 'Paola', relationship: 'wife' }] },
+    'my wife Paola is coming',
+  ).family;
+  const husband = guardExtraction(
+    { family: [{ name: 'Sam', relationship: 'husband' }] },
+    'my husband Sam is coming',
+  ).family;
+  const spouse = guardExtraction(
+    { family: [{ name: 'Riley', relationship: 'spouse' }] },
+    'my spouse Riley is coming',
+  ).family;
+
+  assert.deepStrictEqual(wife, [{ name: 'Paola', relationship: 'wife', birthday: null }]);
+  assert.deepStrictEqual(husband, [{ name: 'Sam', relationship: 'husband', birthday: null }]);
+  assert.deepStrictEqual(spouse, [{ name: 'Riley', relationship: 'spouse', birthday: null }]);
 });
 
 // ---------------------------------------------------------------- guardExtraction (birthdays)
@@ -230,39 +239,37 @@ test('guardExtraction: drops a birthday whose date is NOT in the source (few-sho
 });
 
 // ---------------------------------------------------------------- guardExtraction (end-to-end)
-test('guardExtraction: realistic message keeps named relatives + named partner, drops bare role words', () => {
+test('guardExtraction: realistic message keeps named relatives, drops bare role words + partner', () => {
   const text = "Dinner with mom and my sister Kate on Aug 22, then my partner Ravi joined for drinks";
   const { family } = guardExtraction(
     {
       family: [
         { name: 'mom', relationship: 'mother' }, // bare role word (no given name) → dropped
         { name: 'Kate', relationship: 'sister', birthday: 'Aug 22' }, // real name, date in text → kept
-        { name: 'Ravi', relationship: 'partner' }, // NAMED partner → kept (ambiguity is a follow-up)
+        { name: 'Ravi', relationship: 'partner' }, // "partner" → dropped entirely
       ],
     },
     text,
   );
 
-  assert.strictEqual(family.length, 2);
+  assert.strictEqual(family.length, 1);
   assert.deepStrictEqual(family[0], { name: 'Kate', relationship: 'sister', birthday: 'August 22' });
-  assert.deepStrictEqual(family[1], { name: 'Ravi', relationship: 'partner', birthday: null });
 });
 
-test('guardExtraction: realistic message keeps a life partner and a named child', () => {
+test('guardExtraction: realistic message drops a life partner but keeps a named child', () => {
   const text = 'my life partner Jordan and our son Leo are visiting; Leo was born 12/25';
   const { family } = guardExtraction(
     {
       family: [
-        { name: 'Jordan', relationship: 'partner' }, // "life partner" → kept
+        { name: 'Jordan', relationship: 'partner' }, // "partner" → dropped
         { name: 'Leo', relationship: 'son', birthday: '12/25' },
       ],
     },
     text,
   );
 
-  assert.strictEqual(family.length, 2);
-  assert.deepStrictEqual(family[0], { name: 'Jordan', relationship: 'partner', birthday: null });
-  assert.deepStrictEqual(family[1], { name: 'Leo', relationship: 'son', birthday: 'December 25' });
+  assert.strictEqual(family.length, 1);
+  assert.deepStrictEqual(family[0], { name: 'Leo', relationship: 'son', birthday: 'December 25' });
 });
 
 // ---------------------------------------------------------------- never trust raw model output
