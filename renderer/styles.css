@@ -178,6 +178,21 @@ body {
   display: flex;
 }
 
+/* Draggable title-bar strip over the MAIN canvas. The left rail already drags the frameless
+   (titleBarStyle: hiddenInset) window, but the canvas is filled by the interactive app <webview>,
+   which can't be made `drag` without killing clicks/scroll — and its own `-webkit-app-region`
+   doesn't reach the host window anyway. This thin band is a real flex child at the TOP of the
+   app-frame (above the webview), so it offers a grab handle WITHOUT overlapping any app content:
+   the webview simply starts below it. Sits to the RIGHT of the 188px sidebar, so it never covers
+   the macOS traffic-light buttons. Transparent so the app's own --c-bg shows through and it reads
+   as a title-bar area rather than a separate surface; token-driven height keeps it subtle. */
+.app-titlebar {
+  flex: 0 0 auto;
+  height: var(--space-xl);
+  background: transparent;
+  -webkit-app-region: drag;
+}
+
 .app-loading {
   display: flex;
   flex: 1 1 auto;
