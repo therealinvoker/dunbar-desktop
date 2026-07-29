@@ -380,14 +380,18 @@
                 </p>
               </section>
 
-              <!-- Requirements: two prereq rows, populated by refreshAssistantPrereqs(). Each row's
-                   controls (a status badge + an optional fix button) are built with the shared
-                   badge()/button() helpers, mirroring the Connect panel's FDA affordance. -->
+              <!-- Assistant settings: ONE card combining the prereq requirements with the selector
+                   fields. The two requirement rows (Apple Intelligence, Full Disk Access) are
+                   populated by refreshAssistantPrereqs() — each row's controls (a status badge + an
+                   optional fix button) are built with the shared badge()/button() helpers, mirroring
+                   the Connect panel's FDA affordance — and are self-labeling, so they sit directly
+                   under the single heading, above the settings fields.
+                   Selector scaffolding (WS-A) + live provider logic (WS-D): selections persist to the
+                   synced `settings` table (survive relaunch + sync to the phone). The Model selector
+                   is live — Apple FM (default), a one-click-downloadable local MLX model, and a
+                   bring-your-own local OpenAI-compatible endpoint. -->
               <section class="panel">
-                <h2>Requirements</h2>
-                <p class="panel-intro">
-                  Two one-time requirements let the Assistant run entirely on your Mac.
-                </p>
+                <h2>Assistant settings</h2>
                 <ul class="assistant-reqs">
                   <li class="assistant-req" id="assistant-req-ai">
                     <div class="assistant-req-text">
@@ -404,14 +408,6 @@
                     <div class="assistant-req-controls" id="assistant-req-fda-controls"></div>
                   </li>
                 </ul>
-              </section>
-
-              <!-- Selector scaffolding (WS-A) + live provider logic (WS-D). Selections persist to the
-                   synced `settings` table (survive relaunch + sync to the phone). The Model selector is
-                   now live: Apple FM (default), a one-click-downloadable local MLX model, and a
-                   bring-your-own local OpenAI-compatible endpoint. -->
-              <section class="panel">
-                <h2>Assistant settings</h2>
                 <div class="assistant-field">
                   <label for="assistant-model-provider">Model</label>
                   <select id="assistant-model-provider" class="assistant-select">
