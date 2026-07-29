@@ -15,7 +15,9 @@ const {
   isGenericRoleName,
   nameOk,
   relOk,
-  partnerIsSpousal,
+  governingPossessive,
+  familyOwner,
+  birthdayOwner,
   guardExtraction,
   aggregate,
   FAMILY_REL,
@@ -177,42 +179,37 @@ test('guardExtraction: drops a bare kinship-word name, keeps a real named relati
 });
 
 // ---------------------------------------------------------------- guardExtraction (partner)
-test('partnerIsSpousal: only unambiguous spousal/romantic markers count', () => {
-  assert.strictEqual(partnerIsSpousal('my life partner Alex'), true);
-  assert.strictEqual(partnerIsSpousal('I married my partner Alex last year'), true);
-  assert.strictEqual(partnerIsSpousal('my wife and my partner Alex'), true); // co-occurring "wife"
-  assert.strictEqual(partnerIsSpousal("we're engaged to be married"), true);
-  assert.strictEqual(partnerIsSpousal('my fiancée Alex'), true);
-  assert.strictEqual(partnerIsSpousal('my partner Alex'), false); // too ambiguous
-  assert.strictEqual(partnerIsSpousal('my business partner Alex'), false);
-  assert.strictEqual(partnerIsSpousal('Alex, our partner at the firm'), false);
+test('guardExtraction: drops nameless/generic "partner" (no given name)', () => {
+  // Missing name, and the generic role word used as a "name" — both dropped by nameOk.
+  const noName = guardExtraction({ family: [{ relationship: 'partner' }] }, 'my partner is coming').family;
+  const roleAsName = guardExtraction(
+    { family: [{ name: 'partner', relationship: 'partner' }] },
+    'my partner is coming',
+  ).family;
+
+  assert.deepStrictEqual(noName, []);
+  assert.deepStrictEqual(roleAsName, []);
 });
 
-test('guardExtraction: drops "partner" by default — "my partner", bare, and business senses', () => {
-  const cases = [
+test('guardExtraction: keeps a NAMED "X · partner" without requiring a spousal marker', () => {
+  // Per product decision the named finding is kept even in a business-sounding context; the
+  // reviewer confirms before it is applied. (business-vs-spouse ambiguity is a known follow-up.)
+  const plain = guardExtraction(
+    { family: [{ name: 'Alex', relationship: 'partner' }] },
     'my partner Alex is coming',
-    'chatting with Alex, our partner',
-    'my business partner Alex closed the deal',
-    'Alex is a co-founder and partner at the firm',
-  ];
-  for (const text of cases) {
-    const { family } = guardExtraction({ family: [{ name: 'Alex', relationship: 'partner' }] }, text);
-    assert.deepStrictEqual(family, [], `"${text}" → partner should be dropped`);
-  }
-});
-
-test('guardExtraction: keeps "partner" only with an unambiguous spousal marker', () => {
+  ).family;
+  const business = guardExtraction(
+    { family: [{ name: 'Ravi', relationship: 'partner' }] },
+    'my business partner Ravi closed the deal',
+  ).family;
   const lifePartner = guardExtraction(
-    { family: [{ name: 'Alex', relationship: 'partner' }] },
-    'my life partner Alex and I',
-  ).family;
-  const marriedPartner = guardExtraction(
-    { family: [{ name: 'Alex', relationship: 'partner' }] },
-    'I married my partner Alex last spring',
+    { family: [{ name: 'Jordan', relationship: 'partner' }] },
+    'my life partner Jordan and I',
   ).family;
 
-  assert.deepStrictEqual(lifePartner, [{ name: 'Alex', relationship: 'partner', birthday: null }]);
-  assert.deepStrictEqual(marriedPartner, [{ name: 'Alex', relationship: 'partner', birthday: null }]);
+  assert.deepStrictEqual(plain, [{ name: 'Alex', relationship: 'partner', birthday: null }]);
+  assert.deepStrictEqual(business, [{ name: 'Ravi', relationship: 'partner', birthday: null }]);
+  assert.deepStrictEqual(lifePartner, [{ name: 'Jordan', relationship: 'partner', birthday: null }]);
 });
 
 // ---------------------------------------------------------------- guardExtraction (birthdays)
@@ -233,21 +230,22 @@ test('guardExtraction: drops a birthday whose date is NOT in the source (few-sho
 });
 
 // ---------------------------------------------------------------- guardExtraction (end-to-end)
-test('guardExtraction: realistic message keeps named relatives, drops role words + business partner', () => {
-  const text = "Dinner with mom and my sister Kate on Aug 22, then my business partner Ravi joined for drinks";
+test('guardExtraction: realistic message keeps named relatives + named partner, drops bare role words', () => {
+  const text = "Dinner with mom and my sister Kate on Aug 22, then my partner Ravi joined for drinks";
   const { family } = guardExtraction(
     {
       family: [
-        { name: 'mom', relationship: 'mother' }, // bare role word → dropped
+        { name: 'mom', relationship: 'mother' }, // bare role word (no given name) → dropped
         { name: 'Kate', relationship: 'sister', birthday: 'Aug 22' }, // real name, date in text → kept
-        { name: 'Ravi', relationship: 'partner' }, // business partner context → dropped
+        { name: 'Ravi', relationship: 'partner' }, // NAMED partner → kept (ambiguity is a follow-up)
       ],
     },
     text,
   );
 
-  assert.strictEqual(family.length, 1);
+  assert.strictEqual(family.length, 2);
   assert.deepStrictEqual(family[0], { name: 'Kate', relationship: 'sister', birthday: 'August 22' });
+  assert.deepStrictEqual(family[1], { name: 'Ravi', relationship: 'partner', birthday: null });
 });
 
 test('guardExtraction: realistic message keeps a life partner and a named child', () => {
@@ -277,6 +275,108 @@ test('guardExtraction: tolerates null / garbage model output (returns empty, nev
   );
 });
 
+// ---------------------------------------------------------------- sender-aware attribution (#2)
+test('governingPossessive: classifies the possessive that governs the relationship word', () => {
+  assert.strictEqual(governingPossessive('my wife Paola', 'wife', 'Paola').kind, 'first');
+  assert.strictEqual(governingPossessive('our son Leo', 'son', 'Leo').kind, 'first');
+  assert.strictEqual(governingPossessive('your daughter Mia', 'daughter', 'Mia').kind, 'second');
+  assert.strictEqual(governingPossessive('her sister Kate', 'sister', 'Kate').kind, 'third-other');
+
+  const named = governingPossessive("Louise's husband Rob", 'husband', 'Rob');
+  assert.strictEqual(named.kind, 'third-named');
+  assert.strictEqual(named.possessor, 'louise');
+
+  assert.strictEqual(governingPossessive('wife Paola is here', 'wife', 'Paola').kind, 'unmarked');
+});
+
+test('familyOwner: first-person "my wife" belongs to whoever SENT the message', () => {
+  const base = { text: 'my wife Paola', name: 'Paola', relationship: 'wife' };
+
+  // Sent BY the user (is_from_me=1): "my wife" is the USER's relative → NOT the contact's.
+  assert.strictEqual(familyOwner({ ...base, isFromMe: 1 }), 'self');
+  // Sent BY the contact (is_from_me=0): "my wife" is the contact's relative.
+  assert.strictEqual(familyOwner({ ...base, isFromMe: 0 }), 'contact');
+});
+
+test('familyOwner: second-person "your daughter" belongs to the addressee', () => {
+  const base = { text: 'your daughter Mia', name: 'Mia', relationship: 'daughter' };
+
+  // User → contact: "your daughter" is the CONTACT's relative.
+  assert.strictEqual(familyOwner({ ...base, isFromMe: 1 }), 'contact');
+  // Contact → user: "your daughter" is the USER's relative.
+  assert.strictEqual(familyOwner({ ...base, isFromMe: 0 }), 'self');
+});
+
+test('familyOwner: third-person named attaches to the named contact, drops a different third party', () => {
+  const rob = { text: "Louise's husband Rob", name: 'Rob', relationship: 'husband', isFromMe: 1 };
+  assert.strictEqual(familyOwner({ ...rob, contactName: 'Louise Smith' }), 'contact');
+  assert.strictEqual(familyOwner({ ...rob, contactName: 'Someone Else' }), 'other');
+  assert.strictEqual(familyOwner({ ...rob }), 'contact'); // no contact name to compare → best-effort keep
+});
+
+test('birthdayOwner: the author\'s own birthday ("them") is not the contact\'s when sent by the user', () => {
+  assert.strictEqual(birthdayOwner({ person: 'them', isFromMe: 1 }), 'self');
+  assert.strictEqual(birthdayOwner({ person: 'them', isFromMe: 0 }), 'contact');
+  assert.strictEqual(birthdayOwner({ person: 'Sarah', isFromMe: 1 }), 'contact'); // named → attach
+});
+
+test('guardExtraction (enforced): is_from_me "my wife Paola" is NOT attached to the contact', () => {
+  const text = 'my wife Paola is amazing';
+  const { family } = guardExtraction(
+    { family: [{ name: 'Paola', relationship: 'wife' }] },
+    text,
+    { isFromMe: 1 }, // the USER sent this to the contact
+  );
+
+  assert.deepStrictEqual(family, [], 'the user\'s own wife must not pollute the contact');
+});
+
+test('guardExtraction (enforced): the contact\'s own "my wife Paola" IS attached to the contact', () => {
+  const text = 'my wife Paola is amazing';
+  const { family } = guardExtraction(
+    { family: [{ name: 'Paola', relationship: 'wife' }] },
+    text,
+    { isFromMe: 0 }, // the CONTACT sent this
+  );
+
+  assert.strictEqual(family.length, 1);
+  assert.deepStrictEqual(family[0], { name: 'Paola', relationship: 'wife', birthday: null });
+});
+
+test('guardExtraction (enforced): third-person mention attaches to the named person', () => {
+  const text = "your daughter Mia turns 5"; // user → contact "Louise": Mia is the contact's daughter
+  const { family } = guardExtraction(
+    { family: [{ name: 'Mia', relationship: 'daughter' }] },
+    text,
+    { isFromMe: 1, contactName: 'Louise' },
+  );
+
+  assert.strictEqual(family.length, 1);
+  assert.deepStrictEqual(family[0], { name: 'Mia', relationship: 'daughter', birthday: null });
+});
+
+test('guardExtraction: with no sender context, attribution is skipped (back-compat)', () => {
+  // The teaser/legacy callers pass no isFromMe → everything guard-valid is kept (prior behavior).
+  const { family } = guardExtraction({ family: [{ name: 'Paola', relationship: 'wife' }] }, 'my wife Paola');
+
+  assert.strictEqual(family.length, 1);
+});
+
+test('aggregate (enforced): the Louise/Paola bug — "my wife Paola" the USER sent is not on Louise', () => {
+  // The reported bug: the user texts Louise "my wife Paola…" and Paola became Louise's wife.
+  const records = [
+    {
+      candidate: { id: '1', source: 'imessage', handle: '+15551112222', is_from_me: 1, text: 'my wife Paola says hi to you Louise' },
+      model: 'apple-fm',
+      extraction: { family: [{ name: 'Paola', relationship: 'wife' }] },
+    },
+  ];
+
+  const out = aggregate(records, { resolveName: () => 'Louise' });
+
+  assert.deepStrictEqual(out, {}, 'the user\'s wife Paola must not be attributed to Louise');
+});
+
 // ---------------------------------------------------------------- aggregation
 test('aggregate: groups guarded findings per handle with model tags, source tags, and snippets', () => {
   const records = [
@@ -287,7 +387,8 @@ test('aggregate: groups guarded findings per handle with model tags, source tags
     },
     {
       // Same fact, second model, WhatsApp source → merges into one slot, unions models + sources.
-      candidate: { id: '99', source: 'whatsapp', handle: '+15551112222', date: '2021-02-02', is_from_me: 1, text: 'my wife Sarah is the best' },
+      // Both are is_from_me:0 (sent BY the contact), so "my wife Sarah" correctly attaches to them.
+      candidate: { id: '99', source: 'whatsapp', handle: '+15551112222', date: '2021-02-02', is_from_me: 0, text: 'my wife Sarah is the best' },
       model: 'mlx',
       extraction: { family: [{ name: 'Sarah', relationship: 'wife' }] },
     },
