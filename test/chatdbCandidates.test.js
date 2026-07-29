@@ -166,6 +166,66 @@ test('rowToCandidate: decodable text without a family/birthday keyword → null'
   assert.strictEqual(candidate, null);
 });
 
+test('rowToCandidate: drops a tapback via associated_message_type (add + remove reaction codes)', () => {
+  // The decoded body even carries a family keyword ("husband") from the quoted original — proof the
+  // reaction must be excluded by TYPE, before any keyword match.
+  const base = {
+    text: 'Loved “my husband Luke says hi”',
+    attributedBody: null,
+    date: 631_152_000,
+    is_from_me: 0,
+    handle: '+15551234567',
+  };
+
+  const added = rowToCandidate({ ...base, rowid: 300, associated_message_type: 2000 });
+  const custom = rowToCandidate({ ...base, rowid: 301, associated_message_type: 2006 });
+  const removed = rowToCandidate({ ...base, rowid: 302, associated_message_type: 3000 });
+
+  assert.strictEqual(added, null);
+  assert.strictEqual(custom, null);
+  assert.strictEqual(removed, null);
+});
+
+test('rowToCandidate: drops a tapback via the "Reacted … to \\"…\\"" text fallback (type absent)', () => {
+  // No associated_message_type on the row (decode-only path); the text prefix must catch it.
+  const reacted = rowToCandidate({
+    rowid: 310,
+    text: 'Reacted ❤️ to “my husband Luke: Hi you guys!!”',
+    attributedBody: null,
+    date: 631_152_000,
+    is_from_me: 0,
+    handle: '+15551234567',
+  });
+  const loved = rowToCandidate({
+    rowid: 311,
+    text: 'Loved “my wife Sarah is the best”',
+    attributedBody: null,
+    date: 631_152_000,
+    is_from_me: 0,
+    handle: '+15551234567',
+  });
+
+  assert.strictEqual(reacted, null);
+  assert.strictEqual(loved, null);
+});
+
+test('rowToCandidate: does NOT drop a legit message that merely starts with a reaction word', () => {
+  // "Liked the restaurant…" has no quoted segment right after the verb → not a tapback. It also
+  // needs a family/birthday keyword to survive, so pair it with one.
+  const genuine = rowToCandidate({
+    rowid: 320,
+    text: 'Liked the restaurant we went to for my wife Paola’s birthday',
+    attributedBody: null,
+    date: 631_152_000,
+    is_from_me: 0,
+    handle: '+15551234567',
+    associated_message_type: 0,
+  });
+
+  assert.ok(genuine, 'a real message starting with "Liked" is kept');
+  assert.strictEqual(genuine.text, 'Liked the restaurant we went to for my wife Paola’s birthday');
+});
+
 test('rowToCandidate: drops Dunbar\'s own outreach message but keeps a real "my wife" message', () => {
   // Dunbar's request-info template carries family/birthday keywords ("birthday", "mailing address")
   // so it clears matchesKeywords — the outreach filter is what must drop it (a false positive).
@@ -197,7 +257,7 @@ test('rowToCandidate: drops Dunbar\'s own outreach message but keeps a real "my 
   assert.strictEqual(keptGenuine.text, 'my wife Paola is coming to dinner');
 });
 
-test('buildScanQuery: emits a WHERE cutoff only when a bound is supplied', () => {
+test('buildScanQuery: always excludes reactions; adds the date cutoff only when bounded', () => {
   const bounded = buildScanQuery(100000);
   const unbounded = buildScanQuery(null);
 
@@ -205,7 +265,11 @@ test('buildScanQuery: emits a WHERE cutoff only when a bound is supplied', () =>
   assert.match(bounded, /LEFT JOIN handle h/);
   assert.match(bounded, />= 100000/);
   assert.match(bounded, /ORDER BY m\.date DESC/);
-  assert.doesNotMatch(unbounded, /WHERE/);
+  // The tapback exclusion is present in BOTH forms; only the date cutoff is conditional.
+  assert.match(bounded, /COALESCE\(m\.associated_message_type, 0\) = 0/);
+  assert.match(unbounded, /WHERE COALESCE\(m\.associated_message_type, 0\) = 0/);
+  assert.match(unbounded, /SELECT[\s\S]*m\.associated_message_type\s+AS associated_message_type/);
+  assert.doesNotMatch(unbounded, />= /); // no date cutoff when unbounded
 });
 
 test('scanCandidates: a missing chat.db returns an empty list (never throws)', () => {
