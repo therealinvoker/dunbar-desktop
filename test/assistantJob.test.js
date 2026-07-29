@@ -482,6 +482,43 @@ test('checkpoint: a completed scan survives a relaunch via the userData checkpoi
   }
 });
 
+test('start: a hard iMessage read failure surfaces as error, not a silent empty result (#1)', async () => {
+  const states = [];
+  let extractCalls = 0;
+  const j = job.createAssistantJob({
+    scanImessage: () => { throw new Error('Could not open the Messages database (chat.db): SQLITE_CANTOPEN'); },
+    scanWhatsapp: () => [], // WhatsApp yields nothing → the run is empty AND the primary source failed
+    getProvider: () => ({ isAvailable: async () => ({ available: true }), extract: async () => { extractCalls += 1; return []; } }),
+    listContacts: () => CONTACTS,
+    emit: (snap) => states.push(snap.state),
+  });
+
+  const result = await j.start({ provider: 'fake', scope: '2y' });
+
+  assert.strictEqual(result.ok, false);
+  assert.match(result.error, /Couldn’t read your Messages/);
+  assert.strictEqual(j.getState().state, 'error');
+  assert.match(j.getState().error, /Messages database/);
+  assert.strictEqual(extractCalls, 0, 'never reaches extraction when the scan failed');
+  assert.ok(!states.includes('ready'), 'a failed scan must not masquerade as a ready empty result');
+});
+
+test('start: an iMessage failure is non-fatal when WhatsApp still yields candidates (#1)', async () => {
+  const bridge = makeFakeBridge();
+  const j = job.createAssistantJob({
+    scanImessage: () => { throw new Error('chat.db locked'); },
+    scanWhatsapp: () => [TOMMY], // still have something to work with → proceed, don't error out
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+  });
+
+  const result = await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(j.getState().state, 'ready');
+});
+
 test('start: an unavailable provider transitions to error', async () => {
   const j = job.createAssistantJob({
     scanImessage: () => [SARAH],

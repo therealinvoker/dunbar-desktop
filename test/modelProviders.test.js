@@ -139,19 +139,32 @@ test('streamJsonl rejects when the child fails to spawn', async () => {
   );
 });
 
-test('streamJsonl writes one {id,text} line per candidate to stdin', async () => {
+test('streamJsonl writes one {id,text,is_from_me} line per candidate to stdin', async () => {
   let captured = null;
   const spawnImpl = () => {
-    const c = makeFakeChild({ lines: [line({ id: '1', ok: true, extraction: { family: [], birthdays: [] } })] });
+    const c = makeFakeChild({
+      lines: [
+        line({ id: '1', ok: true, extraction: { family: [], birthdays: [] } }),
+        line({ id: '2', ok: true, extraction: { family: [], birthdays: [] } }),
+      ],
+    });
     const origEnd = c.stdin.end;
     c.stdin.end = () => { captured = c.stdinData; origEnd(); };
     c.start();
     return c;
   };
 
-  await streamJsonl('/bin/x', ['--jsonl'], [{ id: '1', text: 'hello' }], { spawnImpl });
+  // is_from_me gives the extractor speaker context; it defaults to null when a candidate omits it.
+  await streamJsonl('/bin/x', ['--jsonl'], [
+    { id: '1', text: 'hello', is_from_me: 1 },
+    { id: '2', text: 'hi' },
+  ], { spawnImpl });
 
-  assert.strictEqual(captured, `${JSON.stringify({ id: '1', text: 'hello' })}\n`);
+  assert.strictEqual(
+    captured,
+    `${JSON.stringify({ id: '1', text: 'hello', is_from_me: 1 })}\n`
+    + `${JSON.stringify({ id: '2', text: 'hi', is_from_me: null })}\n`,
+  );
 });
 
 // ------------------------------------------------------------------ MLX provider

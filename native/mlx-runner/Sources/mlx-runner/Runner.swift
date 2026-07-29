@@ -24,15 +24,28 @@ let systemPrompt = """
 You extract family information from a short chat message. Return ONLY JSON with this exact shape: \
 {"family":[{"name":str,"relationship":str,"birthday":str|null}],"birthdays":[{"person":str,"date":str}]}. \
 relationship is like wife, husband, son, daughter, mom, dad, brother, sister. Copy names EXACTLY as \
-written. Put a birthday in 'birthdays' (and on the family member if known). Use a date string like \
-'March 3'. Extract ONLY what is stated; never invent names or dates. If nothing relevant, use empty \
-arrays. No prose, no markdown, JSON only.
+written. A first-person possessive ('my wife') is a relative of the SENDER of the message; a \
+second-person possessive ('your daughter') is the RECIPIENT's; a third-person possessive \
+('Anna's husband') is that named person's. Extract the relationship exactly as stated. Put a birthday \
+in 'birthdays' (and on the family member if known). Use a date string like 'March 3'. Extract ONLY \
+what is stated; never invent names or dates. If nothing relevant, use empty arrays. No prose, no \
+markdown, JSON only.
 """
 let fewshotIn = "my wife Sarah's birthday is March 3rd, and our son Leo just turned 2"
 let fewshotOut = "{\"family\":[{\"name\":\"Sarah\",\"relationship\":\"wife\",\"birthday\":\"March 3\"},{\"name\":\"Leo\",\"relationship\":\"son\",\"birthday\":null}],\"birthdays\":[{\"person\":\"Sarah\",\"date\":\"March 3\"}]}"
 
-func buildPrompt(_ text: String) -> String {
-    "\(systemPrompt)\n\nExample message:\n\(fewshotIn)\nJSON:\n\(fewshotOut)\n\nMessage:\n\(text)\nJSON:\n"
+/// Speaker-context preamble so the model attributes first-person possessives to the real sender.
+/// `fromMe == true` means the USER (this app's owner) sent the message; nil = unknown → omitted.
+func speakerPreamble(_ fromMe: Bool?) -> String {
+    guard let fromMe else { return "" }
+    let sender = fromMe ? "the user (this app's owner)" : "the contact (the other person)"
+    let recipient = fromMe ? "the contact (the other person)" : "the user (this app's owner)"
+    return "This message was sent BY \(sender) TO \(recipient). "
+        + "First-person mentions like \"my wife\" describe \(sender)'s own relatives.\n"
+}
+
+func buildPrompt(_ text: String, fromMe: Bool?) -> String {
+    "\(systemPrompt)\n\nExample message:\n\(fewshotIn)\nJSON:\n\(fewshotOut)\n\n\(speakerPreamble(fromMe))Message:\n\(text)\nJSON:\n"
 }
 
 // MARK: - Output structs (stable JSON protocol)
@@ -41,7 +54,13 @@ struct FamilyOut: Codable { var name: String; var relationship: String; var birt
 struct BirthdayOut: Codable { var person: String; var date: String }
 struct ExtractionOut: Codable { var family: [FamilyOut]; var birthdays: [BirthdayOut] }
 struct ResultLine: Codable { var id: String; var ok: Bool; var extraction: ExtractionOut?; var error: String?; var ms: Double? }
-struct InputLine: Codable { var id: String; var text: String }
+// `is_from_me` is OPTIONAL (older callers omit it) — 1 = sent BY the user, 0 = sent by the contact.
+struct InputLine: Codable { var id: String; var text: String; var is_from_me: Int? }
+
+func fromMeFlag(_ v: Int?) -> Bool? {
+    guard let v else { return nil }
+    return v != 0
+}
 
 func encodeJSONLine<T: Encodable>(_ value: T) -> String {
     let enc = JSONEncoder()
@@ -135,14 +154,14 @@ struct Main {
 
         let params = GenerateParameters(temperature: 0.0)
 
-        func extractOne(_ text: String) async -> (ExtractionOut?, Double, Double) {
+        func extractOne(_ text: String, fromMe: Bool?) async -> (ExtractionOut?, Double, Double) {
             let c0 = Date()
             do {
                 let result = try await container.perform { context in
                     let input = try await context.processor.prepare(
                         input: UserInput(messages: [
                             ["role": "system", "content": systemPrompt],
-                            ["role": "user", "content": buildPrompt(text)],
+                            ["role": "user", "content": buildPrompt(text, fromMe: fromMe)],
                         ])
                     )
                     return try MLXLMCommon.generate(
@@ -170,7 +189,7 @@ struct Main {
                     continue
                 }
                 processed += 1
-                let (extraction, ms, _) = await extractOne(input.text)
+                let (extraction, ms, _) = await extractOne(input.text, fromMe: fromMeFlag(input.is_from_me))
                 let out = extraction != nil
                     ? ResultLine(id: input.id, ok: true, extraction: extraction, error: nil, ms: ms)
                     : ResultLine(id: input.id, ok: false, extraction: nil, error: "unparseable", ms: ms)
@@ -187,7 +206,8 @@ struct Main {
             err("error: no input text (use --text or --jsonl)")
             exit(2)
         }
-        let (extraction, ms, tps) = await extractOne(text)
+        // Single-text smoke mode: sender unknown → neutral prompt (no attribution preamble).
+        let (extraction, ms, tps) = await extractOne(text, fromMe: nil)
         err("[mlx] \(String(format: "%.1f", tps)) tok/s")
         let out = extraction != nil
             ? ResultLine(id: "0", ok: true, extraction: extraction, error: nil, ms: ms)

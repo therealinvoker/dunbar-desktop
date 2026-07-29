@@ -27,7 +27,7 @@ struct Family: Equatable {
     @Guide(description: "The family member's given name, copied EXACTLY as it appears in the message. Empty string if no name is stated.")
     var name: String
 
-    @Guide(description: "Relationship to the message author, one word: wife, husband, partner, son, daughter, child, mom, dad, brother, sister, etc.")
+    @Guide(description: "The stated relationship, one word: wife, husband, partner, son, daughter, child, mom, dad, brother, sister, etc. For a first-person possessive ('my wife') this is the relationship to the SENDER of the message.")
     var relationship: String
 
     @Guide(description: "This person's birthday if stated in the message, e.g. 'March 3'. Null if not mentioned.")
@@ -67,11 +67,16 @@ func toOut(_ e: Extraction) -> ExtractionOut {
 
 let instructions = """
 You extract family members and birthdays from a SINGLE chat message.
+Each message is prefixed with who SENT it and who it was sent TO.
 Rules:
 - Only extract facts explicitly stated in this message. Never invent names, relationships, or dates.
 - Copy names EXACTLY as written in the message. If a relationship is mentioned with no name, use an empty name.
+- Whose relative is it? A first-person possessive ("my wife", "our son") refers to a relative of the
+  SENDER of the message. A second-person possessive ("your daughter") refers to a relative of the
+  RECIPIENT. A third-person possessive ("Anna's husband") refers to that named person's relative.
+  Extract the relationship exactly as stated; do not reassign it to someone else.
 - If nothing relevant is present, return empty arrays.
-Example — message: "my wife Sarah's birthday is March 3rd, and our son Leo just turned 2"
+Example — message sent BY the contact: "my wife Sarah's birthday is March 3rd, and our son Leo just turned 2"
 family = [{name:"Sarah", relationship:"wife", birthday:"March 3"}, {name:"Leo", relationship:"son", birthday:null}]
 birthdays = [{person:"Sarah", date:"March 3"}]
 """
@@ -128,12 +133,23 @@ struct ResultLine: Codable {
     var ms: Double?
 }
 
+/// Build the speaker-context preamble so the model attributes first-person possessives to the actual
+/// sender. `fromMe == true` means the USER (this app's owner) sent the message; nil = unknown → we
+/// omit the preamble and fall back to the neutral prompt.
+func speakerPreamble(fromMe: Bool?) -> String {
+    guard let fromMe else { return "" }
+    let sender = fromMe ? "the user (this app's owner)" : "the contact (the other person)"
+    let recipient = fromMe ? "the contact (the other person)" : "the user (this app's owner)"
+    return "This message was sent BY \(sender) TO \(recipient). "
+        + "First-person mentions like \"my wife\" therefore describe \(sender)'s own relatives.\n"
+}
+
 @available(macOS 26.0, *)
-func extractOne(text: String) async throws -> Extraction {
+func extractOne(text: String, fromMe: Bool?) async throws -> Extraction {
     // Fresh session per chunk so context does not accumulate.
     let session = LanguageModelSession(instructions: instructions)
     let options = GenerationOptions(temperature: 0.0)
-    let prompt = "Message:\n\(text)"
+    let prompt = "\(speakerPreamble(fromMe: fromMe))Message:\n\(text)"
     let response = try await session.respond(to: prompt, generating: Extraction.self, options: options)
     return response.content
 }
@@ -156,7 +172,13 @@ func parseArgs() -> (availability: Bool, jsonl: Bool, text: String?) {
     return (availability, jsonl, text)
 }
 
-struct InputLine: Codable { var id: String; var text: String }
+// `is_from_me` is OPTIONAL (older callers omit it) — 1 = sent BY the user, 0 = sent by the contact.
+struct InputLine: Codable { var id: String; var text: String; var is_from_me: Int? }
+
+func fromMeFlag(_ v: Int?) -> Bool? {
+    guard let v else { return nil }
+    return v != 0
+}
 
 @main
 struct Main {
@@ -194,7 +216,7 @@ struct Main {
                 processed += 1
                 let t0 = Date()
                 do {
-                    let extraction = try await extractOne(text: input.text)
+                    let extraction = try await extractOne(text: input.text, fromMe: fromMeFlag(input.is_from_me))
                     let ms = Date().timeIntervalSince(t0) * 1000
                     okCount += 1
                     let out = ResultLine(id: input.id, ok: true, extraction: toOut(extraction), error: nil, ms: ms)
@@ -226,7 +248,8 @@ struct Main {
             exit(2)
         }
         do {
-            let extraction = try await extractOne(text: text)
+            // Single-text smoke mode: sender is unknown → neutral prompt (no attribution preamble).
+            let extraction = try await extractOne(text: text, fromMe: nil)
             print(encodeJSONLine(toOut(extraction)))
         } catch {
             err("error: \(error)")
