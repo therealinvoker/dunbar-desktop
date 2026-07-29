@@ -46,6 +46,7 @@ const mcpClientConfig = require('./lib/mcpClientConfig');
 const mcpWriteBridge = require('./lib/mcpWriteBridge');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
+const windowState = require('./lib/windowState');
 
 /** Where pre-hydrate phone snapshots live: ~/Library/Application Support/Dunbar/backups. */
 function phoneBackupDir() {
@@ -507,9 +508,17 @@ async function reusableSyncQrPayload(started) {
 }
 
 function createWindow() {
-  mainWindow = new BrowserWindow({
+  // Restore the last-used size/position (clamped onto a currently-visible display), falling back to
+  // the original centered 980×900 when there's no valid saved state. windowState never throws — a
+  // read failure just yields these defaults, so window creation can't be blocked by bad persistence.
+  const initialBounds = windowState.getInitialWindowOptions({
     width: 980,
     height: 900,
+    minWidth: 720,
+    minHeight: 680,
+  });
+  mainWindow = new BrowserWindow({
+    ...initialBounds,
     minWidth: 720,
     minHeight: 680,
     icon: ICON_PNG,
@@ -536,6 +545,10 @@ function createWindow() {
   // Keep the title empty: stop the document <title> ("Dunbar") from bleeding into the title bar.
   mainWindow.webContents.on('page-title-updated', (e) => e.preventDefault());
   mainWindow.setTitle('');
+
+  // Persist size/position going forward and re-apply the saved maximized/fullscreen state now that the
+  // window exists. Best-effort: a save failure is logged inside the module, never fatal here.
+  windowState.manage(mainWindow);
 
   // Authoritatively pin the embedded app <webview>'s preferences. The <webview preload="…"> ATTRIBUTE
   // alone does NOT reliably attach preload-app.js (the synchronous sql.js client) — Electron only
