@@ -159,6 +159,18 @@ const els = {
   emailCancel2: document.getElementById('email-cancel-2'),
   // Chrome-level toast stack (outside #views, so it survives every overlay open/close).
   toastRegion: document.getElementById('toast-region'),
+  // Assistant view (WS-A chrome shell): the overlay + its prereq rows, selectors, and actions.
+  assistantView: document.getElementById('view-assistant'),
+  assistantAiDesc: document.getElementById('assistant-req-ai-desc'),
+  assistantAiControls: document.getElementById('assistant-req-ai-controls'),
+  assistantFdaDesc: document.getElementById('assistant-req-fda-desc'),
+  assistantFdaControls: document.getElementById('assistant-req-fda-controls'),
+  assistantModelProvider: document.getElementById('assistant-model-provider'),
+  assistantReviewMode: document.getElementById('assistant-review-mode'),
+  assistantScanScope: document.getElementById('assistant-scan-scope'),
+  assistantDiscover: document.getElementById('assistant-discover'),
+  assistantDiscoverHint: document.getElementById('assistant-discover-hint'),
+  assistantRequestInfo: document.getElementById('assistant-request-info'),
 };
 
 // ── Toasts ────────────────────────────────────────────────────────────────────────────────────────
@@ -1167,6 +1179,151 @@ async function syncPermissionsPassively() {
   }
 }
 
+// ── Assistant (WS-A chrome shell) ───────────────────────────────────────────────────────────────
+// The Assistant view is desktop CHROME (not an embedded app route). This block owns its prereq
+// probes (Apple Intelligence + Full Disk Access), the Discover gate, and the persisted selector
+// scaffolding. The crawl, model-provider logic, and review UI are later workstreams (WS-D/WS-E) —
+// the seams are marked with TODO(WS-*).
+
+// Persisted selector keys (synced `settings` table) + their WS-A defaults. Only the Apple FM provider
+// + review/scan defaults are live for WS-A; the other provider options are disabled placeholders.
+const ASSISTANT_SETTING_KEYS = {
+  provider: 'assistant_model_provider',
+  reviewMode: 'assistant_review_mode',
+  scanScope: 'assistant_scan_scope',
+};
+const ASSISTANT_SETTING_DEFAULTS = {
+  [ASSISTANT_SETTING_KEYS.provider]: 'apple-fm',
+  [ASSISTANT_SETTING_KEYS.reviewMode]: 'review',
+  [ASSISTANT_SETTING_KEYS.scanScope]: '2y',
+};
+
+// Last known Apple Intelligence availability, so the Discover gate can be recomputed without a
+// re-probe. Mirrors the module-level `fdaGranted` used by the Connect panel.
+let assistantAiAvailable = false;
+
+/**
+ * Render one Requirements row: a description line plus a status badge and (when not satisfied) a fix
+ * button that deep-links the right System Settings pane. Reuses the shared badge()/button() helpers,
+ * mirroring the Connect panel's FDA affordance.
+ */
+function renderAssistantReq(descEl, controlsEl, { descText, badgeText, badgeKind, fixLabel, onFix }) {
+  if (descEl) descEl.textContent = descText || '';
+  if (!controlsEl) return;
+  controlsEl.replaceChildren();
+  controlsEl.append(badge(badgeText, badgeKind));
+  if (fixLabel && typeof onFix === 'function') controlsEl.append(button(fixLabel, 'secondary', onFix));
+}
+
+/**
+ * Probe BOTH Assistant prerequisites, paint their badges, and toggle the Discover button.
+ *   - Apple Intelligence via `check-apple-intelligence` (spawns the native helper in main).
+ *   - Full Disk Access via the existing prompt-free `check-fda` probe (refreshFda).
+ * Discover is enabled only when the selected provider is ready (Apple FM = available for WS-A) AND
+ * FDA is granted. Run on view open + on window focus (so granting a prereq and returning unlocks it
+ * with no extra click), mirroring syncPermissionsPassively. Never throws.
+ */
+async function refreshAssistantPrereqs() {
+  if (els.assistantAiDesc) els.assistantAiDesc.textContent = 'Checking…';
+  if (els.assistantFdaDesc) els.assistantFdaDesc.textContent = 'Checking…';
+
+  // Apple Intelligence (on-device model) via the native helper.
+  let ai = { available: false, detail: '', enableSteps: '' };
+  try {
+    ai = await window.dunbar.checkAppleIntelligence();
+  } catch {
+    ai = { available: false, detail: 'Could not check Apple Intelligence on this Mac.' };
+  }
+  assistantAiAvailable = Boolean(ai && ai.available);
+  if (assistantAiAvailable) {
+    renderAssistantReq(els.assistantAiDesc, els.assistantAiControls, {
+      descText: 'On-device model ready — nothing leaves your Mac.',
+      badgeText: '✓ Ready',
+      badgeKind: 'ok',
+    });
+  } else {
+    renderAssistantReq(els.assistantAiDesc, els.assistantAiControls, {
+      descText: (ai && ai.detail) || 'Apple Intelligence is not available on this Mac.',
+      badgeText: 'Needs setup',
+      badgeKind: 'warn',
+      fixLabel: 'Open settings…',
+      onFix: () => {
+        window.dunbar.openAppleIntelligenceSettings().catch(() => {});
+      },
+    });
+  }
+
+  // Full Disk Access via the prompt-free probe (sets the module-level fdaGranted too).
+  const fda = await refreshFda();
+  if (fda) {
+    renderAssistantReq(els.assistantFdaDesc, els.assistantFdaControls, {
+      descText: 'Dunbar can read your local Messages on this Mac.',
+      badgeText: '✓ Granted',
+      badgeKind: 'ok',
+    });
+  } else {
+    renderAssistantReq(els.assistantFdaDesc, els.assistantFdaControls, {
+      descText: 'Dunbar needs Full Disk Access to read Messages on this Mac.',
+      badgeText: 'Needs setup',
+      badgeKind: 'warn',
+      fixLabel: 'Grant access…',
+      onFix: async () => {
+        // Opens the Full Disk Access pane (main decides purely from the safe FDA probe), then re-checks.
+        try {
+          await window.dunbar.requestSource('imessage');
+        } catch {
+          /* ignore — re-probe below reflects reality */
+        }
+        refreshAssistantPrereqs();
+      },
+    });
+  }
+
+  // Discover gate: selected provider ready (Apple FM = available for WS-A) AND FDA granted.
+  // TODO(WS-D): generalize "provider ready" to MLX (downloaded+verified) / BYO (endpoint reachable).
+  const discoverEnabled = Boolean(assistantAiAvailable && fda);
+  if (els.assistantDiscover) els.assistantDiscover.disabled = !discoverEnabled;
+  if (els.assistantDiscoverHint) {
+    els.assistantDiscoverHint.textContent = discoverEnabled
+      ? ''
+      : 'Discover unlocks once Apple Intelligence and Full Disk Access are both ready above.';
+  }
+}
+
+// Load persisted selector values + wire change→persist. Idempotent (wires listeners once). The
+// actual effect of a change (provider download, review behavior, scan window) is WS-D/WS-E; WS-A only
+// persists the choice to the synced `settings` table.
+let assistantSelectorsInited = false;
+async function initAssistantSelectors() {
+  if (assistantSelectorsInited) return;
+  assistantSelectorsInited = true;
+
+  const fields = [
+    [els.assistantModelProvider, ASSISTANT_SETTING_KEYS.provider],
+    [els.assistantReviewMode, ASSISTANT_SETTING_KEYS.reviewMode],
+    [els.assistantScanScope, ASSISTANT_SETTING_KEYS.scanScope],
+  ];
+
+  let stored = {};
+  try {
+    stored = (await window.dunbar.assistantGetSettings(Object.values(ASSISTANT_SETTING_KEYS))) || {};
+  } catch {
+    stored = {};
+  }
+
+  for (const [selectEl, key] of fields) {
+    if (!selectEl) continue;
+    const desired = stored[key] || ASSISTANT_SETTING_DEFAULTS[key];
+    // Never select a disabled placeholder option (e.g. a persisted 'mlx' before WS-D lands).
+    const usable = [...selectEl.options].some((o) => o.value === desired && !o.disabled);
+    selectEl.value = usable ? desired : ASSISTANT_SETTING_DEFAULTS[key];
+    selectEl.addEventListener('change', () => {
+      // TODO(WS-D): a provider change will drive availability/download flows; WS-A just persists.
+      window.dunbar.assistantSetSettings({ [key]: selectEl.value }).catch(() => {});
+    });
+  }
+}
+
 /** Append a single free-text line to the counts list (shared by Mac sources + Contacts/Spreadsheet). */
 function appendCountLine(text) {
   const li = document.createElement('li');
@@ -1593,6 +1750,11 @@ window.dunbar.onSyncDevicesConverged((data) => {
 // Data) prompt. It never opens the FDA pane, so returning to the app can't trigger a settings-jump loop.
 window.addEventListener('focus', () => {
   syncPermissionsPassively();
+  // Re-probe the Assistant prereqs when returning to the app with its view open (mirrors the passive
+  // FDA sync): granting Apple Intelligence / Full Disk Access in System Settings and tabbing back then
+  // auto-unlocks the Discover button. Gated on the view being open so we don't spawn the helper on
+  // every focus.
+  if (els.assistantView && !els.assistantView.hidden) refreshAssistantPrereqs();
 });
 
 // Immediate paint from cached/default state (synchronous, no probe) so the section shows instantly.
@@ -1619,30 +1781,48 @@ renderSectionFromCache();
 
   navtabs.forEach((tab) => {
     tab.addEventListener('click', () => {
-      // A left-nav click always returns to the app view: dismiss any open overlay (Connections OR the
-      // Sync devices overlay) so it can't stay layered on top / block interaction, then navigate the
-      // app to the tab. The guest's open-request counters are unchanged, so pollGuestState won't
-      // immediately reopen either.
+      // A left-nav click always dismisses any open overlay (Connections OR the Sync devices overlay)
+      // so it can't stay layered on top / block interaction. The guest's open-request counters are
+      // unchanged, so pollGuestState won't immediately reopen either.
       closeConnect();
       closeSync();
+      // Assistant is a CHROME view, not an app route → open it instead of navigating the webview.
+      if (tab.dataset.view === 'assistant') {
+        openAssistant();
+        return;
+      }
+      // Any app tab: close the Assistant chrome view first, then drive the embedded app to the route.
+      closeAssistant();
       navigateApp(tab.dataset.route);
     });
   });
 
   // Daily-nudge deep link: main sends the route (e.g. `/(tabs)/today?focusPerson=<id>`) when a
-  // notification is clicked. Dismiss any overlay and drive the app view to it, exactly like a tab.
+  // notification is clicked. Dismiss any overlay/chrome view and drive the app view to it like a tab.
   window.dunbar.onNavigateAppView((route) => {
     closeConnect();
     closeSync();
+    closeAssistant();
     navigateApp(route);
   });
 
-  // Highlight the active tab from the webview's current route (group-stripped, e.g. "/circles").
+  // Highlight the active tab from the webview's current route (group-stripped, e.g. "/circles") OR
+  // from an open chrome view. A tab with `data-view` (the Assistant) lights when that chrome view is
+  // open; the route-backed app tabs light by path, but only when NO chrome view is open (so opening
+  // Assistant visibly takes over the selection). Caches the last path so closeAssistant can re-light
+  // the right app tab without waiting for the next poll.
   function highlightActive(path) {
-    if (typeof path !== 'string') return;
+    if (typeof path === 'string') currentPath = path;
     navtabs.forEach((tab) => {
+      if (tab.dataset.view) {
+        tab.classList.toggle('active', openChromeView === tab.dataset.view);
+        return;
+      }
       const name = tab.dataset.name;
-      const active = path === `/${name}` || path.endsWith(`/${name}`);
+      const active =
+        !openChromeView &&
+        typeof currentPath === 'string' &&
+        (currentPath === `/${name}` || currentPath.endsWith(`/${name}`));
       tab.classList.toggle('active', active);
     });
   }
@@ -1656,6 +1836,12 @@ renderSectionFromCache();
   // `window.__dunbarSyncRequests` from Settings ▸ Your data ▸ Sync devices (web branch); when it climbs
   // past this we open the dedicated Sync overlay. Reset to 0 on each (re)load alongside lastConnectReq.
   let lastSyncReq = 0;
+  // Which CHROME view (not an embedded app route) is currently open, if any. Today only 'assistant'.
+  // While a chrome view is open the app tabs de-highlight and the chrome view's own navtab lights up.
+  let openChromeView = null;
+  // The app <webview>'s last-reported route (group-stripped), cached so closeAssistant can re-light
+  // the correct app tab immediately without waiting for the next 700ms poll.
+  let currentPath = '';
   // Guest→host: the last in-app theme preference we've pushed to main. The app view publishes its
   // `theme_pref` ('system' | 'light' | 'dark') on `window.__dunbarThemePref`; when it differs from
   // this we forward it so the native chrome flips via `nativeTheme.themeSource` (see main.js). Null
@@ -1789,6 +1975,51 @@ renderSectionFromCache();
   window.__dunbarOpenSync = openSync;
   document.getElementById('close-sync').addEventListener('click', closeSync);
 
+  // ── Assistant view ──────────────────────────────────────────────────────────────
+  // A CHROME view (not an embedded app route), opened from the left-nav Assistant tab. Mirrors
+  // openConnect/closeConnect: toggle the overlay's hidden attr, keep the navtab highlight in sync, and
+  // (on open + on focus) re-probe the prerequisites so the Discover gate reflects reality.
+  function openAssistant() {
+    if (!els.assistantView) return;
+    els.assistantView.hidden = false;
+    openChromeView = 'assistant';
+    highlightActive();
+    // Probe Apple Intelligence + Full Disk Access and toggle Discover accordingly.
+    refreshAssistantPrereqs();
+  }
+  function closeAssistant() {
+    if (!els.assistantView) return;
+    els.assistantView.hidden = true;
+    if (openChromeView === 'assistant') openChromeView = null;
+    // Re-light the app tab for the current route now that the chrome view is gone.
+    highlightActive(currentPath);
+  }
+  // Host-side hook (QA parity with __dunbarOpenConnect/__dunbarOpenSync).
+  window.__dunbarOpenAssistant = openAssistant;
+  const closeAssistantBtn = document.getElementById('close-assistant');
+  if (closeAssistantBtn) closeAssistantBtn.addEventListener('click', closeAssistant);
+
+  // Load + persist the selector scaffolding once (provider / review mode / scan scope).
+  initAssistantSelectors();
+
+  // Discover: DISABLED until both prereqs are met (refreshAssistantPrereqs toggles it). The click is a
+  // WS-E seam — the background Discover job (lib/assistantJob via IPC) isn't wired in WS-A.
+  if (els.assistantDiscover) {
+    els.assistantDiscover.addEventListener('click', () => {
+      // TODO(WS-E): start the background scan/extract/guard job and show progress + review here.
+    });
+  }
+
+  // "Request info from a circle" → reuse the app's existing /request-info route. Close the Assistant
+  // chrome view first (like the post-import Continue), then drive the embedded app to the route.
+  // TODO(WS-F): richer request-info entry (prefill / circle picker); a working button is enough here.
+  if (els.assistantRequestInfo) {
+    els.assistantRequestInfo.addEventListener('click', () => {
+      closeAssistant();
+      navigateApp('/request-info');
+    });
+  }
+
   // Post-import "Continue" → Circles (revealed by revealPostImport after an import completes). Dismiss
   // the overlay and drive the embedded app view to Circles via the same nav bridge the top-bar uses.
   if (els.continueCircles) {
@@ -1830,6 +2061,8 @@ renderSectionFromCache();
       closeConnect();
     } else if (!syncOverlay.hidden) {
       closeSync();
+    } else if (els.assistantView && !els.assistantView.hidden) {
+      closeAssistant();
     }
   });
 

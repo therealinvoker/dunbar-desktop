@@ -3,3 +3,6 @@ dist/
 out/
 *.log
 .DS_Store
+# Swift build artifacts for the native Apple Intelligence helper (rebuilt on demand by
+# scripts/build-fm-helper.sh; the binary is embedded at packaging time, never committed).
+native/fm-helper/.build/

@@ -19,9 +19,10 @@
     "rebuild": "electron-rebuild -f -w better-sqlite3 && electron-rebuild -f -o better-sqlite3 -m ../dunbar-helper -v $(node -p \"require('electron/package.json').version\")",
     "version:sync": "node scripts/sync-version.mjs",
     "version:check": "node scripts/sync-version.mjs --check",
-    "prepack:mac": "node scripts/sync-version.mjs && node scripts/generate-theme.js",
+    "build:fm-helper": "bash scripts/build-fm-helper.sh",
+    "prepack:mac": "node scripts/sync-version.mjs && node scripts/generate-theme.js && bash scripts/build-fm-helper.sh",
     "pack:mac": "electron-builder --dir --config electron-builder.cjs",
-    "predist:mac": "node scripts/sync-version.mjs && node scripts/generate-theme.js",
+    "predist:mac": "node scripts/sync-version.mjs && node scripts/generate-theme.js && bash scripts/build-fm-helper.sh",
     "dist:mac": "electron-builder --config electron-builder.cjs",
     "test": "node --test \"test/*.test.js\""
   },

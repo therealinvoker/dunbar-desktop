@@ -61,6 +61,23 @@
           </svg>
           <span>Insights</span>
         </button>
+        <!-- Assistant: a CHROME view (not an embedded app route), so it carries data-view instead of
+             data-route. The nav click handler branches on data-view → openAssistant()/closeAssistant()
+             (mirrors the Connect/Sync overlays) rather than navigating the app <webview>. Placed
+             directly BEFORE Settings. -->
+        <button class="navtab" type="button" data-view="assistant" aria-label="Assistant">
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+            <path
+              d="M10 2.2l1.8 4.1 4.1 1.8-4.1 1.8L10 14l-1.8-4.1L4.1 8.1l4.1-1.8L10 2.2z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linejoin="round"
+            />
+            <circle cx="15.6" cy="14.6" r="1.5" fill="currentColor" />
+          </svg>
+          <span>Assistant</span>
+        </button>
         <button class="navtab" type="button" data-name="settings" data-route="/(tabs)/settings" aria-label="Settings">
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
             <line x1="2" y1="6" x2="18" y2="6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
@@ -327,6 +344,111 @@
                   </div>
                   <span id="sync-paste-status" class="status" role="status" aria-live="polite"></span>
                 </details>
+              </section>
+            </main>
+          </div>
+        </aside>
+      </div>
+
+      <!-- Assistant — a CHROME view (not an embedded app route), layered over the app view in the
+           content region like the Connect/Sync overlays. On-device only: it mines this Mac's local
+           Messages via Apple's on-device model to find birthdays + family/partner names, and writes
+           nothing off the device. Opened from the left-nav Assistant tab (openAssistant); dismissed
+           via the ✕, a nav click, or Escape. Requirements + selectors are the WS-A shell; the crawl,
+           model providers, and review UI are later workstreams (WS-D/WS-E). -->
+      <div id="view-assistant" class="overlay" hidden>
+        <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Assistant">
+          <header class="overlay-header">
+            <h2 class="overlay-title">Assistant</h2>
+            <button id="close-assistant" class="icon-btn" type="button" aria-label="Back to app">✕</button>
+          </header>
+          <div class="overlay-body">
+            <main class="app">
+              <section class="panel">
+                <h2>Find birthdays &amp; family, on your Mac</h2>
+                <p class="panel-intro">
+                  The Assistant reads your local Messages <strong>on this Mac</strong> using Apple’s
+                  on-device intelligence — nothing is uploaded and no message text ever leaves your
+                  computer. It looks for the little things people mention in passing: birthdays, and
+                  the names of partners, kids and family, so Dunbar can remind you about the people who
+                  matter to the people you care about.
+                </p>
+              </section>
+
+              <!-- Requirements: two prereq rows, populated by refreshAssistantPrereqs(). Each row's
+                   controls (a status badge + an optional fix button) are built with the shared
+                   badge()/button() helpers, mirroring the Connect panel's FDA affordance. -->
+              <section class="panel">
+                <h2>Requirements</h2>
+                <p class="panel-intro">
+                  Two one-time requirements let the Assistant run entirely on your Mac.
+                </p>
+                <ul class="assistant-reqs">
+                  <li class="assistant-req" id="assistant-req-ai">
+                    <div class="assistant-req-text">
+                      <span class="assistant-req-label">Apple Intelligence</span>
+                      <span class="assistant-req-desc" id="assistant-req-ai-desc">Checking…</span>
+                    </div>
+                    <div class="assistant-req-controls" id="assistant-req-ai-controls"></div>
+                  </li>
+                  <li class="assistant-req" id="assistant-req-fda">
+                    <div class="assistant-req-text">
+                      <span class="assistant-req-label">Full Disk Access</span>
+                      <span class="assistant-req-desc" id="assistant-req-fda-desc">Checking…</span>
+                    </div>
+                    <div class="assistant-req-controls" id="assistant-req-fda-controls"></div>
+                  </li>
+                </ul>
+              </section>
+
+              <!-- Selector scaffolding (WS-A). These persist to the synced `settings` table so a choice
+                   survives relaunch + syncs to the phone, but the actual provider/download logic and the
+                   Discover job are WS-D / WS-E — the controls are inert placeholders until then. -->
+              <section class="panel">
+                <h2>Assistant settings</h2>
+                <div class="assistant-field">
+                  <label for="assistant-model-provider">Model</label>
+                  <select id="assistant-model-provider" class="assistant-select">
+                    <option value="apple-fm">Apple Intelligence (on-device, default)</option>
+                    <!-- TODO(WS-D): MLX one-click download + BYO local endpoint providers. -->
+                    <option value="mlx" disabled>Local MLX model — coming soon</option>
+                    <option value="byo" disabled>Bring your own local model — coming soon</option>
+                  </select>
+                  <span class="assistant-field-hint">Runs entirely on this Mac. More providers arrive later.</span>
+                </div>
+                <div class="assistant-field">
+                  <label for="assistant-review-mode">When findings are ready</label>
+                  <select id="assistant-review-mode" class="assistant-select">
+                    <option value="review">Let me review everything first (default)</option>
+                    <option value="auto">Auto-apply confident findings, review the rest</option>
+                  </select>
+                  <span class="assistant-field-hint">You can change this any time before running Discover.</span>
+                </div>
+                <div class="assistant-field">
+                  <label for="assistant-scan-scope">How far back to look</label>
+                  <select id="assistant-scan-scope" class="assistant-select">
+                    <option value="1y">The last year</option>
+                    <option value="2y">The last 2 years (default)</option>
+                    <option value="5y">The last 5 years</option>
+                    <option value="all">All messages</option>
+                  </select>
+                  <span class="assistant-field-hint">A wider window finds more, but takes longer to scan.</span>
+                </div>
+              </section>
+
+              <!-- Actions. Discover is DISABLED until both requirements are met (Apple Intelligence
+                   available AND Full Disk Access granted); its click handler is a WS-E seam (no-op for
+                   now). Request info reuses the app's existing /request-info route. -->
+              <section class="panel">
+                <div class="assistant-actions">
+                  <button id="assistant-discover" class="btn primary" type="button" disabled>
+                    Discover relationships
+                  </button>
+                  <button id="assistant-request-info" class="btn secondary" type="button">
+                    Request info from a circle
+                  </button>
+                </div>
+                <span id="assistant-discover-hint" class="hint"></span>
               </section>
             </main>
           </div>

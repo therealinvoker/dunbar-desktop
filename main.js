@@ -34,6 +34,7 @@ const {
   probeFullDiskAccess,
 } = require('./lib/fda');
 const appdb = require('./lib/appdb');
+const fmHelper = require('./lib/fmHelper');
 const messages = require('./lib/messages');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
@@ -1322,6 +1323,53 @@ ipcMain.handle('request-source', async (_event, id) => {
     openedFda: Boolean(openedUrl),
     openedUrl,
   };
+});
+
+// ── Assistant (WS-A chrome shell) ──────────────────────────────────────────────────────────────
+// Apple Intelligence availability probe for the Assistant view's prereq badge + Discover gate.
+// Spawns the bundled native `fm-extractor --availability` (lib/fmHelper) — the first child_process in
+// main. Always resolves { available, reason, detail, enableSteps }; every failure mode (missing
+// helper, spawn error, timeout, bad output) maps to a distinct available:false reason (never throws).
+ipcMain.handle('check-apple-intelligence', async () => fmHelper.checkAvailability());
+
+// Read a set of Assistant settings from the synced `settings` table by key. Returns { key: value|null }
+// for each requested key. Backs the chrome Assistant view's selector state (model provider / review
+// mode / scan scope) without coupling the chrome to the app-view's repository. Read-only + tolerant.
+ipcMain.handle('assistant-get-settings', async (_event, keys = []) => {
+  const out = {};
+  if (Array.isArray(keys)) {
+    for (const key of keys) {
+      if (typeof key === 'string') out[key] = appdb.getSetting(key) ?? null;
+    }
+  }
+  return out;
+});
+
+// Persist Assistant selector settings (upsert into the synced `settings` table). Accepts a plain
+// { key: value } map; values are coerced to strings (TEXT column) and sync to the phone on the next
+// device sync. Additive + best-effort; returns { ok:true }.
+ipcMain.handle('assistant-set-settings', async (_event, entries = {}) => {
+  if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
+    for (const [key, value] of Object.entries(entries)) appdb.setSetting(key, value);
+  }
+  return { ok: true };
+});
+
+// Deep-link to System Settings ▸ Apple Intelligence & Siri so the user can turn Apple Intelligence
+// on (the Assistant's "Turn on…" fix button). Like FDA, macOS can't toggle this for us; this opens
+// the pane. Tries the Siri/Apple-Intelligence anchor, then falls back to the Settings root — both via
+// shell.openExternal (an OS URL scheme, not a shell command) → { opened, url|null }.
+ipcMain.handle('assistant-open-ai-settings', async () => {
+  const candidates = ['x-apple.systempreferences:com.apple.Siri-Settings.extension', 'x-apple.systempreferences:'];
+  for (const url of candidates) {
+    try {
+      await shell.openExternal(url);
+      return { opened: true, url };
+    } catch {
+      // Try the next (broader) URL.
+    }
+  }
+  return { opened: false, url: null };
 });
 
 // Run the Phase-1 pipeline for the enabled sources and start the LAN handoff. Returns the counts +

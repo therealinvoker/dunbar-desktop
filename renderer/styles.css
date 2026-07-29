@@ -1173,3 +1173,126 @@ body {
   outline: 2px solid var(--c-accent);
   outline-offset: 2px;
 }
+
+/* ── Assistant view (WS-A chrome shell) ─────────────────────────────────────────────────────────
+   The Assistant view reuses the .overlay/.overlay-panel/.panel chrome (so it themes in light + dark
+   via the same --c-* tokens), and adds a few view-specific pieces: the Requirements rows, the
+   selector fields, and the action row. Everything is token-driven — no hardcoded colors. */
+
+.assistant-reqs {
+  list-style: none;
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+}
+
+.assistant-req {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-md) 0;
+  border-bottom: 1px solid var(--c-border);
+}
+
+.assistant-req:last-child {
+  border-bottom: none;
+}
+
+.assistant-req-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.assistant-req-label {
+  font-weight: 600;
+  color: var(--c-ink);
+}
+
+.assistant-req-desc {
+  font-size: 13px;
+  color: var(--c-muted);
+}
+
+.assistant-req-controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* Status badge inside a Requirements row — same pill treatment as the Connect panel's source badges
+   (.source .badge), scoped here so the Assistant view doesn't depend on .source markup. */
+.assistant-req-controls .badge {
+  font-size: 12px;
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-surface-alt);
+  color: var(--c-muted);
+  white-space: nowrap;
+}
+
+.assistant-req-controls .badge.ok {
+  color: var(--c-sage-ink);
+  border-color: var(--c-sage);
+  background: transparent;
+}
+
+.assistant-req-controls .badge.warn {
+  color: var(--c-accent);
+  border-color: var(--c-accent-soft);
+  background: var(--c-accent-wash);
+}
+
+/* Selector field: label over a full-width <select>, with a muted hint below. */
+.assistant-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin-top: var(--space-md);
+}
+
+.assistant-field:first-of-type {
+  margin-top: var(--space-sm);
+}
+
+.assistant-field > label {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--c-ink);
+}
+
+.assistant-select {
+  width: 100%;
+  background: var(--c-surface-alt);
+  color: var(--c-ink);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  padding: 8px var(--space-md);
+  font: 14px/1.4 var(--font-sans);
+}
+
+.assistant-select:focus {
+  outline: none;
+  border-color: var(--c-accent-soft);
+}
+
+.assistant-field-hint {
+  font-size: 12.5px;
+  color: var(--c-muted);
+}
+
+/* Action row: Discover (primary, gated) beside Request info (secondary). */
+.assistant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+#assistant-discover-hint {
+  display: block;
+  margin-top: var(--space-sm);
+}

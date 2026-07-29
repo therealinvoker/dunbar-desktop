@@ -24,6 +24,32 @@ contextBridge.exposeInMainWorld('dunbar', {
    */
   requestSource: (id) => ipcRenderer.invoke('request-source', id),
 
+  /**
+   * Assistant (WS-A): probe on-device Apple Intelligence availability by spawning the bundled native
+   * `fm-extractor --availability` helper → { available, reason, detail, enableSteps }. Never rejects;
+   * an unavailable/missing/timed-out helper comes back as `available:false` with a distinct `reason`
+   * and user-facing `detail`/`enableSteps`. Drives the Assistant prereq badge + the Discover gate.
+   */
+  checkAppleIntelligence: () => ipcRenderer.invoke('check-apple-intelligence'),
+
+  /**
+   * Assistant (WS-A): open System Settings ▸ Apple Intelligence & Siri (the "Turn on Apple
+   * Intelligence" fix button) → { opened, url }. macOS can't toggle it for us; this opens the pane.
+   */
+  openAppleIntelligenceSettings: () => ipcRenderer.invoke('assistant-open-ai-settings'),
+
+  /**
+   * Assistant (WS-A): read selector settings (model provider / review mode / scan scope) from the
+   * synced `settings` table for the given keys → { key: value|null }. Read-only.
+   */
+  assistantGetSettings: (keys) => ipcRenderer.invoke('assistant-get-settings', keys),
+
+  /**
+   * Assistant (WS-A): persist selector settings (a { key: value } map) into the synced `settings`
+   * table → { ok:true }. Values sync to the phone on the next device sync.
+   */
+  assistantSetSettings: (entries) => ipcRenderer.invoke('assistant-set-settings', entries),
+
   /** Run the pipeline + start the handoff → { rows, people, perSource, deepLink, qrDataUrl, ... }. */
   syncToPhone: (payload) => ipcRenderer.invoke('sync-to-phone', payload),
 

@@ -50,6 +50,30 @@ test('appdb: CRUD + transaction via the bridge ops', async () => {
   assert.strictEqual(count, 2);
 });
 
+test('appdb: getSetting/setSetting upsert into the synced settings table', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  appdb.setSetting('assistant_model_provider', 'apple-fm');
+  const initial = appdb.getSetting('assistant_model_provider');
+
+  assert.strictEqual(initial, 'apple-fm');
+
+  // Upsert (ON CONFLICT) replaces rather than duplicating the key.
+  appdb.setSetting('assistant_model_provider', 'mlx');
+  const updated = appdb.getSetting('assistant_model_provider');
+  const rowCount = appdb.handle({
+    op: 'all',
+    sql: 'SELECT COUNT(*) AS n FROM settings WHERE key = ?',
+    params: ['assistant_model_provider'],
+  }).rows[0].n;
+
+  assert.strictEqual(updated, 'mlx');
+  assert.strictEqual(rowCount, 1);
+  // Absent key reads back undefined (not a throw).
+  assert.strictEqual(appdb.getSetting('nonexistent_key'), undefined);
+});
+
 test('appdb: readSnapshotJson emits the versioned camelCase envelope the app-view unions', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);

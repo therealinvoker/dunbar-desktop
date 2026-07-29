@@ -19,6 +19,28 @@ signing identity on auto-detect, and enables notarization **only** when credenti
 - After signing, electron-builder submits the app to Apple's notary service and **staples** the
   ticket, then packages the DMG/ZIP.
 
+### The native `fm-extractor` helper (Apple Intelligence)
+
+`native/fm-helper` builds a small **Swift Mach-O binary**, `fm-extractor`, that wraps Apple's
+on-device FoundationModels framework (the Assistant feature's availability probe today; message
+extraction later). It is **not** JavaScript, so it can't live in `app.asar`; `electron-builder.cjs`
+embeds it via `extraResources` at **`Contents/Resources/fm-helper/fm-extractor`**, and
+`lib/fmHelper.js` resolves it there in packaged builds (and at
+`native/fm-helper/.build/release/fm-extractor` in dev).
+
+- **Fresh binary every build.** `prepack:mac` / `predist:mac` run `scripts/build-fm-helper.sh`
+  (`swift build -c release`) **before** electron-builder packages, so the embedded binary always
+  matches the source. Building requires **macOS 26+ and a Swift 6 toolchain** (Xcode) — the same
+  machine that produces the notarized build.
+- **It must be signed.** electron-builder code-signs nested Mach-O executables it finds under the
+  bundle — including this one — with the **same Developer ID + hardened runtime** as the app, which
+  is what the notary service and Gatekeeper require for a spawned child executable. No extra config
+  is needed beyond the `extraResources` entry; just don't add it to `signIgnore`.
+- **Why it can load FoundationModels.** Dunbar spawns `fm-extractor` as a **separate process**, and
+  the app bundle already declares `com.apple.security.cs.disable-library-validation`
+  (`build/entitlements.mac.plist`), so the helper — signed by the same Team ID — loads the system
+  framework without a library-validation rejection.
+
 ## One-time setup
 
 1. **Developer ID Application certificate → login keychain.** In Xcode
@@ -92,9 +114,16 @@ export APPLE_ID="you@example.com"
 export APPLE_APP_SPECIFIC_PASSWORD="abcd-efgh-ijkl-mnop"
 export APPLE_TEAM_ID="XXXXXXXXXX"
 
-# 4. Sign + notarize + staple + package.
+# 4. Sign + notarize + staple + package. `predist:mac` first rebuilds the native fm-extractor helper
+#    (swift build -c release) so a fresh, source-matching binary is embedded + signed.
 npm run dist:mac
 ```
+
+> The native `fm-extractor` helper (step: `predist:mac` → `scripts/build-fm-helper.sh`) needs a
+> **Swift 6 toolchain on macOS 26+**. Build the DMG on that machine so the embedded binary compiles,
+> signs, and notarizes alongside the app. You can pre-build/verify it in isolation with
+> `npm run build:fm-helper` (prints the binary path) and
+> `native/fm-helper/.build/release/fm-extractor --availability` (prints availability JSON).
 
 Outputs land in `dist/` (`Dunbar-<version>-arm64.dmg`, `Dunbar-<version>-arm64-mac.zip`, plus the
 signed `mac-arm64/Dunbar.app`).
@@ -116,6 +145,12 @@ xcrun stapler validate "dist/Dunbar-<version>-arm64.dmg"
 # Gatekeeper accepts it
 spctl -a -vvv --type exec "dist/mac-arm64/Dunbar.app"
 # expected: ... accepted / source=Notarized Developer ID
+
+# The nested Apple Intelligence helper is embedded, signed (Developer ID + hardened runtime), and runs.
+ls "dist/mac-arm64/Dunbar.app/Contents/Resources/fm-helper/fm-extractor"
+codesign -dv --verbose=4 "dist/mac-arm64/Dunbar.app/Contents/Resources/fm-helper/fm-extractor"
+# expected: Authority=Developer ID Application: … and flags=…(runtime) on the helper too
+codesign --verify --strict --verbose=2 "dist/mac-arm64/Dunbar.app/Contents/Resources/fm-helper/fm-extractor"
 ```
 
 ## Dev / unsigned builds (no creds needed)
