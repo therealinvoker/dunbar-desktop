@@ -149,6 +149,69 @@ test('autoApplyEligible: high-confidence iMessage yes; WhatsApp-only always no (
   assert.strictEqual(job.autoApplyEligible(both, { providerCount: 1 }), true); // iMessage-grounded
 });
 
+// ── buildTeaser (live progress "subway flip" one-liner) ─────────────────────────────────────────
+test('buildTeaser: family leads with the resolved contact name when provided', () => {
+  const guarded = { family: [{ name: 'Alex', relationship: 'husband', birthday: null }], birthdays: [] };
+
+  const teaser = job.buildTeaser(guarded, { contactName: 'Sara' });
+
+  assert.strictEqual(teaser.kind, 'family');
+  assert.ok(teaser.text.includes('Sara · husband Alex'));
+  assert.ok(!teaser.text.includes('\n')); // strictly single-line
+});
+
+test('buildTeaser: family falls back to the finding name when no contact name is known', () => {
+  const guarded = { family: [{ name: 'Alex', relationship: 'husband', birthday: null }], birthdays: [] };
+
+  const teaser = job.buildTeaser(guarded);
+
+  assert.strictEqual(teaser.kind, 'family');
+  assert.ok(teaser.text.includes('Alex · husband'));
+  assert.ok(!teaser.text.includes('Sara'));
+});
+
+test('buildTeaser: family appends a birthday when present, and prefers family over a bare birthday', () => {
+  const guarded = {
+    family: [{ name: 'Alex', relationship: 'husband', birthday: 'March 3' }],
+    birthdays: [{ person: 'Someone', date: 'July 1' }],
+  };
+
+  const teaser = job.buildTeaser(guarded);
+
+  assert.strictEqual(teaser.kind, 'family'); // family preferred over birthday
+  assert.ok(teaser.text.includes('Alex · husband · March 3'));
+});
+
+test('buildTeaser: birthday teaser reads "<person>’s birthday · <date>"', () => {
+  const guarded = { family: [], birthdays: [{ person: 'Sarah', date: 'March 3' }] };
+
+  const teaser = job.buildTeaser(guarded);
+
+  assert.strictEqual(teaser.kind, 'birthday');
+  assert.ok(teaser.text.includes('Sarah’s birthday · March 3'));
+  assert.ok(!teaser.text.includes('\n'));
+});
+
+test('buildTeaser: returns null when nothing survived the guard (and for null/garbage input)', () => {
+  assert.strictEqual(job.buildTeaser({ family: [], birthdays: [] }), null);
+  assert.strictEqual(job.buildTeaser(null), null);
+  assert.strictEqual(job.buildTeaser({}), null);
+  assert.strictEqual(job.buildTeaser({ family: [{ relationship: 'wife' }], birthdays: [] }), null); // no name
+});
+
+test('buildTeaser: only guard-PASSED findings are teased (privacy) — a hallucinated name yields null', () => {
+  const guards = require('../lib/assistantGuards');
+  // The model claims a name that is NOT in the source text → the name guard drops it → no teaser.
+  const rawExtraction = { family: [{ name: 'Mallory', relationship: 'wife', birthday: null }], birthdays: [] };
+  const sourceText = 'lunch plans for the weekend';
+
+  const guarded = guards.guardExtraction(rawExtraction, sourceText);
+  const teaser = job.buildTeaser(guarded, { contactName: 'Sara' });
+
+  assert.deepStrictEqual(guarded, { family: [], birthdays: [] });
+  assert.strictEqual(teaser, null);
+});
+
 // ── stageAggregate ────────────────────────────────────────────────────────────────────────────────
 test('stageAggregate: builds per-contact findings with resolution + confidence flags', () => {
   const aggregated = {

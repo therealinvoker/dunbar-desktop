@@ -1586,6 +1586,99 @@ const ASSISTANT_PHASE_TITLE = {
 // rehydrates correctly after a renderer reload while a scan runs in main.
 const ASSISTANT_PROGRESS_TOAST_KEY = 'assistant-progress';
 
+// ── Live "subway flip" teaser (inside the progress toast) ────────────────────────────────────────
+// While extraction runs, main streams a guard-PASSED one-liner per new finding on `snap.teaser`. We
+// flip the SAME single line to each new teaser with a split-flap transition. A coalescing, bounded
+// queue paced at a readable minimum interval keeps it from strobing when findings arrive in a burst,
+// and lets it settle on the latest as the stream slows. The line is aria-hidden: rapidly-changing text
+// would spam the toast's polite live region, and every finding is fully announced later in the review
+// list — the toast's title + progress bar already carry the announced state.
+const ASSISTANT_TEASER_FLIP_MS = 800; // min readable gap between flips (no strobing)
+const ASSISTANT_TEASER_MAX_QUEUE = 8; // bounded recent-window; drop oldest beyond this
+let assistantTeaserQueue = [];
+let assistantTeaserTimer = null;
+let assistantTeaserLastText = null;
+
+/** Drop all queued teasers + the pacing timer (called when the progress toast goes away). */
+function resetAssistantTeaser() {
+  assistantTeaserQueue = [];
+  if (assistantTeaserTimer) {
+    clearTimeout(assistantTeaserTimer);
+    assistantTeaserTimer = null;
+  }
+  assistantTeaserLastText = null;
+}
+
+/** Flip the progress toast's teaser line to `text` (split-flap out → swap → in). Reduced-motion users
+ *  get an instant swap. No-ops when the toast/line is gone or the text is unchanged. */
+function flipAssistantTeaserTo(text) {
+  const entry = liveToasts.get(ASSISTANT_PROGRESS_TOAST_KEY);
+  if (!entry || !entry.el) return;
+  const line = entry.el.querySelector('.toast-flip-line');
+  if (!line) return;
+  if (text === assistantTeaserLastText) return;
+  assistantTeaserLastText = text;
+  const reduce = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduce) {
+    line.textContent = text; // calm instant swap — no flip/blur
+    return;
+  }
+  // Flip the old line out, swap the text at the midpoint (behind the flip), then flip the new line in.
+  line.classList.add('toast-flip-line--flipping');
+  window.setTimeout(() => {
+    line.textContent = text;
+    line.classList.remove('toast-flip-line--flipping');
+  }, 150);
+}
+
+/** Pace the queue: flip the first immediately, then one every ASSISTANT_TEASER_FLIP_MS until drained. */
+function scheduleAssistantTeaser() {
+  if (assistantTeaserTimer) return;
+  const tick = () => {
+    if (!assistantTeaserQueue.length) {
+      assistantTeaserTimer = null;
+      return;
+    }
+    flipAssistantTeaserTo(assistantTeaserQueue.shift());
+    assistantTeaserTimer = window.setTimeout(tick, ASSISTANT_TEASER_FLIP_MS);
+  };
+  tick();
+}
+
+/** Enqueue a teaser string, coalescing consecutive duplicates and keeping only the most-recent window. */
+function enqueueAssistantTeaser(text) {
+  if (!text) return;
+  const last = assistantTeaserQueue.length
+    ? assistantTeaserQueue[assistantTeaserQueue.length - 1]
+    : assistantTeaserLastText;
+  if (text === last) return; // don't queue the same line twice in a row
+  assistantTeaserQueue.push(text);
+  if (assistantTeaserQueue.length > ASSISTANT_TEASER_MAX_QUEUE) assistantTeaserQueue.shift();
+  scheduleAssistantTeaser();
+}
+
+/** Ensure the (initially hidden) flip line exists inside a progress toast's content. */
+function ensureAssistantTeaserLine(el) {
+  const content = el && el.querySelector('.toast-content');
+  if (!content || content.querySelector('.toast-flip')) return;
+  const flip = document.createElement('div');
+  flip.className = 'toast-flip';
+  flip.setAttribute('aria-hidden', 'true');
+  const line = document.createElement('span');
+  line.className = 'toast-flip-line';
+  flip.append(line);
+  content.append(flip);
+}
+
+/** Reveal the flip line (first finding) and enqueue the teaser. No-op when there's no teaser. */
+function ingestAssistantTeaser(el, teaser) {
+  if (!teaser || !teaser.text) return;
+  const flip = el && el.querySelector('.toast-flip');
+  if (flip && !flip.classList.contains('toast-flip--active')) flip.classList.add('toast-flip--active');
+  enqueueAssistantTeaser(teaser.text);
+}
+
 /** Build the progress toast's determinate/indeterminate sub-label from a snapshot — mirrors the copy
  *  the inline Assistant panel shows (see updateAssistantScanProgress). */
 function describeAssistantProgressLabel(snap) {
@@ -1611,6 +1704,7 @@ function updateAssistantProgressToast(snap) {
   const st = (snap && snap.state) || 'idle';
   const active = st === 'scanning' || st === 'extracting' || st === 'applying';
   if (!active) {
+    resetAssistantTeaser();
     dismissToast(ASSISTANT_PROGRESS_TOAST_KEY);
     return;
   }
@@ -1632,6 +1726,7 @@ function updateAssistantProgressToast(snap) {
       progress,
       describe,
     );
+    ingestAssistantTeaser(existing.el, snap.teaser);
     return;
   }
 
@@ -1649,10 +1744,17 @@ function updateAssistantProgressToast(snap) {
       window.dunbar.assistantCancelDiscover().catch(() => {});
       // Drop the progress card at once for a responsive ✕; the resulting idle snapshot would clear it
       // anyway. Acknowledge with the same calm copy the in-view Cancel button uses.
+      resetAssistantTeaser();
       dismissToast(ASSISTANT_PROGRESS_TOAST_KEY);
       showToast({ key: 'assistant', title: 'Scan cancelled', body: 'You can run Discover again any time.' });
     },
   });
+  // Attach the (hidden) flip line to the fresh card and feed any teaser already on this snapshot.
+  const created = liveToasts.get(ASSISTANT_PROGRESS_TOAST_KEY);
+  if (created && created.el) {
+    ensureAssistantTeaserLine(created.el);
+    ingestAssistantTeaser(created.el, snap.teaser);
+  }
 }
 
 /**

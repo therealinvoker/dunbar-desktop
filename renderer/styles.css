@@ -1126,6 +1126,51 @@ body {
   border-radius: var(--radius-sm);
 }
 
+/* ── Discover progress "subway flip" teaser ─────────────────────────────────────────────────────
+   A single line inside the progress toast that flips to each newly-discovered finding while the scan
+   runs. STRICTLY one line: it never wraps or grows the toast (nowrap + ellipsis + fixed height), and
+   it stays hidden until the first finding so the card doesn't reserve empty space that jumps. The
+   `perspective` on the clip box gives the flap a bit of depth; `overflow: hidden` clips the rotation
+   into a subway-board "flap" feel. */
+.toast-flip {
+  display: none;
+  height: 18px;
+  margin-top: var(--space-xs);
+  overflow: hidden;
+  perspective: 400px;
+}
+
+.toast-flip--active {
+  display: block;
+}
+
+.toast-flip-line {
+  display: block;
+  height: 18px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--c-ink-secondary);
+  transform-origin: top center;
+  transition: transform 150ms ease, opacity 150ms ease, filter 150ms ease;
+}
+
+/* Mid-flip state (renderer toggles it): the outgoing line tips away + blurs; removing the class flips
+   the swapped-in line back to rest. */
+.toast-flip-line--flipping {
+  transform: translateY(-6px) rotateX(90deg);
+  opacity: 0;
+  filter: blur(2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-flip-line {
+    transition: none;
+  }
+}
+
 /* Round glyph badge: ✓ for success, ! for failure. Decorative (aria-hidden) — the title carries the
    meaning — but it keeps the two kinds distinguishable without relying on color alone. */
 .toast-icon {
