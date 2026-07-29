@@ -1585,6 +1585,36 @@ body {
   color: var(--c-muted);
   font-size: 12.5px;
   font-style: italic;
+  white-space: pre-wrap; /* preserve the message's own line breaks, wrap long lines */
+  overflow-wrap: anywhere; /* never blow out the card on long unbroken tokens (URLs) */
+}
+
+/* Collapsed: clamp to a few lines. Expanded: show the whole message, scrolling if very long. */
+.assistant-finding-snippet.is-clamped:not(.is-expanded) {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.assistant-finding-snippet.is-expanded {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.assistant-snippet-toggle {
+  align-self: flex-start;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--c-accent);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.assistant-snippet-toggle:hover {
+  text-decoration: underline;
 }
 
 .assistant-finding-meta {

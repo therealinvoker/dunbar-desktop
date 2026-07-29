@@ -2039,6 +2039,10 @@ function renderAssistantReview(snap, { live = false } = {}) {
   }
 }
 
+// Above this many characters the evidence message is clamped to a few lines with a "Show full
+// message" toggle; at or below it renders in full with no toggle.
+const ASSISTANT_SNIPPET_CLAMP = 160;
+
 /** Direction + source + date sub-line for a finding's source snippet. */
 function describeFindingSource(src) {
   if (!src) return '';
@@ -2134,11 +2138,32 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
     body.append(primary);
 
     const firstSource = (finding.sources && finding.sources[0]) || null;
-    if (firstSource && firstSource.snippet) {
+    // Prefer the full message text so the reviewer sees exactly what the model read; fall back to the
+    // short snippet for older checkpoints that predate the full-text payload.
+    const sourceText = firstSource ? (firstSource.text || firstSource.snippet || '') : '';
+    if (firstSource && sourceText) {
       const snippet = document.createElement('p');
       snippet.className = 'assistant-finding-snippet';
-      snippet.textContent = `“${firstSource.snippet}”`;
+      snippet.textContent = `“${sourceText}”`;
       body.append(snippet);
+
+      // Long messages are clamped to a few lines with a toggle so cards stay compact while the FULL
+      // text remains one click away (never truncated). Short messages render in full with no toggle.
+      if (sourceText.length > ASSISTANT_SNIPPET_CLAMP) {
+        snippet.classList.add('is-clamped');
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'assistant-snippet-toggle';
+        toggle.textContent = 'Show full message';
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.addEventListener('click', () => {
+          const expanded = snippet.classList.toggle('is-expanded');
+          toggle.textContent = expanded ? 'Show less' : 'Show full message';
+          toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        });
+        body.append(toggle);
+      }
+
       const meta = document.createElement('p');
       meta.className = 'assistant-finding-meta';
       meta.textContent = describeFindingSource(firstSource);

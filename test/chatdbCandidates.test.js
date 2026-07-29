@@ -166,6 +166,37 @@ test('rowToCandidate: decodable text without a family/birthday keyword → null'
   assert.strictEqual(candidate, null);
 });
 
+test('rowToCandidate: drops Dunbar\'s own outreach message but keeps a real "my wife" message', () => {
+  // Dunbar's request-info template carries family/birthday keywords ("birthday", "mailing address")
+  // so it clears matchesKeywords — the outreach filter is what must drop it (a false positive).
+  const outreach = {
+    rowid: 100,
+    text:
+      "Hi Ryan, this is Ryan Holmes's assistant Dunbar. Ryan Holmes asked me to reach out so I can "
+      + 'help them keep in better touch with you. They were hoping to get your mailing address, '
+      + 'birthday, email address, and phone number. If you\'d be so kind, you can enter it here: '
+      + 'https://dunbar.example/x',
+    attributedBody: null,
+    date: 631_152_000,
+    is_from_me: 1,
+    handle: '+15551234567',
+  };
+  const genuine = {
+    rowid: 101,
+    text: 'my wife Paola is coming to dinner',
+    attributedBody: null,
+    date: 631_152_000,
+    is_from_me: 0,
+    handle: '+15551234567',
+  };
+
+  const droppedOutreach = rowToCandidate(outreach);
+  const keptGenuine = rowToCandidate(genuine);
+
+  assert.strictEqual(droppedOutreach, null);
+  assert.strictEqual(keptGenuine.text, 'my wife Paola is coming to dinner');
+});
+
 test('buildScanQuery: emits a WHERE cutoff only when a bound is supplied', () => {
   const bounded = buildScanQuery(100000);
   const unbounded = buildScanQuery(null);
