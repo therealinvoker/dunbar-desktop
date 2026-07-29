@@ -1,0 +1,434 @@
+'use strict';
+
+// Unit tests for the Assistant background job (lib/assistantJob) — WS-E's integrator. Everything is
+// exercised with SYNTHETIC candidates + injected fakes: no Electron, no native addons, no chat.db, no
+// model downloads. Covers: scope→since, handle→person matching, high-confidence classification,
+// auto-apply-vs-review routing (incl. WhatsApp-always-review, M4), apply dispatch mapping, the state
+// machine transitions (start→ready→apply→done, cancel), and checkpoint/resume across a "relaunch".
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const job = require('../lib/assistantJob');
+
+// ── synthetic fixtures ────────────────────────────────────────────────────────────────────────────
+
+// iMessage: "my wife Sarah's birthday is March 3" → a family fact (Sarah/wife/March 3) + a birthday
+// fact (Sarah/March 3). Handle is Sarah's phone.
+const SARAH = {
+  id: '1001',
+  source: 'imessage',
+  text: "my wife Sarah's birthday is March 3",
+  handle: '+15551234567',
+  date: '2025-03-01',
+  is_from_me: 0,
+};
+// WhatsApp: "my son Tommy turns 5" → a family fact (Tommy/son), no birthday. Handle is a phone.
+const TOMMY = {
+  id: '5001',
+  source: 'whatsapp',
+  text: 'my son Tommy turns 5',
+  handle: '15559998888',
+  date: '2025-01-10',
+  is_from_me: 0,
+};
+
+/** Deterministic extraction for our two fixtures, keyed by candidate text. */
+function extractionFor(candidate) {
+  if (candidate.text.includes('Sarah')) {
+    return { family: [{ name: 'Sarah', relationship: 'wife', birthday: 'March 3' }], birthdays: [{ person: 'Sarah', date: 'March 3' }] };
+  }
+  if (candidate.text.includes('Tommy')) {
+    return { family: [{ name: 'Tommy', relationship: 'son' }], birthdays: [] };
+  }
+  return { family: [], birthdays: [] };
+}
+
+/** A fake provider that echoes a deterministic extraction per candidate (results in INPUT ORDER). */
+function makeFakeProvider({ available = true, gate = null } = {}) {
+  return {
+    id: 'fake',
+    isAvailable: async () => ({ available }),
+    async extract(candidates, { onProgress, signal } = {}) {
+      if (gate) await gate;
+      if (signal && signal.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
+      const results = [];
+      candidates.forEach((c, i) => {
+        results.push({ id: c.id, ok: true, extraction: extractionFor(c) });
+        if (onProgress) onProgress({ processed: i + 1, total: candidates.length, id: c.id });
+      });
+      return results;
+    },
+  };
+}
+
+/** A fake write bridge that records calls and returns well-formed WS-C results. */
+function makeFakeBridge() {
+  const calls = [];
+  let created = 0;
+  const forwardWrite = async (op, input) => {
+    calls.push({ op, input: JSON.parse(JSON.stringify(input)) });
+    if (op === 'create') { created += 1; return { ok: true, id: `new_${created}`, name: input.name, fields: [] }; }
+    if (op === 'update') return { ok: true, id: input.id, fields: [{ field: 'birthday', status: 'applied' }] };
+    if (op === 'addRelationships') {
+      return { ok: true, id: input.id, relationships: input.relationships.map((r) => ({ name: r.name, relationship: r.relationship, status: 'applied' })) };
+    }
+    return { ok: false, error: `unknown op ${op}` };
+  };
+  return { forwardWrite, calls, get created() { return created; } };
+}
+
+// Contacts index: Sarah's phone → p1, Tommy's WhatsApp phone → p2.
+const CONTACTS = [
+  { personId: 'p1', name: 'Sarah Contact', values: ['+1 (555) 123-4567'] },
+  { personId: 'p2', name: 'Tommy Parent', values: ['15559998888'] },
+];
+
+// ── scopeToSince ────────────────────────────────────────────────────────────────────────────────
+test('scopeToSince: maps windows to a lower bound and "all"/unknown correctly', () => {
+  const now = new Date('2026-07-29T00:00:00Z').getTime();
+
+  const oneYear = job.scopeToSince('1y', now);
+  const fiveYear = job.scopeToSince('5y', now);
+  const all = job.scopeToSince('all', now);
+  const unknown = job.scopeToSince('nonsense', now);
+
+  assert.strictEqual(oneYear.getUTCFullYear(), 2025);
+  assert.strictEqual(fiveYear.getUTCFullYear(), 2021);
+  assert.strictEqual(all, null);
+  assert.strictEqual(unknown.getUTCFullYear(), 2024); // defaults to 2y (M5)
+});
+
+// ── handle → person matching ──────────────────────────────────────────────────────────────────────
+test('normalizeHandleKey: phones→last-10, emails→lowercased, junk→null', () => {
+  const phone = job.normalizeHandleKey('+1 (555) 123-4567');
+  const waPhone = job.normalizeHandleKey('15551234567');
+  const email = job.normalizeHandleKey('Foo@Example.COM');
+  const meUnknown = job.normalizeHandleKey('me/unknown');
+  const short = job.normalizeHandleKey('123');
+
+  assert.strictEqual(phone, 'phone:5551234567');
+  assert.strictEqual(waPhone, 'phone:5551234567'); // WhatsApp E.164 digits collapse to the same key
+  assert.strictEqual(email, 'email:foo@example.com');
+  assert.strictEqual(meUnknown, null);
+  assert.strictEqual(short, null);
+});
+
+test('buildContactIndex + resolvePerson: resolves iMessage & WhatsApp handles, unmatched→null', () => {
+  const index = job.buildContactIndex(CONTACTS);
+
+  const sarah = job.resolvePerson('+15551234567', index);
+  const tommy = job.resolvePerson('15559998888', index);
+  const stranger = job.resolvePerson('+15550000000', index);
+
+  assert.deepStrictEqual(sarah, { personId: 'p1', name: 'Sarah Contact' });
+  assert.deepStrictEqual(tommy, { personId: 'p2', name: 'Tommy Parent' });
+  assert.strictEqual(stranger, null);
+});
+
+// ── high-confidence classification ──────────────────────────────────────────────────────────────
+test('isHighConfidence: single-provider passes on guards; two-provider needs agreement', () => {
+  const oneModel = { models: ['apple-fm'], sources: [{ source: 'imessage' }] };
+  const twoModels = { models: ['apple-fm', 'mlx'], sources: [{ source: 'imessage' }] };
+
+  assert.strictEqual(job.isHighConfidence(oneModel, { providerCount: 1 }), true);
+  assert.strictEqual(job.isHighConfidence(oneModel, { providerCount: 2 }), false);
+  assert.strictEqual(job.isHighConfidence(twoModels, { providerCount: 2 }), true);
+});
+
+test('autoApplyEligible: high-confidence iMessage yes; WhatsApp-only always no (M4)', () => {
+  const imessage = { models: ['fake'], sources: [{ source: 'imessage' }] };
+  const whatsapp = { models: ['fake'], sources: [{ source: 'whatsapp' }] };
+  const both = { models: ['fake'], sources: [{ source: 'whatsapp' }, { source: 'imessage' }] };
+
+  assert.strictEqual(job.autoApplyEligible(imessage, { providerCount: 1 }), true);
+  assert.strictEqual(job.autoApplyEligible(whatsapp, { providerCount: 1 }), false);
+  assert.strictEqual(job.autoApplyEligible(both, { providerCount: 1 }), true); // iMessage-grounded
+});
+
+// ── stageAggregate ────────────────────────────────────────────────────────────────────────────────
+test('stageAggregate: builds per-contact findings with resolution + confidence flags', () => {
+  const aggregated = {
+    '+15551234567': {
+      family: [{ name: 'Sarah', relationship: 'wife', birthday: 'March 3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 's' }] }],
+      birthdays: [{ person: 'Sarah', date: 'March 3', md: '3-3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 's' }] }],
+    },
+  };
+  const index = job.buildContactIndex(CONTACTS);
+
+  const staged = job.stageAggregate(aggregated, index, { providerCount: 1 });
+
+  assert.strictEqual(staged.length, 1);
+  const contact = staged[0];
+  assert.strictEqual(contact.matched, true);
+  assert.strictEqual(contact.personId, 'p1');
+  assert.strictEqual(contact.findings.length, 2);
+  const family = contact.findings.find((f) => f.kind === 'family');
+  const birthday = contact.findings.find((f) => f.kind === 'birthday');
+  assert.strictEqual(family.highConfidence, true);
+  assert.strictEqual(family.defaultAccept, true);
+  assert.strictEqual(birthday.md, '3-3');
+});
+
+// ── apply dispatch mapping ────────────────────────────────────────────────────────────────────────
+test('planApply: matched contact → update(birthday) + addRelationships(family)', () => {
+  const findingById = new Map([
+    ['f-bday', { id: 'f-bday', kind: 'birthday', person: 'Sarah', md: '3-3', date: 'March 3' }],
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Sarah', relationship: 'wife', birthday: 'March 3' }],
+  ]);
+  const payload = { contacts: [{ handle: 'h', personId: 'p1', acceptedFindingIds: ['f-bday', 'f-fam'] }] };
+
+  const { intents } = job.planApply(findingById, payload);
+
+  const update = intents.find((i) => i.op === 'update');
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.ok(update, 'birthday → update intent');
+  assert.deepStrictEqual(update.input.birthday, { month: 3, day: 3, year: null });
+  assert.strictEqual(update.input.id, 'p1');
+  assert.ok(rel, 'family → addRelationships intent');
+  assert.strictEqual(rel.input.relationships[0].relationship, 'wife');
+  assert.deepStrictEqual(rel.input.relationships[0].birthday, { month: 3, day: 3, year: null });
+});
+
+test('planApply: create-as-new emits a create intent first, children thread the new id', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Kid', relationship: 'son' }],
+  ]);
+  const payload = { contacts: [{ handle: 'h', personId: null, createAsNew: true, newPerson: { name: 'New Person', phone: '5551112222' }, acceptedFindingIds: ['f-fam'] }] };
+
+  const { intents } = job.planApply(findingById, payload);
+
+  assert.strictEqual(intents[0].op, 'create');
+  assert.strictEqual(intents[0].resolveId, true);
+  assert.strictEqual(intents[0].input.name, 'New Person');
+  assert.strictEqual(intents[1].op, 'addRelationships');
+  assert.strictEqual(intents[1].input.id, null); // filled from the create result at execution time
+});
+
+test('planApply: create-as-new with no name marks its findings invalid', () => {
+  const findingById = new Map([['f', { id: 'f', kind: 'family', name: 'X', relationship: 'son' }]]);
+  const payload = { contacts: [{ handle: 'h', personId: null, createAsNew: true, newPerson: {}, acceptedFindingIds: ['f'] }] };
+
+  const { intents, invalid } = job.planApply(findingById, payload);
+
+  assert.strictEqual(intents.length, 0);
+  assert.strictEqual(invalid[0].status, 'invalid');
+});
+
+// ── state machine: start → ready (review mode) ────────────────────────────────────────────────────
+test('start (review mode): idle→scanning→extracting→ready, stages all findings, nothing written', async () => {
+  const bridge = makeFakeBridge();
+  const states = [];
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [TOMMY],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+    emit: (snap) => states.push(snap.state),
+  });
+
+  const result = await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+
+  assert.deepStrictEqual(result, { ok: true, state: 'ready', autoApplied: null });
+  // Transition ordering: scanning strictly before extracting strictly before ready.
+  assert.ok(states.indexOf('scanning') >= 0);
+  assert.ok(states.indexOf('scanning') < states.indexOf('extracting'));
+  assert.ok(states.indexOf('extracting') < states.lastIndexOf('ready'));
+  const snap = j.getState();
+  assert.strictEqual(snap.state, 'ready');
+  assert.strictEqual(snap.counts.total, 2);
+  assert.strictEqual(snap.reviewCount, 3); // Sarah family+birthday + Tommy family
+  assert.strictEqual(bridge.calls.length, 0, 'review mode writes nothing pre-confirm');
+});
+
+// ── auto-apply routing (incl. WhatsApp-always-review) ─────────────────────────────────────────────
+test('start (auto mode): iMessage high-confidence auto-applied; WhatsApp routed to review (M4)', async () => {
+  const bridge = makeFakeBridge();
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [TOMMY],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+  });
+
+  const result = await j.start({ provider: 'fake', scope: '2y', reviewMode: 'auto' });
+
+  assert.strictEqual(result.ok, true);
+  const snap = j.getState();
+  // Sarah's two iMessage findings auto-applied; Tommy's WhatsApp finding left for review.
+  assert.strictEqual(snap.autoApplied.applied, 2);
+  assert.strictEqual(snap.autoApplied.review, 1);
+  assert.strictEqual(snap.reviewCount, 1);
+  const tommy = snap.contacts.find((c) => c.handle === TOMMY.handle);
+  assert.strictEqual(tommy.findings[0].autoApplied, undefined, 'WhatsApp finding not auto-applied');
+  // The bridge saw only Sarah's writes (update + addRelationships), never Tommy's.
+  const ops = bridge.calls.map((c) => c.op).sort();
+  assert.deepStrictEqual(ops, ['addRelationships', 'update']);
+});
+
+// ── apply path: ready → applying → done ───────────────────────────────────────────────────────────
+test('apply: accepted findings dispatch to the bridge and surface per-item results, then done', async () => {
+  const bridge = makeFakeBridge();
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+  });
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const snap = j.getState();
+  const contact = snap.contacts[0];
+  const acceptedFindingIds = contact.findings.map((f) => f.id);
+
+  const applied = await j.apply({ contacts: [{ handle: contact.handle, personId: contact.personId, acceptedFindingIds }] });
+
+  assert.strictEqual(applied.ok, true);
+  assert.ok(applied.results.every((r) => r.status === 'applied'));
+  assert.strictEqual(j.getState().state, 'done');
+});
+
+test('apply: unmatched contact create-as-new creates a person then writes relationships', async () => {
+  const bridge = makeFakeBridge();
+  const stranger = { ...SARAH, handle: '+15550000000', text: 'my son Max was born on July 4' };
+  const j = job.createAssistantJob({
+    scanImessage: () => [stranger],
+    scanWhatsapp: () => [],
+    getProvider: () => ({
+      id: 'fake',
+      isAvailable: async () => ({ available: true }),
+      extract: async (cands) => cands.map((c) => ({ id: c.id, ok: true, extraction: { family: [{ name: 'Max', relationship: 'son', birthday: 'July 4' }], birthdays: [] } })),
+    }),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+  });
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const contact = j.getState().contacts[0];
+  assert.strictEqual(contact.matched, false);
+
+  const applied = await j.apply({
+    contacts: [{ handle: contact.handle, personId: null, createAsNew: true, newPerson: { name: 'Stranger' }, acceptedFindingIds: contact.findings.map((f) => f.id) }],
+  });
+
+  assert.strictEqual(applied.ok, true);
+  const ops = bridge.calls.map((c) => c.op);
+  assert.strictEqual(ops[0], 'create');
+  assert.ok(ops.includes('addRelationships'));
+  const relCall = bridge.calls.find((c) => c.op === 'addRelationships');
+  assert.strictEqual(relCall.input.id, 'new_1', 'created id threaded into the relationship write');
+});
+
+test('apply: per-contact apply stays in ready until all findings are applied, then done', async () => {
+  const bridge = makeFakeBridge();
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [TOMMY],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+  });
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const contacts = j.getState().contacts;
+  const sarah = contacts.find((c) => c.handle === SARAH.handle);
+  const tommy = contacts.find((c) => c.handle === TOMMY.handle);
+
+  // Apply only Sarah first — findings remain (Tommy) so the job stays reviewable.
+  await j.apply({ contacts: [{ handle: sarah.handle, personId: sarah.personId, acceptedFindingIds: sarah.findings.map((f) => f.id) }] });
+  assert.strictEqual(j.getState().state, 'ready');
+  assert.strictEqual(j.getState().reviewCount, 1);
+
+  // Apply Tommy — nothing left → done.
+  await j.apply({ contacts: [{ handle: tommy.handle, personId: tommy.personId, acceptedFindingIds: tommy.findings.map((f) => f.id) }] });
+  assert.strictEqual(j.getState().state, 'done');
+});
+
+// ── cancel ────────────────────────────────────────────────────────────────────────────────────────
+test('cancel: aborting during extraction returns to idle with cancelled:true', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider({ gate }),
+    listContacts: () => CONTACTS,
+  });
+
+  const started = j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  await new Promise((r) => setImmediate(r)); // let start reach the awaited extract gate
+  assert.strictEqual(j.getState().state, 'extracting');
+  const cancel = j.cancel();
+  release();
+  const result = await started;
+
+  assert.deepStrictEqual(cancel, { cancelled: true });
+  assert.strictEqual(result.cancelled, true);
+  assert.strictEqual(j.getState().state, 'idle');
+});
+
+// ── empty scan ──────────────────────────────────────────────────────────────────────────────────
+test('start: no candidates yields an empty ready result (no provider call)', async () => {
+  let extractCalls = 0;
+  const j = job.createAssistantJob({
+    scanImessage: () => [],
+    scanWhatsapp: () => [],
+    getProvider: () => ({ isAvailable: async () => ({ available: true }), extract: async () => { extractCalls += 1; return []; } }),
+  });
+
+  const result = await j.start({ provider: 'fake', scope: '2y' });
+
+  assert.strictEqual(result.state, 'ready');
+  assert.strictEqual(extractCalls, 0);
+  assert.strictEqual(j.getState().contacts.length, 0);
+});
+
+// ── checkpoint / resume across a "relaunch" ───────────────────────────────────────────────────────
+test('checkpoint: a completed scan survives a relaunch via the userData checkpoint', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-job-'));
+  const checkpointPath = path.join(dir, 'assistant-scan.json');
+  try {
+    const first = job.createAssistantJob({
+      scanImessage: () => [SARAH],
+      scanWhatsapp: () => [],
+      getProvider: () => makeFakeProvider(),
+      listContacts: () => CONTACTS,
+      checkpointPath,
+    });
+    await first.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+    assert.ok(fs.existsSync(checkpointPath), 'checkpoint written on ready');
+
+    // Simulate a relaunch: a brand-new job instance rehydrates the completed scan.
+    const relaunched = job.createAssistantJob({ checkpointPath });
+    const resumed = relaunched.resume();
+
+    assert.strictEqual(resumed, true);
+    const snap = relaunched.getState();
+    assert.strictEqual(snap.state, 'ready');
+    assert.strictEqual(snap.contacts.length, 1);
+
+    // Clearing drops the on-disk checkpoint (privacy + no stale resume).
+    relaunched.clear();
+    assert.strictEqual(fs.existsSync(checkpointPath), false);
+    assert.strictEqual(relaunched.getState().state, 'idle');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('start: an unavailable provider transitions to error', async () => {
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider({ available: false }),
+    listContacts: () => CONTACTS,
+  });
+
+  const result = await j.start({ provider: 'fake', scope: '2y' });
+
+  assert.strictEqual(result.ok, false);
+  assert.strictEqual(j.getState().state, 'error');
+});

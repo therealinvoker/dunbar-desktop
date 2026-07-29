@@ -1394,3 +1394,114 @@ body {
   display: block;
   margin-top: var(--space-sm);
 }
+
+/* ── Discover results: progress + review list (WS-E) ─────────────────────────────────────────── */
+/* Indeterminate scan bar: a sweeping segment while the total isn't known yet (scanning). */
+.assistant-progress-fill.indeterminate {
+  width: 40% !important;
+  animation: assistant-scan-sweep 1.1s ease-in-out infinite;
+}
+
+@keyframes assistant-scan-sweep {
+  0% { margin-left: -40%; }
+  100% { margin-left: 100%; }
+}
+
+.assistant-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  margin-top: var(--space-sm);
+}
+
+/* One card per contact (matched person or raw handle). */
+.assistant-contact {
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  background: var(--c-surface);
+}
+
+.assistant-contact-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.assistant-contact-name {
+  font-weight: 600;
+  color: var(--c-ink);
+}
+
+/* Unmatched → "create as new" affordance. */
+.assistant-create-new {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-size: 12.5px;
+  color: var(--c-muted);
+}
+
+.assistant-newname {
+  flex: 1;
+  min-width: 120px;
+  padding: 4px var(--space-sm);
+  font-size: 13px;
+}
+
+.assistant-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+/* One finding row: an accept checkbox beside its detail. */
+.assistant-finding {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+
+.assistant-finding > input[type='checkbox'] {
+  margin-top: 3px;
+}
+
+.assistant-finding-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.assistant-finding-primary {
+  margin: 0;
+  color: var(--c-ink);
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.assistant-finding-primary .badge {
+  font-size: 11px;
+}
+
+.assistant-finding-snippet {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: 12.5px;
+  font-style: italic;
+}
+
+.assistant-finding-meta {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: 11.5px;
+}

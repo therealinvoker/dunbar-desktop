@@ -186,6 +186,18 @@ const els = {
   assistantByoWarning: document.getElementById('assistant-byo-warning'),
   assistantByoWarningText: document.getElementById('assistant-byo-warning-text'),
   assistantByoAllow: document.getElementById('assistant-byo-allow'),
+  // Discover results (WS-E): progress bar + per-contact review list.
+  assistantResults: document.getElementById('assistant-results'),
+  assistantProgressPanel: document.getElementById('assistant-progress-panel'),
+  assistantProgressTitle: document.getElementById('assistant-progress-title'),
+  assistantScanProgressFill: document.getElementById('assistant-scan-progress-fill'),
+  assistantScanProgressLabel: document.getElementById('assistant-scan-progress-label'),
+  assistantCancelScan: document.getElementById('assistant-cancel-scan'),
+  assistantReviewPanel: document.getElementById('assistant-review-panel'),
+  assistantReviewSummary: document.getElementById('assistant-review-summary'),
+  assistantReviewList: document.getElementById('assistant-review-list'),
+  assistantReviewEmpty: document.getElementById('assistant-review-empty'),
+  assistantClearScan: document.getElementById('assistant-clear-scan'),
 };
 
 // ── Toasts ────────────────────────────────────────────────────────────────────────────────────────
@@ -1494,6 +1506,328 @@ async function initAssistantSelectors() {
   }
 }
 
+// ── Discover background job: progress + review/apply (WS-E) ──────────────────────────────────────
+// The Discover job lives in MAIN (lib/assistantJob) so it survives the user leaving the Assistant
+// view. This block is a dumb view over it: it starts the job, subscribes to `assistant-progress`, and
+// re-reads the whole `assistant-job-state` whenever the view (re)opens — so navigate-away/rehydrate is
+// just "read the singleton's snapshot and paint it".
+
+let assistantJobSnapshot = null;
+let assistantProgressSubscribed = false;
+// Tracks the previous job state so we fire the "results ready" toast exactly once per run (a snapshot
+// can repaint many times). `armed` is set only when THIS session started a run, so reopening the view
+// to a previously-completed (rehydrated) scan never re-toasts.
+let assistantPrevState = 'idle';
+let assistantToastArmed = false;
+
+/** Subscribe once to background job progress → repaint on every snapshot. */
+function ensureAssistantProgressSub() {
+  if (assistantProgressSubscribed || !window.dunbar.onAssistantProgress) return;
+  assistantProgressSubscribed = true;
+  window.dunbar.onAssistantProgress((snap) => renderAssistantJob(snap));
+}
+
+/** Human phase title for the progress panel. */
+const ASSISTANT_PHASE_TITLE = {
+  scanning: 'Scanning your messages…',
+  extracting: 'Reading with the on-device model…',
+  applying: 'Saving your changes…',
+};
+
+/**
+ * Master paint for the job snapshot: toggles the idle explainer vs the progress bar vs the review
+ * list, and keeps the Discover button in step. Called from the progress subscription AND on view open
+ * (rehydrate). Tolerates a null/partial snapshot.
+ */
+function renderAssistantJob(snap) {
+  if (!snap) return;
+  assistantJobSnapshot = snap;
+  const st = snap.state || 'idle';
+  const running = st === 'scanning' || st === 'extracting';
+  const applying = st === 'applying';
+  const ready = st === 'ready' || st === 'done';
+
+  if (els.assistantResults) els.assistantResults.hidden = st === 'idle';
+  // Keep Discover disabled while a job is in flight (re-gated by prereqs otherwise).
+  if (els.assistantDiscover) {
+    els.assistantDiscover.disabled = running || applying
+      || !(assistantFdaGranted && assistantSelectedProviderAvailable);
+  }
+
+  if (els.assistantProgressPanel) els.assistantProgressPanel.hidden = !(running || applying);
+  if (running || applying) updateAssistantScanProgress(snap);
+
+  if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = !ready;
+  if (ready) renderAssistantReview(snap);
+
+  if (st === 'error') {
+    showToast({ kind: 'error', key: 'assistant', title: 'Discover didn’t finish', body: snap.error || 'Something interrupted the scan.' });
+  }
+
+  // Fire a completion toast once per run so a user who navigated away learns results are ready. In
+  // auto-apply mode this is the "N items need review" notification (M4/§4); in review mode it invites
+  // the user back to the list. Only on the extracting/applying → ready edge.
+  const justFinished = assistantToastArmed && st === 'ready' && assistantPrevState !== 'ready' && assistantPrevState !== 'done';
+  if (justFinished) {
+    assistantToastArmed = false;
+    const review = snap.reviewCount || 0;
+    if (snap.autoApplied && snap.autoApplied.applied > 0) {
+      showToast({
+        key: 'assistant',
+        title: 'Assistant applied confident findings',
+        body: review > 0
+          ? `Applied ${snap.autoApplied.applied} automatically · ${review} ${review === 1 ? 'item needs' : 'items need'} review`
+          : `Applied ${snap.autoApplied.applied} automatically`,
+      });
+    } else if (review > 0) {
+      showToast({ key: 'assistant', title: 'Assistant found some things', body: `${review} ${review === 1 ? 'finding is' : 'findings are'} ready to review` });
+    } else if ((snap.counts && snap.counts.total) >= 0) {
+      showToast({ key: 'assistant', title: 'Discover finished', body: 'No new birthdays or family were found.' });
+    }
+  }
+  assistantPrevState = st;
+}
+
+/** Paint the determinate/indeterminate progress bar + status line. */
+function updateAssistantScanProgress(snap) {
+  if (els.assistantProgressTitle) els.assistantProgressTitle.textContent = ASSISTANT_PHASE_TITLE[snap.state] || 'Discovering…';
+  const fill = els.assistantScanProgressFill;
+  if (fill) {
+    if (snap.indeterminate || snap.percent == null) {
+      fill.classList.add('indeterminate');
+      fill.style.width = '100%';
+    } else {
+      fill.classList.remove('indeterminate');
+      fill.style.width = `${Math.max(0, Math.min(100, snap.percent))}%`;
+    }
+  }
+  if (els.assistantScanProgressLabel) {
+    const { processed = 0, total = 0 } = snap.counts || {};
+    els.assistantScanProgressLabel.textContent = snap.state === 'extracting' && total
+      ? `${processed.toLocaleString()} of ${total.toLocaleString()} messages`
+      : snap.state === 'scanning'
+        ? 'Reading your local Messages…'
+        : snap.state === 'applying'
+          ? 'Writing to your Dunbar…'
+          : '';
+  }
+}
+
+/** Render the per-contact review list (smart default-accept pre-checks high-confidence findings). */
+function renderAssistantReview(snap) {
+  const contacts = Array.isArray(snap.contacts) ? snap.contacts : [];
+  const hasResults = contacts.length > 0;
+  if (els.assistantReviewEmpty) els.assistantReviewEmpty.hidden = hasResults;
+  if (els.assistantReviewList) els.assistantReviewList.hidden = !hasResults;
+
+  if (els.assistantReviewSummary) {
+    if (snap.autoApplied && snap.autoApplied.applied > 0) {
+      const applied = snap.autoApplied.applied;
+      const review = snap.reviewCount || 0;
+      els.assistantReviewSummary.textContent = review > 0
+        ? `Applied ${applied} confident ${applied === 1 ? 'finding' : 'findings'} automatically. ${review} ${review === 1 ? 'item needs' : 'items need'} your review.`
+        : `Applied ${applied} confident ${applied === 1 ? 'finding' : 'findings'} automatically.`;
+    } else {
+      const n = snap.reviewCount || 0;
+      els.assistantReviewSummary.textContent = n > 0
+        ? `Pre-checked the confident findings — uncheck anything you don’t want, then apply per contact.`
+        : 'All findings have been applied.';
+    }
+  }
+
+  if (els.assistantReviewList) {
+    els.assistantReviewList.replaceChildren(...contacts.map(buildAssistantContactCard));
+  }
+}
+
+/** Direction + source + date sub-line for a finding's source snippet. */
+function describeFindingSource(src) {
+  if (!src) return '';
+  const channel = src.source === 'whatsapp' ? 'WhatsApp' : 'iMessage';
+  const dir = src.is_from_me ? 'you mentioned' : 'they mentioned';
+  const date = src.date ? ` · ${src.date}` : '';
+  return `${channel} · ${dir}${date}`;
+}
+
+/** The primary line for a finding: "name · relationship (+ birthday)" or "person · Mon D". */
+function describeFinding(finding) {
+  if (finding.kind === 'family') {
+    const bday = finding.birthday ? ` (${finding.birthday})` : '';
+    return `${finding.name} · ${finding.relationship}${bday}`;
+  }
+  return `${finding.person || 'Birthday'} · ${finding.date}`;
+}
+
+/** Build one contact review card (matched person or raw handle + "create as new"). */
+function buildAssistantContactCard(contact) {
+  const card = document.createElement('div');
+  card.className = 'assistant-contact';
+
+  const header = document.createElement('div');
+  header.className = 'assistant-contact-header';
+  const title = document.createElement('span');
+  title.className = 'assistant-contact-name';
+  title.textContent = contact.matched ? contact.personName : contact.handle;
+  header.append(title);
+  if (contact.matched) {
+    header.append(badge('Matched', 'ok'));
+  }
+  card.append(header);
+
+  // Unmatched → offer create-as-new: a checkbox + an editable name (prefilled from the handle).
+  let createCheckbox = null;
+  let nameInput = null;
+  if (!contact.matched) {
+    const createRow = document.createElement('label');
+    createRow.className = 'assistant-create-new';
+    createCheckbox = document.createElement('input');
+    createCheckbox.type = 'checkbox';
+    createCheckbox.checked = true; // an unmatched contact has no target person; creating is the path
+    createRow.append(createCheckbox);
+    const createText = document.createElement('span');
+    createText.textContent = 'Create as a new person named';
+    createRow.append(createText);
+    nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'assistant-input assistant-newname';
+    nameInput.placeholder = 'Name';
+    nameInput.value = '';
+    createRow.append(nameInput);
+    card.append(createRow);
+  }
+
+  const list = document.createElement('ul');
+  list.className = 'assistant-findings';
+  const findingInputs = [];
+  for (const finding of contact.findings || []) {
+    const li = document.createElement('li');
+    li.className = 'assistant-finding';
+    const applied = finding.applyResult || finding.autoApplied;
+
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = Boolean(finding.defaultAccept) && !applied;
+    check.disabled = Boolean(applied);
+    check.dataset.findingId = finding.id;
+    findingInputs.push({ check, finding });
+    li.append(check);
+
+    const body = document.createElement('div');
+    body.className = 'assistant-finding-body';
+    const primary = document.createElement('p');
+    primary.className = 'assistant-finding-primary';
+    primary.textContent = describeFinding(finding);
+    if (finding.bothModelsAgreed) primary.append(badge('both models agreed', 'ok'));
+    body.append(primary);
+
+    const firstSource = (finding.sources && finding.sources[0]) || null;
+    if (firstSource && firstSource.snippet) {
+      const snippet = document.createElement('p');
+      snippet.className = 'assistant-finding-snippet';
+      snippet.textContent = `“${firstSource.snippet}”`;
+      body.append(snippet);
+      const meta = document.createElement('p');
+      meta.className = 'assistant-finding-meta';
+      meta.textContent = describeFindingSource(firstSource);
+      body.append(meta);
+    }
+
+    if (applied) {
+      const status = finding.applyResult ? finding.applyResult.status : 'applied';
+      const kind = status === 'applied' ? 'ok' : 'warn';
+      const label = status === 'applied' ? '✓ Applied' : status === 'skipped' ? 'Skipped (already set)' : 'Not applied';
+      body.append(badge(label, kind));
+    }
+
+    li.append(body);
+    list.append(li);
+  }
+  card.append(list);
+
+  const footer = document.createElement('div');
+  footer.className = 'assistant-actions';
+  const applyBtn = button('Apply accepted', 'primary', () => applyAssistantContact(contact, findingInputs, createCheckbox, nameInput));
+  // Nothing left to apply on this contact → disable.
+  applyBtn.disabled = !findingInputs.some(({ check }) => !check.disabled);
+  footer.append(applyBtn);
+  card.append(footer);
+
+  return card;
+}
+
+/** Apply the checked findings for one contact via the write bridge; repaint from the returned state. */
+async function applyAssistantContact(contact, findingInputs, createCheckbox, nameInput) {
+  const acceptedFindingIds = findingInputs.filter(({ check }) => check.checked && !check.disabled).map(({ check }) => check.dataset.findingId);
+  if (!acceptedFindingIds.length) {
+    showToast({ key: 'assistant', title: 'Nothing selected', body: 'Tick at least one finding to apply.' });
+    return;
+  }
+  const createAsNew = Boolean(createCheckbox && createCheckbox.checked);
+  if (!contact.matched && createAsNew && (!nameInput || !nameInput.value.trim())) {
+    showToast({ kind: 'error', key: 'assistant', title: 'Name required', body: 'Enter a name to create this person.' });
+    return;
+  }
+  const newPerson = createAsNew
+    ? { name: nameInput.value.trim(), phone: /@/.test(contact.handle) ? undefined : contact.handle, email: /@/.test(contact.handle) ? contact.handle : undefined }
+    : null;
+
+  const payload = {
+    contacts: [{
+      handle: contact.handle,
+      personId: contact.personId,
+      createAsNew,
+      newPerson,
+      acceptedFindingIds,
+    }],
+  };
+
+  let result;
+  try {
+    result = await window.dunbar.assistantApply(payload);
+  } catch (err) {
+    result = { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+  if (!result || !result.ok) {
+    showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t apply', body: (result && result.error) || 'The write did not complete.' });
+    return;
+  }
+  const applied = (result.results || []).filter((r) => r.status === 'applied').length;
+  showToast({ key: 'assistant', title: 'Saved to Dunbar', body: `Applied ${applied} ${applied === 1 ? 'finding' : 'findings'} for ${contact.matched ? contact.personName : contact.handle}.` });
+  // Repaint from the authoritative post-apply state (marks applied items, updates review count).
+  try {
+    const snap = await window.dunbar.assistantJobState();
+    renderAssistantJob(snap);
+  } catch {
+    /* the next progress event will repaint */
+  }
+}
+
+/** Kick off a background Discover run with the persisted provider/mode + selected scope. */
+async function startAssistantDiscover() {
+  ensureAssistantProgressSub();
+  assistantToastArmed = true; // this session started the run → allow one completion toast
+  const scope = els.assistantScanScope ? els.assistantScanScope.value : '2y';
+  if (els.assistantResults) els.assistantResults.hidden = false;
+  if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = true;
+  if (els.assistantProgressPanel) els.assistantProgressPanel.hidden = false;
+  if (els.assistantDiscover) els.assistantDiscover.disabled = true;
+  updateAssistantScanProgress({ state: 'scanning', indeterminate: true, counts: {} });
+  try {
+    const res = await window.dunbar.assistantDiscover({ scope });
+    if (res && res.ok === false) {
+      showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t start Discover', body: res.error || 'A scan is already running.' });
+    }
+  } catch (err) {
+    showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t start Discover', body: err && err.message ? err.message : String(err) });
+  }
+  // The job streams progress via events; also pull the current state so the panel reflects it at once.
+  try {
+    renderAssistantJob(await window.dunbar.assistantJobState());
+  } catch {
+    /* events will drive it */
+  }
+}
+
 /** Append a single free-text line to the counts list (shared by Mac sources + Contacts/Spreadsheet). */
 function appendCountLine(text) {
   const li = document.createElement('li');
@@ -2156,6 +2490,10 @@ renderSectionFromCache();
     highlightActive();
     // Probe Apple Intelligence + Full Disk Access and toggle Discover accordingly.
     refreshAssistantPrereqs();
+    // Rehydrate any in-flight/completed Discover job so leaving the view and returning shows live
+    // progress or the ready review list (the job lives in main and survives view switches).
+    ensureAssistantProgressSub();
+    window.dunbar.assistantJobState().then(renderAssistantJob).catch(() => {});
   }
   function closeAssistant() {
     if (!els.assistantView) return;
@@ -2172,13 +2510,31 @@ renderSectionFromCache();
   // Load + persist the selector scaffolding once (provider / review mode / scan scope).
   initAssistantSelectors();
 
-  // Discover: DISABLED until both prereqs are met (refreshAssistantPrereqs toggles it). The click is a
-  // WS-E seam — the background Discover job (lib/assistantJob via IPC) isn't wired in WS-A.
+  // Discover (WS-E): start the background scan/extract/guard job in main and show progress + review.
+  // Disabled until both prereqs are met (refreshAssistantPrereqs toggles it) and while a job runs.
   if (els.assistantDiscover) {
     els.assistantDiscover.addEventListener('click', () => {
-      // TODO(WS-E): start the background scan/extract/guard job and show progress + review here.
+      startAssistantDiscover();
     });
   }
+  // Cancel an in-flight scan; Start over clears staged results (+ the userData checkpoint).
+  if (els.assistantCancelScan) {
+    els.assistantCancelScan.addEventListener('click', () => {
+      window.dunbar.assistantCancelDiscover().catch(() => {});
+    });
+  }
+  if (els.assistantClearScan) {
+    els.assistantClearScan.addEventListener('click', async () => {
+      try {
+        await window.dunbar.assistantClearDiscover();
+        renderAssistantJob(await window.dunbar.assistantJobState());
+      } catch {
+        /* ignore */
+      }
+    });
+  }
+  // Subscribe to background job progress so the view updates live even while it's open.
+  ensureAssistantProgressSub();
 
   // "Request info from a circle" → reuse the app's existing /request-info route. Close the Assistant
   // chrome view first (like the post-import Continue), then drive the embedded app to the route.
