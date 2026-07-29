@@ -7,7 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { isDunbarOutreach } = require('../lib/dunbarOutreach');
+const { isDunbarOutreach, isTapbackText, isReactionMessageType } = require('../lib/dunbarOutreach');
 
 test('isDunbarOutreach: flags the canonical request-info template (any interpolated name)', () => {
   const ryan =
@@ -40,4 +40,36 @@ test('isDunbarOutreach: never flags legitimate human messages', () => {
   assert.strictEqual(isDunbarOutreach('my assistant will reach out to schedule'), false);
   assert.strictEqual(isDunbarOutreach(''), false);
   assert.strictEqual(isDunbarOutreach(null), false);
+});
+
+test('isTapbackText: flags modern "Reacted … to" and classic "<verb> \\"…\\"" tapbacks', () => {
+  assert.strictEqual(isTapbackText('Reacted ❤️ to “Hi you guys!!”'), true);
+  assert.strictEqual(isTapbackText('Reacted 👍 to "see you Sunday"'), true);
+  assert.strictEqual(isTapbackText('Loved “my husband Luke says hi”'), true);
+  assert.strictEqual(isTapbackText('Liked "the plan"'), true);
+  assert.strictEqual(isTapbackText('Emphasized “happy birthday!”'), true);
+  assert.strictEqual(isTapbackText('Questioned “are you sure?”'), true);
+  assert.strictEqual(isTapbackText('Laughed at “that meme”'), true);
+  assert.strictEqual(isTapbackText('Disliked “traffic again”'), true);
+  assert.strictEqual(isTapbackText('  loved “lowercase + leading space”'), true); // tolerant
+});
+
+test('isTapbackText: never flags a human message that merely starts with a reaction word', () => {
+  // No quoted segment right after the verb → not a tapback.
+  assert.strictEqual(isTapbackText('Liked the restaurant we went to'), false);
+  assert.strictEqual(isTapbackText('Loved seeing my wife Paola today'), false);
+  assert.strictEqual(isTapbackText('Reacted quickly to the news about the baby'), false);
+  assert.strictEqual(isTapbackText('Questioned whether to invite my brother'), false);
+  assert.strictEqual(isTapbackText(''), false);
+  assert.strictEqual(isTapbackText(null), false);
+});
+
+test('isReactionMessageType: non-zero (2000–2005/3000–3005) is a reaction; 0/NULL/garbage are not', () => {
+  assert.strictEqual(isReactionMessageType(2000), true);
+  assert.strictEqual(isReactionMessageType(2005), true);
+  assert.strictEqual(isReactionMessageType(3000), true);
+  assert.strictEqual(isReactionMessageType(0), false);
+  assert.strictEqual(isReactionMessageType(null), false);
+  assert.strictEqual(isReactionMessageType(undefined), false);
+  assert.strictEqual(isReactionMessageType('not-a-number'), false);
 });
