@@ -45,6 +45,21 @@ test('mcpWriteBridge: forwards update to __dunbarUpdateFriend', async () => {
   assert.match(contents.scripts[0], /__dunbarUpdateFriend/);
 });
 
+test('mcpWriteBridge: forwards addRelationships to __dunbarAddRelationships', async () => {
+  const contents = fakeContents({ ok: true, added: 1, skipped: 0, results: [] });
+  mcpWriteBridge.configure({ getAppViewContents: () => contents });
+
+  const out = await mcpWriteBridge.forwardWrite('addRelationships', {
+    personId: 'p1',
+    items: [{ name: 'Jamie', relationship: 'wife' }],
+  });
+
+  assert.strictEqual(out.ok, true);
+  assert.match(contents.scripts[0], /__dunbarAddRelationships/);
+  // The input is embedded as a JSON literal in the injected script.
+  assert.match(contents.scripts[0], /"relationship":"wife"/);
+});
+
 test('mcpWriteBridge: returns a structured error when the app view is not attached', async () => {
   mcpWriteBridge.configure({ getAppViewContents: () => null });
 
