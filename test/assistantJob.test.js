@@ -323,6 +323,30 @@ test('apply: unmatched contact create-as-new creates a person then writes relati
   assert.strictEqual(relCall.input.id, 'new_1', 'created id threaded into the relationship write');
 });
 
+test('apply: per-contact apply stays in ready until all findings are applied, then done', async () => {
+  const bridge = makeFakeBridge();
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [TOMMY],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+  });
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const contacts = j.getState().contacts;
+  const sarah = contacts.find((c) => c.handle === SARAH.handle);
+  const tommy = contacts.find((c) => c.handle === TOMMY.handle);
+
+  // Apply only Sarah first — findings remain (Tommy) so the job stays reviewable.
+  await j.apply({ contacts: [{ handle: sarah.handle, personId: sarah.personId, acceptedFindingIds: sarah.findings.map((f) => f.id) }] });
+  assert.strictEqual(j.getState().state, 'ready');
+  assert.strictEqual(j.getState().reviewCount, 1);
+
+  // Apply Tommy — nothing left → done.
+  await j.apply({ contacts: [{ handle: tommy.handle, personId: tommy.personId, acceptedFindingIds: tommy.findings.map((f) => f.id) }] });
+  assert.strictEqual(j.getState().state, 'done');
+});
+
 // ── cancel ────────────────────────────────────────────────────────────────────────────────────────
 test('cancel: aborting during extraction returns to idle with cancelled:true', async () => {
   let release;
