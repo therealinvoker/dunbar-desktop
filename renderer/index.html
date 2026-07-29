@@ -79,6 +79,15 @@
            preload-app.js (the synchronous sql.js client) and the local server URL. Fills full W/H. -->
       <section id="view-app" class="view active" aria-label="Dunbar app">
         <div id="app-frame" class="app-frame">
+          <!-- Draggable title-bar strip for the MAIN canvas. The left rail is `-webkit-app-region: drag`
+               (see .sidenav), but the canvas is dominated by the interactive app <webview>, which
+               captures pointer events and whose own `-webkit-app-region` can't move the host window.
+               So we give the canvas its OWN grab handle: a thin chrome band ABOVE the webview (a real
+               flex child, not an overlay) that carries `drag` and pushes the webview down instead of
+               covering it — the app content below stays fully interactive (clicks/scroll/drag-drop/the
+               search overlay). Transparent + token-height so it blends with the chrome and just reads
+               as a title-bar area. -->
+          <div class="app-titlebar" aria-hidden="true"></div>
           <div id="app-loading" class="app-loading">Loading Dunbar…</div>
         </div>
       </section>
