@@ -1371,9 +1371,13 @@ ipcMain.handle('import-contacts', async () => {
 // no FDA we return `available:false, needsFullDiskAccess:true` (no chat.db read attempted). The
 // contact scope comes from the app DB (people + Part-A contact_points) via appdb.listContactsForSearch;
 // the heavy scan + attributedBody decode live in the reused helper reader (lib/messages → dunbar-app).
+//
+// Pagination (lazy loading): `opts` is spread verbatim into `messages.search`, so the renderer's
+// recency cursor (`beforeMacSeconds`) and any page-size overrides thread straight through, and the
+// returned envelope carries `nextCursor` / `hasMore` back for the next (older) page.
 ipcMain.handle('messages-search', async (_event, params = {}) => {
   const fda = probeFullDiskAccess();
-  if (!fda.granted) return { available: false, hits: [], needsFullDiskAccess: true };
+  if (!fda.granted) return { available: false, hits: [], nextCursor: null, hasMore: false, needsFullDiskAccess: true };
   const query = typeof params.query === 'string' ? params.query : '';
   const opts = params.opts || {};
   const contacts = appdb.listContactsForSearch();
