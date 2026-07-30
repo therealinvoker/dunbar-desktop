@@ -4,8 +4,17 @@
 // explicit `window.dunbar` API over IPC — no Node, fs, or ipcRenderer leak into the page.
 
 const { contextBridge, ipcRenderer } = require('electron');
+const { RELATIONSHIP_OPTIONS } = require('./lib/relationshipOptions');
 
 contextBridge.exposeInMainWorld('dunbar', {
+  /**
+   * Assistant (WS-E): the canonical, ordered relationship choices for the review list's editable
+   * relationship dropdown — a static [{ value, label }] list DERIVED from the guard vocabulary
+   * (FAMILY_REL) so it can't drift ("partner" is excluded). The sandboxed renderer can't require
+   * lib/, so it reads this to build the <select>. contextBridge deep-clones it (read-only).
+   */
+  assistantRelationshipOptions: RELATIONSHIP_OPTIONS,
+
   /** Config for the embedded app <webview> → { url, available, preloadUrl, missingBuildDir }. */
   getAppViewConfig: () => ipcRenderer.invoke('get-app-view-config'),
 
@@ -102,7 +111,9 @@ contextBridge.exposeInMainWorld('dunbar', {
   /**
    * Assistant (WS-E): apply the user's accepted findings via the write bridge →
    * { ok, results:[{ findingId, status }], contacts }. `payload` =
-   * { contacts: [{ handle, personId, createAsNew?, newPerson?, acceptedFindingIds, replaceFindingIds? }] }.
+   * { contacts: [{ handle, personId, createAsNew?, newPerson?, acceptedFindingIds, replaceFindingIds?,
+   *   relationshipOverrides? }] }, where `relationshipOverrides` maps a family finding id → the
+   *   reviewer's edited relationship word (overrides the model's original on apply).
    */
   assistantApply: (payload) => ipcRenderer.invoke('assistant-apply', payload),
 

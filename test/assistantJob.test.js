@@ -281,6 +281,64 @@ test('planApply: create-as-new with no name marks its findings invalid', () => {
   assert.strictEqual(invalid[0].status, 'invalid');
 });
 
+test('planApply: a relationshipOverride applies the reviewer\'s choice, not the model\'s original', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'James', relationship: 'husband' }],
+  ]);
+  const payload = {
+    contacts: [{
+      handle: 'h',
+      personId: 'p1',
+      acceptedFindingIds: ['f-fam'],
+      relationshipOverrides: { 'f-fam': 'brother' },
+    }],
+  };
+
+  const { intents } = job.planApply(findingById, payload);
+
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.strictEqual(rel.input.relationships[0].relationship, 'brother');
+  assert.strictEqual(rel.input.relationships[0].name, 'James');
+});
+
+test('planApply: an override is normalized to the guard\'s lowercased vocabulary form', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Joyce', relationship: 'mom' }],
+  ]);
+  const payload = {
+    contacts: [{
+      handle: 'h',
+      personId: 'p1',
+      acceptedFindingIds: ['f-fam'],
+      relationshipOverrides: { 'f-fam': '  Mother ' },
+    }],
+  };
+
+  const { intents } = job.planApply(findingById, payload);
+
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.strictEqual(rel.input.relationships[0].relationship, 'mother');
+});
+
+test('planApply: an empty/absent override keeps the model\'s original relationship', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Sarah', relationship: 'wife' }],
+  ]);
+  const payload = {
+    contacts: [{
+      handle: 'h',
+      personId: 'p1',
+      acceptedFindingIds: ['f-fam'],
+      relationshipOverrides: { 'f-fam': '   ' }, // whitespace-only → ignored
+    }],
+  };
+
+  const { intents } = job.planApply(findingById, payload);
+
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.strictEqual(rel.input.relationships[0].relationship, 'wife');
+});
+
 // ── state machine: start → ready (review mode) ────────────────────────────────────────────────────
 test('start (review mode): idle→scanning→extracting→ready, stages all findings, nothing written', async () => {
   const bridge = makeFakeBridge();
