@@ -1724,7 +1724,7 @@ function describeAssistantProgressLabel(snap) {
   return (percent) => {
     const { processed = 0, total = 0 } = snap.counts || {};
     if (snap.state === 'extracting' && total) {
-      return `${processed.toLocaleString()} of ${total.toLocaleString()} messages`;
+      return `${processed.toLocaleString()} of ${total.toLocaleString()} candidate messages`;
     }
     if (percent !== null) return `${percent}%`;
     if (snap.state === 'scanning') return 'Reading your local Messages…';
@@ -1971,7 +1971,7 @@ function updateAssistantScanProgress(snap) {
   }
   if (els.assistantScanProgressLabel) {
     const { processed = 0, total = 0 } = snap.counts || {};
-    const counted = total ? `${processed.toLocaleString()} of ${total.toLocaleString()} messages` : '';
+    const counted = total ? `${processed.toLocaleString()} of ${total.toLocaleString()} candidate messages` : '';
     els.assistantScanProgressLabel.textContent = snap.state === 'extracting' && total
       ? counted
       : snap.state === 'paused'

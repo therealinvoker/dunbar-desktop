@@ -1336,16 +1336,60 @@ body {
   background: var(--c-accent-wash);
 }
 
-/* Selector field: label over a full-width <select>, with a muted hint below. */
+/* The three selector fields lay out as 3 COLUMNS: titles aligned across the top row, inputs across
+   the row beneath, hints below that. Each .assistant-field uses display:contents so its label /
+   select / hint drop directly into the shared grid — that's what keeps them aligned column-to-column
+   even when a title wraps to two lines. */
+.assistant-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--space-md);
+  row-gap: var(--space-xs);
+  align-items: end;
+  margin-top: var(--space-md);
+}
+
+.assistant-fields-grid > .assistant-field {
+  display: contents;
+}
+
+.assistant-fields-grid > .assistant-field > label {
+  grid-row: 1;
+  align-self: end;
+}
+
+.assistant-fields-grid > .assistant-field > .assistant-select {
+  grid-row: 2;
+}
+
+.assistant-fields-grid > .assistant-field > .assistant-field-hint {
+  grid-row: 3;
+}
+
+.assistant-fields-grid > .assistant-field:nth-child(1) > * {
+  grid-column: 1;
+}
+
+.assistant-fields-grid > .assistant-field:nth-child(2) > * {
+  grid-column: 2;
+}
+
+.assistant-fields-grid > .assistant-field:nth-child(3) > * {
+  grid-column: 3;
+}
+
+/* The Model field's provider-config panels (MLX download / BYO endpoint) drop below the whole row,
+   full width, so they aren't crammed into a single narrow column. */
+.assistant-fields-grid > .assistant-field > .assistant-provider-status {
+  grid-column: 1 / -1;
+}
+
+/* Base selector field (also used if ever rendered outside the 3-up grid): label over a full-width
+   <select>, with a muted hint below. */
 .assistant-field {
   display: flex;
   flex-direction: column;
   gap: var(--space-xs);
-  margin-top: var(--space-md);
-}
-
-.assistant-field:first-of-type {
-  margin-top: var(--space-sm);
 }
 
 .assistant-field > label {
