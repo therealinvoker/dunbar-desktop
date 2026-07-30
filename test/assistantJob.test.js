@@ -308,6 +308,54 @@ test('start (review mode): idle→scanning→extracting→ready, stages all find
   assert.strictEqual(bridge.calls.length, 0, 'review mode writes nothing pre-confirm');
 });
 
+// ── owner identity: prompt plumbing + deterministic self-guard ───────────────────────────────────
+const RYAN_SELF = {
+  id: '9001',
+  source: 'imessage',
+  text: 'Ryan is my brother',
+  handle: '+15551230000',
+  date: '2025-02-02',
+  is_from_me: 0,
+};
+
+/** A provider that records the `identity` option it was handed, then emits an owner-subject finding. */
+function makeIdentityProbeProvider(seen) {
+  return {
+    id: 'probe',
+    isAvailable: async () => ({ available: true }),
+    async extract(candidates, { identity } = {}) {
+      seen.identity = identity;
+      return candidates.map((c) => ({
+        id: c.id,
+        ok: true,
+        extraction: { family: [{ name: 'Ryan', relationship: 'brother' }], birthdays: [] },
+      }));
+    },
+  };
+}
+
+test('start: owner identity reaches the provider prompt AND the self-guard drops owner-subject findings', async () => {
+  const seen = {};
+  const j = job.createAssistantJob({
+    scanImessage: () => [RYAN_SELF],
+    scanWhatsapp: () => [],
+    getProvider: () => makeIdentityProbeProvider(seen),
+    listContacts: () => CONTACTS,
+    getOwnerIdentity: () => ({ displayName: 'Ryan Holmes', handles: ['+1 (555) 999-0000'] }),
+    forwardWrite: makeFakeBridge().forwardWrite,
+  });
+
+  const result = await j.start({ provider: 'probe', scope: '2y', reviewMode: 'review' });
+
+  assert.strictEqual(result.ok, true);
+  // (1) identity is threaded into the provider → the prompt preamble for the real providers.
+  assert.strictEqual(seen.identity.displayName, 'Ryan Holmes');
+  assert.deepStrictEqual(seen.identity.handles, ['+1 (555) 999-0000']);
+  // (2) the only finding's subject IS the owner ("Ryan") → self-guard drops it → nothing staged.
+  const snap = j.getState();
+  assert.strictEqual(snap.reviewCount, 0, 'owner-subject relationship is never staged');
+});
+
 // ── auto-apply routing (incl. WhatsApp-always-review) ─────────────────────────────────────────────
 test('start (auto mode): iMessage high-confidence auto-applied; WhatsApp routed to review (M4)', async () => {
   const bridge = makeFakeBridge();

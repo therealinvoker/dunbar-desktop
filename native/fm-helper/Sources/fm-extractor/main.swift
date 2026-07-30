@@ -144,32 +144,44 @@ func speakerPreamble(fromMe: Bool?) -> String {
         + "First-person mentions like \"my wife\" therefore describe \(sender)'s own relatives.\n"
 }
 
+/// Account-owner preamble so the model knows WHO the user is and never labels the owner as a
+/// contact's relative when a friend addresses them by name (e.g. "Happy birthday Ryan…" where Ryan
+/// is the user). Empty when no owner name was supplied.
+func ownerPreamble(_ owner: String?) -> String {
+    guard let owner, !owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+    return "The account owner (the user) is \"\(owner)\". A message addressed TO \(owner) (a vocative "
+        + "or second-person \"you\") is talking to the user, not describing a relative — NEVER output "
+        + "a relationship whose subject is \(owner) (the user).\n"
+}
+
 @available(macOS 26.0, *)
-func extractOne(text: String, fromMe: Bool?) async throws -> Extraction {
+func extractOne(text: String, fromMe: Bool?, owner: String?) async throws -> Extraction {
     // Fresh session per chunk so context does not accumulate.
     let session = LanguageModelSession(instructions: instructions)
     let options = GenerationOptions(temperature: 0.0)
-    let prompt = "\(speakerPreamble(fromMe: fromMe))Message:\n\(text)"
+    let prompt = "\(ownerPreamble(owner))\(speakerPreamble(fromMe: fromMe))Message:\n\(text)"
     let response = try await session.respond(to: prompt, generating: Extraction.self, options: options)
     return response.content
 }
 
 // MARK: - Arg parsing
 
-func parseArgs() -> (availability: Bool, jsonl: Bool, text: String?) {
+func parseArgs() -> (availability: Bool, jsonl: Bool, text: String?, owner: String?) {
     var availability = false
     var jsonl = false
     var text: String?
+    var owner: String?
     var it = CommandLine.arguments.dropFirst().makeIterator()
     while let a = it.next() {
         switch a {
         case "--availability": availability = true
         case "--jsonl": jsonl = true
         case "--text": text = it.next()
+        case "--owner": owner = it.next()
         default: break
         }
     }
-    return (availability, jsonl, text)
+    return (availability, jsonl, text, owner)
 }
 
 // `is_from_me` is OPTIONAL (older callers omit it) — 1 = sent BY the user, 0 = sent by the contact.
@@ -183,7 +195,7 @@ func fromMeFlag(_ v: Int?) -> Bool? {
 @main
 struct Main {
     static func main() async {
-        let (availability, jsonl, argText) = parseArgs()
+        let (availability, jsonl, argText, owner) = parseArgs()
 
         // Availability is always safe to query.
         let avail = availabilityOut()
@@ -216,7 +228,7 @@ struct Main {
                 processed += 1
                 let t0 = Date()
                 do {
-                    let extraction = try await extractOne(text: input.text, fromMe: fromMeFlag(input.is_from_me))
+                    let extraction = try await extractOne(text: input.text, fromMe: fromMeFlag(input.is_from_me), owner: owner)
                     let ms = Date().timeIntervalSince(t0) * 1000
                     okCount += 1
                     let out = ResultLine(id: input.id, ok: true, extraction: toOut(extraction), error: nil, ms: ms)
@@ -249,7 +261,7 @@ struct Main {
         }
         do {
             // Single-text smoke mode: sender is unknown → neutral prompt (no attribution preamble).
-            let extraction = try await extractOne(text: text, fromMe: nil)
+            let extraction = try await extractOne(text: text, fromMe: nil, owner: owner)
             print(encodeJSONLine(toOut(extraction)))
         } catch {
             err("error: \(error)")

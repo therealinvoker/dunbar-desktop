@@ -13,7 +13,19 @@ const { EventEmitter } = require('node:events');
 
 const providers = require('../lib/modelProviders');
 const mlx = require('../lib/modelProviders/mlx');
+const byo = require('../lib/modelProviders/byo');
 const { streamJsonl } = require('../lib/modelProviders/jsonlStream');
+
+// A spawnImpl that records the argv it was handed, then replays canned stdout lines. Lets the owner
+// arg-plumbing tests assert `--owner` is passed through to the native helper.
+function recordingSpawn(calls, lines) {
+  return (bin, args) => {
+    calls.push({ bin, args });
+    const c = makeFakeChild({ lines });
+    c.start();
+    return c;
+  };
+}
 
 // A fake child that emits pre-programmed stdout `lines` (optionally split into `chunks` pieces to
 // exercise the newline buffer), captures stdin, and closes. `emitError` simulates a spawn failure.
@@ -129,6 +141,54 @@ test('appleFm.extract returns [] for no candidates without spawning', async () =
 
   assert.deepStrictEqual(results, []);
   assert.strictEqual(spawned, false);
+});
+
+// ------------------------------------------------------------------ owner identity → prompt preamble
+test('appleFm.extract passes the owner name to the helper via --owner', async () => {
+  const calls = [];
+  const p = providers.getProvider('apple-fm', {
+    binaryPath: __filename,
+    spawnImpl: recordingSpawn(calls, [line({ id: '1', ok: true, extraction: { family: [], birthdays: [] } })]),
+  });
+
+  await p.extract([{ id: '1', text: 'hi' }], { identity: { displayName: 'Ryan Holmes', handles: [] } });
+
+  assert.deepStrictEqual(calls[0].args, ['--jsonl', '--owner', 'Ryan Holmes']);
+});
+
+test('appleFm.extract omits --owner when the owner is unknown', async () => {
+  const calls = [];
+  const p = providers.getProvider('apple-fm', {
+    binaryPath: __filename,
+    spawnImpl: recordingSpawn(calls, [line({ id: '1', ok: true, extraction: { family: [], birthdays: [] } })]),
+  });
+
+  await p.extract([{ id: '1', text: 'hi' }], {});
+
+  assert.deepStrictEqual(calls[0].args, ['--jsonl']);
+});
+
+test('byo.ownerPreamble names the owner and is empty when unknown', () => {
+  const withOwner = byo.ownerPreamble({ displayName: 'Ryan Holmes' });
+  const none = byo.ownerPreamble({ displayName: '' });
+
+  assert.match(withOwner, /account owner \(the user\) is "Ryan Holmes"/);
+  assert.match(withOwner, /NEVER output a relationship whose subject is Ryan Holmes/);
+  assert.strictEqual(none, '');
+});
+
+test('byo.extract folds the owner preamble into the system message', async () => {
+  let sentSystem = null;
+  const fetchImpl = async (_url, opts) => {
+    sentSystem = JSON.parse(opts.body).messages[0].content;
+    return { ok: true, json: async () => ({ choices: [{ message: { content: '{"family":[],"birthdays":[]}' } }] }) };
+  };
+  const p = providers.getProvider('byo', { endpoint: 'http://127.0.0.1:11434/v1', model: 'm', fetchImpl });
+
+  await p.extract([{ id: '1', text: 'hi' }], { identity: { displayName: 'Ryan Holmes', handles: [] } });
+
+  assert.ok(sentSystem.startsWith(byo.SYSTEM), 'system prompt is preserved');
+  assert.match(sentSystem, /account owner \(the user\) is "Ryan Holmes"/);
 });
 
 // ------------------------------------------------------------------ shared streamer
