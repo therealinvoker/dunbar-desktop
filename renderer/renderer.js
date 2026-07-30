@@ -2061,6 +2061,73 @@ function describeFinding(finding) {
   return `${finding.person || 'Birthday'} · ${finding.date}`;
 }
 
+/** Title-case a bare relationship word for a display label (fallback for model-detected values). */
+function capitalizeRelationship(word) {
+  const s = String(word || '');
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+
+/** The canonical relationship choices exposed by preload (derived from the guard vocabulary). */
+function assistantRelationshipOptions() {
+  const opts = window.dunbar && window.dunbar.assistantRelationshipOptions;
+  return Array.isArray(opts) ? opts : [];
+}
+
+/** Create one <option> element. */
+function makeRelationshipOption(value, label) {
+  const opt = document.createElement('option');
+  opt.value = value;
+  opt.textContent = label;
+  return opt;
+}
+
+/**
+ * Build the editable relationship <select> for a family finding, defaulted to the model's detected
+ * relationship. Options come from the single shared list (`window.dunbar.assistantRelationshipOptions`,
+ * derived from the guard's FAMILY_REL — "partner" excluded). If the detected relationship isn't one of
+ * the curated choices (e.g. a colloquial guard word like "mom"), it's injected as its own option FIRST
+ * so the default stays selectable and is exactly what applies unless the reviewer changes it.
+ */
+function buildRelationshipSelect(current) {
+  const select = document.createElement('select');
+  select.className = 'assistant-input assistant-rel-select';
+  const cur = current != null ? String(current).trim().toLowerCase() : '';
+  const options = assistantRelationshipOptions();
+  const seen = new Set();
+  if (cur && !options.some((o) => o.value === cur)) {
+    select.append(makeRelationshipOption(cur, capitalizeRelationship(cur)));
+    seen.add(cur);
+  }
+  for (const o of options) {
+    if (seen.has(o.value)) continue;
+    seen.add(o.value);
+    select.append(makeRelationshipOption(o.value, o.label));
+  }
+  if (cur) select.value = cur;
+  return select;
+}
+
+/**
+ * Populate a finding's primary line. Family findings that are still editable (interactive ready state,
+ * not applied) render "name · [relationship ▾] (birthday)" with a live dropdown — the <select> IS the
+ * relationship portion, so changing it visually updates the line. Everything else (birthdays, the
+ * read-only live preview, applied findings) renders the plain descriptive text. Returns the <select>
+ * (or null) so the accept handler can read the chosen relationship.
+ */
+function buildFindingPrimary(primary, finding, { live = false, applied = false } = {}) {
+  const editable = finding.kind === 'family' && !live && !applied;
+  if (!editable) {
+    primary.textContent = describeFinding(finding);
+    return null;
+  }
+  primary.append(document.createTextNode(`${finding.name} · `));
+  const select = buildRelationshipSelect(finding.relationship);
+  select.setAttribute('aria-label', `Relationship for ${finding.name}`);
+  primary.append(select);
+  if (finding.birthday) primary.append(document.createTextNode(` (${finding.birthday})`));
+  return select;
+}
+
 /** Build one contact review card (matched person or raw handle + "create as new"). When `live` (the
  *  scan is still streaming), the card is a read-only preview: the Apply button is disabled because the
  *  job only accepts apply from the terminal 'ready' state. */
@@ -2126,16 +2193,20 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
     // A bare checkbox next to (unassociated) text has no accessible name; label it with the finding it
     // accepts so screen-reader users know what they're ticking.
     check.setAttribute('aria-label', applied ? `${describeFinding(finding)} (already handled)` : `Accept ${describeFinding(finding)}`);
-    findingInputs.push({ check, finding });
     li.append(check);
 
     const body = document.createElement('div');
     body.className = 'assistant-finding-body';
     const primary = document.createElement('p');
     primary.className = 'assistant-finding-primary';
-    primary.textContent = describeFinding(finding);
+    // Family findings in the interactive ready state get an editable relationship dropdown (the model's
+    // detected relationship is only a default). The read-only live preview and already-applied findings
+    // keep the plain "name · relationship" text. The returned <select> (or null) is threaded into the
+    // accept payload so the chosen value overrides the model's on apply.
+    const relSelect = buildFindingPrimary(primary, finding, { live, applied: Boolean(applied) });
     if (finding.bothModelsAgreed) primary.append(badge('both models agreed', 'ok'));
     body.append(primary);
+    findingInputs.push({ check, finding, relSelect });
 
     const firstSource = (finding.sources && finding.sources[0]) || null;
     // Prefer the full message text so the reviewer sees exactly what the model read; fall back to the
@@ -2197,10 +2268,22 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
 
 /** Apply the checked findings for one contact via the write bridge; repaint from the returned state. */
 async function applyAssistantContact(contact, findingInputs, createCheckbox, nameInput) {
-  const acceptedFindingIds = findingInputs.filter(({ check }) => check.checked && !check.disabled).map(({ check }) => check.dataset.findingId);
+  const accepted = findingInputs.filter(({ check }) => check.checked && !check.disabled);
+  const acceptedFindingIds = accepted.map(({ check }) => check.dataset.findingId);
   if (!acceptedFindingIds.length) {
     showToast({ key: 'assistant', title: 'Nothing selected', body: 'Tick at least one finding to apply.' });
     return;
+  }
+  // The reviewer may have edited a finding's relationship via its dropdown; send those choices keyed by
+  // finding id so the job applies the chosen value INSTEAD of the model's original (planApply reads
+  // relationshipOverrides). Only include a finding whose select value actually differs from the model's.
+  const relationshipOverrides = {};
+  for (const { check, finding, relSelect } of accepted) {
+    if (!relSelect) continue;
+    const chosen = String(relSelect.value || '').trim().toLowerCase();
+    if (chosen && chosen !== String(finding.relationship || '').trim().toLowerCase()) {
+      relationshipOverrides[check.dataset.findingId] = chosen;
+    }
   }
   const createAsNew = Boolean(createCheckbox && createCheckbox.checked);
   if (!contact.matched && createAsNew && (!nameInput || !nameInput.value.trim())) {
@@ -2218,6 +2301,7 @@ async function applyAssistantContact(contact, findingInputs, createCheckbox, nam
       createAsNew,
       newPerson,
       acceptedFindingIds,
+      relationshipOverrides,
     }],
   };
 

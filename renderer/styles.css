@@ -1627,6 +1627,16 @@ body {
   font-size: 11px;
 }
 
+/* Editable relationship picker on a family finding's primary line: inline, sized to its content (the
+ * shared .assistant-input width:100% would otherwise stretch it across the row). Focus ring is
+ * inherited from .assistant-input:focus. */
+.assistant-rel-select {
+  width: auto;
+  padding: 2px var(--space-xs);
+  font-size: 14px;
+  cursor: pointer;
+}
+
 .assistant-finding-snippet {
   margin: 0;
   color: var(--c-muted);
