@@ -235,6 +235,20 @@ body {
   -webkit-app-region: drag;
 }
 
+/* While the Assistant chrome PAGE is open it covers the content region, but the opaque app <webview>
+   (#view-app, a ~90% guest base) keeps painting behind it — so the Assistant's frosted top bar/content
+   would blur the OPAQUE webview instead of the window vibrancy, reading more opaque than every other tab
+   and the rail. Stop painting the webview while Assistant is open so the Assistant composites over the
+   SAME under-window vibrancy the other tabs' chrome does (visibility keeps the guest mounted/running).
+   The request-info flow lifts the webview on top (request-info-fronted) to show the app drawer — that
+   more-specific selector re-reveals it so the drawer still paints over the Assistant. */
+#view-app.occluded-by-chrome {
+  visibility: hidden;
+}
+#view-app.occluded-by-chrome.request-info-fronted {
+  visibility: visible;
+}
+
 .app-loading {
   display: flex;
   flex: 1 1 auto;

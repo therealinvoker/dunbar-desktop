@@ -3203,9 +3203,16 @@ renderSectionFromCache();
   // no focus trap — you leave it by picking another nav item (which calls closeAssistant() then
   // navigateApp(...)). open/close just toggle the page's hidden attr, keep the navtab highlight in
   // sync, and (on open) re-probe the prerequisites so the Discover gate reflects reality.
+  // Occlude the opaque app <webview> while the Assistant page is open so its frosted top bar/content
+  // blur the window vibrancy (like every other tab + the rail) rather than the opaque guest page. The
+  // request-info-fronted state re-reveals it (see styles.css) so the app drawer still paints on top.
+  function setAppViewOccluded(occluded) {
+    if (viewApp) viewApp.classList.toggle('occluded-by-chrome', occluded);
+  }
   function openAssistant() {
     if (!els.assistantView) return;
     els.assistantView.hidden = false;
+    setAppViewOccluded(true);
     openChromeView = 'assistant';
     highlightActive();
     // Probe Apple Intelligence + Full Disk Access and toggle Discover accordingly.
@@ -3222,6 +3229,7 @@ renderSectionFromCache();
     // never leave the app view lifted with no Assistant behind it.
     endAssistantRequestInfo();
     els.assistantView.hidden = true;
+    setAppViewOccluded(false);
     if (openChromeView === 'assistant') openChromeView = null;
     // Re-light the app tab for the current route now that the chrome view is gone.
     highlightActive(currentPath);
