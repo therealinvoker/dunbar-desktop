@@ -12,6 +12,7 @@
 // page's window; it loads only our own trusted local build over 127.0.0.1.
 
 const { ipcRenderer } = require('electron');
+const { isMailComposeUrl } = require('./lib/mailCompose');
 
 function call(op, sql, params) {
   return ipcRenderer.sendSync('sqljs', { op, sql, params: params || [] });
@@ -109,8 +110,12 @@ const EXTERNAL_SCHEME_RE = /^(sms|imessage|whatsapp|tel|facetime|facetime-audio|
 
 function handOffExternal(rawUrl, via) {
   const url = String(rawUrl || '').trim();
-  if (!EXTERNAL_SCHEME_RE.test(url)) return false;
-  console.log(`[dunbar] external scheme (${via}) ->`, url);
+  // Forward custom OS schemes (sms:/imessage:/mailto:/…) AND the narrow set of Gmail/Outlook
+  // WEB-COMPOSE URLs the email picker opens on desktop — those are http(s), so a <webview> without
+  // `allowpopups` would otherwise DROP the window.open before main's setWindowOpenHandler ever sees
+  // it. Everything else (normal in-app http(s) navigation) is left to the browser/app as usual.
+  if (!EXTERNAL_SCHEME_RE.test(url) && !isMailComposeUrl(url)) return false;
+  console.log(`[dunbar] external url (${via}) ->`, url);
   try {
     ipcRenderer.send('dunbar-open-external', url);
   } catch (err) {

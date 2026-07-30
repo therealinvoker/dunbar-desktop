@@ -51,6 +51,7 @@ const mcpWriteBridge = require('./lib/mcpWriteBridge');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const windowState = require('./lib/windowState');
+const { isMailComposeUrl } = require('./lib/mailCompose');
 
 /** Where pre-hydrate phone snapshots live: ~/Library/Application Support/Dunbar/backups. */
 function phoneBackupDir() {
@@ -326,6 +327,11 @@ function wireExternalSchemeHandling(contents) {
     if (isExternalScheme(url)) {
       console.log('[dunbar] external scheme (window-open handler) ->', url);
       openExternally(url);
+    } else if (isMailComposeUrl(url)) {
+      // A Gmail/Outlook web-compose window.open — send it to the OS default browser (not an in-app
+      // Electron window). See lib/mailCompose for the narrow allow-list.
+      console.log('[dunbar] mail compose (window-open handler) -> default browser ->', url);
+      openExternally(url);
     } else if (/^https?:/i.test(url)) {
       // A real external link opened in a new window/tab — send it to the default browser rather than
       // popping an in-app Electron window.
@@ -339,6 +345,13 @@ function wireExternalSchemeHandling(contents) {
   const divertExternalNavigation = (hook) => (event, url) => {
     if (isExternalScheme(url)) {
       console.log(`[dunbar] external scheme (${hook}) ->`, url);
+      event.preventDefault();
+      openExternally(url);
+    } else if (isMailComposeUrl(url)) {
+      // Only the allow-listed mail-compose URLs are diverted here; all other in-app http(s)
+      // navigation (the local app server + route loads) is left untouched — we never broadly forward
+      // http(s) to the browser from a navigation.
+      console.log(`[dunbar] mail compose (${hook}) -> default browser ->`, url);
       event.preventDefault();
       openExternally(url);
     }
@@ -1083,8 +1096,8 @@ app.whenReady().then(async () => {
   // without `allowpopups` drops before any main-process navigation hook fires — so the guest preload
   // intercepts window.open and sends the URL over this channel to reach macOS via shell.openExternal.
   ipcMain.on('dunbar-open-external', (_event, url) => {
-    if (typeof url === 'string' && isExternalScheme(url)) {
-      console.log('[dunbar] external scheme (ipc from app view) ->', url);
+    if (typeof url === 'string' && (isExternalScheme(url) || isMailComposeUrl(url))) {
+      console.log('[dunbar] external url (ipc from app view) ->', url);
       openExternally(url);
     } else {
       console.log('[dunbar] ignored non-external dunbar-open-external ->', url);
