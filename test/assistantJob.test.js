@@ -182,14 +182,58 @@ test('buildTeaser: family appends a birthday when present, and prefers family ov
   assert.ok(teaser.text.includes('Alex · husband · March 3'));
 });
 
-test('buildTeaser: birthday teaser reads "<person>’s birthday · <date>"', () => {
+test('buildTeaser: a CONFIRMED birthday reads "🎂 <Name>’s birthday · <date>"', () => {
+  const guarded = { family: [], birthdays: [{ person: 'Sarah', date: 'March 3' }] };
+
+  const teaser = job.buildTeaser(guarded, { sourceText: "Sarah's birthday is March 3" });
+
+  assert.strictEqual(teaser.kind, 'birthday');
+  assert.ok(teaser.text.includes('🎂'));
+  assert.ok(teaser.text.includes('Sarah’s birthday · March 3'));
+  assert.ok(!teaser.text.includes('\n'));
+});
+
+test('buildTeaser: a date-range message is teased as "Date mentioned", NOT a birthday (reported bug)', () => {
+  const guarded = { family: [], birthdays: [{ person: 'mom', date: 'June 18' }] };
+  const sourceText = 'My mom will be coming here around June 18th- July 10th so it works out perfect';
+
+  const teaser = job.buildTeaser(guarded, { sourceText, contactName: 'Kate' });
+
+  assert.ok(teaser.text.includes('Date mentioned · June 18'));
+  assert.ok(!teaser.text.toLowerCase().includes('birthday')); // never asserts a birthday
+  assert.ok(!teaser.text.includes('🎂'));
+  assert.ok(!teaser.text.includes('mom')); // no phantom name from the noisy person word
+  assert.ok(!teaser.text.includes('Kate')); // and no phantom "Kate's birthday" from the contact name
+});
+
+test('buildTeaser: the "December 11th after school" message is teased as a date, not a birthday', () => {
+  const guarded = { family: [], birthdays: [{ person: 'them', date: 'December 11' }] };
+  const sourceText = 'Babe December 11th after school - we all go to Vancouver';
+
+  const teaser = job.buildTeaser(guarded, { sourceText });
+
+  assert.ok(teaser.text.includes('Date mentioned · December 11'));
+  assert.ok(!teaser.text.toLowerCase().includes('birthday'));
+  assert.ok(!teaser.text.includes('them'));
+});
+
+test('buildTeaser: a CONFIRMED birthday with a pronoun subject uses the no-name birthday phrasing', () => {
+  const guarded = { family: [], birthdays: [{ person: 'them', date: 'June 18' }] };
+
+  const teaser = job.buildTeaser(guarded, { sourceText: 'my birthday is June 18' });
+
+  assert.strictEqual(teaser.kind, 'birthday');
+  assert.ok(teaser.text.includes('🎂 Birthday · June 18')); // birthday asserted, but no fake name
+  assert.ok(!teaser.text.includes('them')); // the pronoun is never surfaced as a name
+});
+
+test('buildTeaser: with no source text a date defaults to "Date mentioned" (never an unevidenced birthday)', () => {
   const guarded = { family: [], birthdays: [{ person: 'Sarah', date: 'March 3' }] };
 
   const teaser = job.buildTeaser(guarded);
 
-  assert.strictEqual(teaser.kind, 'birthday');
-  assert.ok(teaser.text.includes('Sarah’s birthday · March 3'));
-  assert.ok(!teaser.text.includes('\n'));
+  assert.ok(teaser.text.includes('Date mentioned · March 3'));
+  assert.ok(!teaser.text.toLowerCase().includes('birthday'));
 });
 
 test('buildTeaser: returns null when nothing survived the guard (and for null/garbage input)', () => {
@@ -234,6 +278,91 @@ test('stageAggregate: builds per-contact findings with resolution + confidence f
   assert.strictEqual(family.highConfidence, true);
   assert.strictEqual(family.defaultAccept, true);
   assert.strictEqual(birthday.md, '3-3');
+});
+
+// ── owner (self) card resolution ────────────────────────────────────────────────────────────────
+test('stageAggregate: the me/unknown sentinel stages as the owner ("Me") with isOwner, not a raw handle', () => {
+  const aggregated = {
+    'me/unknown': {
+      family: [{ name: 'Mom', relationship: 'mother', models: ['fake'], sources: [{ id: '1', source: 'imessage', snippet: 's' }] }],
+      birthdays: [],
+    },
+  };
+  const index = job.buildContactIndex(CONTACTS);
+
+  // No owner handles resolve to a self-contact here, so we fall back to the configured display name.
+  const staged = job.stageAggregate(aggregated, index, { providerCount: 1, owner: { displayName: 'Ryan Holmes', handles: [] } });
+
+  assert.strictEqual(staged.length, 1);
+  const contact = staged[0];
+  assert.strictEqual(contact.isOwner, true);
+  assert.strictEqual(contact.personName, 'Ryan Holmes');
+  assert.strictEqual(contact.matched, false);
+  assert.strictEqual(contact.photoUri, null);
+});
+
+test('stageAggregate: the me/unknown sentinel falls back to "Me" when the owner has no display name', () => {
+  const aggregated = {
+    'me/unknown': { family: [{ name: 'Mom', relationship: 'mother', models: ['fake'], sources: [] }], birthdays: [] },
+  };
+  const index = job.buildContactIndex(CONTACTS);
+
+  const staged = job.stageAggregate(aggregated, index, { providerCount: 1, owner: { displayName: '', handles: [] } });
+
+  assert.strictEqual(staged[0].isOwner, true);
+  assert.strictEqual(staged[0].personName, 'Me');
+});
+
+test('stageAggregate: an owned handle resolves the owner to their self-contact (personId + photo)', () => {
+  const contacts = [
+    { personId: 'self', name: 'Ryan Holmes', values: ['+1 (555) 000-0000'], photoUri: 'data:image/png;base64,AAAA' },
+    ...CONTACTS,
+  ];
+  const index = job.buildContactIndex(contacts);
+  const aggregated = {
+    // The candidate's counterparty is the owner's OWN phone (a note-to-self), not the sentinel.
+    '5550000000': { family: [{ name: 'Dad', relationship: 'father', models: ['fake'], sources: [{ id: '1', source: 'imessage', snippet: 's' }] }], birthdays: [] },
+  };
+
+  const staged = job.stageAggregate(aggregated, index, {
+    providerCount: 1,
+    owner: { displayName: 'Ryan Holmes', handles: ['+1 (555) 000-0000'] },
+  });
+
+  const contact = staged[0];
+  assert.strictEqual(contact.isOwner, true);
+  assert.strictEqual(contact.matched, true);
+  assert.strictEqual(contact.personId, 'self');
+  assert.strictEqual(contact.personName, 'Ryan Holmes');
+  assert.strictEqual(contact.photoUri, 'data:image/png;base64,AAAA');
+});
+
+test('stageAggregate: a normal contact is unaffected by owner resolution', () => {
+  const aggregated = {
+    '+15551234567': { family: [{ name: 'Sarah', relationship: 'wife', models: ['fake'], sources: [{ id: '1', source: 'imessage', snippet: 's' }] }], birthdays: [] },
+  };
+  const index = job.buildContactIndex(CONTACTS);
+
+  const staged = job.stageAggregate(aggregated, index, {
+    providerCount: 1,
+    owner: { displayName: 'Ryan Holmes', handles: ['+1 (555) 999-0000'] },
+  });
+
+  const contact = staged[0];
+  assert.strictEqual(contact.isOwner, undefined);
+  assert.strictEqual(contact.matched, true);
+  assert.strictEqual(contact.personId, 'p1');
+  assert.strictEqual(contact.personName, 'Sarah Contact');
+});
+
+test('handleIsOwner: matches the sentinel and normalized owned handles, not others', () => {
+  const ownerKeys = new Set(['phone:5550000000', 'email:me@example.com']);
+
+  assert.strictEqual(job.handleIsOwner('me/unknown', ownerKeys), true);
+  assert.strictEqual(job.handleIsOwner('+1 (555) 000-0000', ownerKeys), true);
+  assert.strictEqual(job.handleIsOwner('me@example.com', ownerKeys), true);
+  assert.strictEqual(job.handleIsOwner('+15551234567', ownerKeys), false);
+  assert.strictEqual(job.handleIsOwner(null, ownerKeys), false);
 });
 
 // ── makeFinding: birthday-vs-date-in-text classification ────────────────────────────────────────
