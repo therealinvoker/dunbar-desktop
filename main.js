@@ -278,6 +278,7 @@ let appServer = null;
 const EXTERNAL_URL_SCHEMES = new Set([
   'sms:',
   'imessage:',
+  'whatsapp:',
   'tel:',
   'facetime:',
   'facetime-audio:',
@@ -1113,6 +1114,19 @@ app.whenReady().then(async () => {
       contents.on('destroyed', () => {
         if (appViewContents === contents) appViewContents = null;
       });
+
+      // Transparent guest base so the app's semi-transparent page background (dunbar-app paints its
+      // base at ~90% opacity in the embed — windowFrostBg) composites onto the window's macOS vibrancy
+      // instead of an opaque Chromium white base. The host window is already transparent + vibrant
+      // (see createWindow) and the guest page paints a transparent/near-transparent background, which
+      // is what actually drives the show-through for a <webview>. `webContents.setBackgroundColor` is
+      // NOT a method on this Electron (v43) — it lives on BrowserWindow — so calling it unconditionally
+      // threw on every guest creation. Guard it so we only use it where a future Electron exposes it,
+      // and otherwise rely on the transparent window + transparent guest page. Replaces the old
+      // <webview> element-opacity hack (which faded text); the app's opaque cards keep their own fills.
+      if (typeof contents.setBackgroundColor === 'function') {
+        contents.setBackgroundColor('#00000000');
+      }
 
       // Route the app view's Text/Call/Email/Maps actions (sms:/imessage:/tel:/mailto:/maps:/geo:)
       // to the OS — otherwise Electron drops them and clicking "Text" launches nothing.
