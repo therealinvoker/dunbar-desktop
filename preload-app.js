@@ -105,7 +105,7 @@ globalThis.__dunbarMessages = {
 // override window.open to catch OS-handled schemes and forward them to main (→ shell.openExternal),
 // which launches the real macOS app (Messages / dialer / Mail / Maps). A capture-phase click handler
 // covers any real <a href="sms:…"> anchors too. In-app http(s)/localhost navigation is untouched.
-const EXTERNAL_SCHEME_RE = /^(sms|imessage|tel|facetime|facetime-audio|mailto|maps|geo):/i;
+const EXTERNAL_SCHEME_RE = /^(sms|imessage|whatsapp|tel|facetime|facetime-audio|mailto|maps|geo):/i;
 
 function handOffExternal(rawUrl, via) {
   const url = String(rawUrl || '').trim();

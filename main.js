@@ -278,6 +278,7 @@ let appServer = null;
 const EXTERNAL_URL_SCHEMES = new Set([
   'sms:',
   'imessage:',
+  'whatsapp:',
   'tel:',
   'facetime:',
   'facetime-audio:',
