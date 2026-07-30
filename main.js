@@ -722,7 +722,27 @@ function appBuildExists() {
  */
 async function ensureAppServer() {
   if (!appBuildExists()) return null;
-  if (!appServer) appServer = await startAppServer(APP_DIST_DIR);
+  if (!appServer) {
+    // Keep the app-view port STABLE across launches: the <webview>'s localStorage is origin-scoped
+    // (scheme+host+port), so a fresh random port each launch would orphan desktop-only state like the
+    // circle column grouping. We persist the bound port and prefer it next time.
+    const portFile = path.join(app.getPath('userData'), 'app-view-port');
+    let preferredPort;
+    try {
+      const saved = parseInt(fs.readFileSync(portFile, 'utf8').trim(), 10);
+      if (Number.isInteger(saved) && saved > 0) preferredPort = saved;
+    } catch {
+      // no saved port yet (or unreadable/malformed) — bind fresh and record it below
+    }
+    appServer = await startAppServer(APP_DIST_DIR, { preferredPort });
+    if (appServer.port !== preferredPort) {
+      try {
+        fs.writeFileSync(portFile, String(appServer.port));
+      } catch {
+        // best-effort: a failed write just means we may re-pick a port next launch, never fatal
+      }
+    }
+  }
   return appServer.url;
 }
 
