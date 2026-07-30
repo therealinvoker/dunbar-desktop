@@ -124,6 +124,14 @@ contextBridge.exposeInMainWorld('dunbar', {
    */
   assistantApply: (payload) => ipcRenderer.invoke('assistant-apply', payload),
 
+  /**
+   * Assistant (WS-E): reject ONE match/finding so it never surfaces again (desktop-local, never
+   * synced) — on the current view, on rehydrate, or on any future scan. `payload` =
+   * { personId, handle, relationship, subjectName }; main computes the stable signature. Returns
+   * { ok, signature }.
+   */
+  assistantReject: (payload) => ipcRenderer.invoke('assistant-reject', payload),
+
   /** Assistant (WS-E): drop all staged results + the checkpoint and return to idle (clear/start over). */
   assistantClearDiscover: () => ipcRenderer.invoke('assistant-clear-discover'),
 

@@ -2061,6 +2061,20 @@ function describeFinding(finding) {
   return `${finding.person || 'Birthday'} · ${finding.date}`;
 }
 
+/**
+ * Build the reject payload for ONE finding on a contact — the raw component fields main hashes into a
+ * signature (mirrors lib/assistantRejections.findingRejectionFields): family findings reject by
+ * (relationship, name); birthday findings reject by ('', person). The normalization itself lives in
+ * main, so the renderer only forwards the raw fields.
+ */
+function findingRejectPayload(contact, finding) {
+  const base = { personId: contact.personId || null, handle: contact.handle || null };
+  if (finding.kind === 'family') {
+    return { ...base, relationship: finding.relationship || '', subjectName: finding.name || '' };
+  }
+  return { ...base, relationship: '', subjectName: finding.person || '' };
+}
+
 /** Title-case a bare relationship word for a display label (fallback for model-detected values). */
 function capitalizeRelationship(word) {
   const s = String(word || '');
@@ -2319,6 +2333,22 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
     }
 
     li.append(body);
+
+    // Per-match "Not related" control (interactive ready state only — not the live preview, not an
+    // already-handled finding). Persists a desktop-local rejection so this match never surfaces again
+    // (this view, rehydrate, or future scans), then removes it from the live list immediately; if it
+    // was the contact's last finding, the whole card goes with it. Subtle by design — it sits apart
+    // from the accept checkbox + relationship dropdown so it can't be hit by mistake.
+    if (!live && !applied) {
+      const reject = document.createElement('button');
+      reject.type = 'button';
+      reject.className = 'assistant-finding-reject';
+      reject.textContent = 'Not related';
+      reject.setAttribute('aria-label', `Reject ${describeFinding(finding)} — not related`);
+      reject.addEventListener('click', () => rejectAssistantFinding(contact, finding, { li, findingInputs, list, card }));
+      li.append(reject);
+    }
+
     list.append(li);
   }
   card.append(list);
@@ -2334,6 +2364,31 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
   card.append(footer);
 
   return card;
+}
+
+/**
+ * Reject ONE finding as "not related": persist a desktop-local rejection (so it's suppressed on this
+ * view, on rehydrate, and on every future scan) and remove it from the live DOM immediately. When the
+ * contact has no findings left, its card is removed too. Optimistic — the row is pulled right away;
+ * a persist failure only surfaces a toast (the main-process signature is authoritative on the next
+ * scan/rehydrate regardless).
+ */
+async function rejectAssistantFinding(contact, finding, { li, findingInputs, list, card }) {
+  // Pull the row (and its accept entry) from the live view up front so the click feels instant.
+  li.remove();
+  const idx = findingInputs.findIndex((entry) => entry.finding === finding);
+  if (idx >= 0) findingInputs.splice(idx, 1);
+  // The contact has nothing left to review → drop the whole card.
+  if (list && !list.children.length && card) card.remove();
+
+  try {
+    const res = await window.dunbar.assistantReject(findingRejectPayload(contact, finding));
+    if (!res || !res.ok) {
+      showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t reject', body: 'The rejection was not saved; it may reappear on the next scan.' });
+    }
+  } catch (err) {
+    showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t reject', body: (err && err.message) || 'The rejection was not saved.' });
+  }
 }
 
 /** Apply the checked findings for one contact via the write bridge; repaint from the returned state. */

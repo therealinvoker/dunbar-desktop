@@ -236,6 +236,78 @@ test('stageAggregate: builds per-contact findings with resolution + confidence f
   assert.strictEqual(birthday.md, '3-3');
 });
 
+// ── per-match rejections filter ─────────────────────────────────────────────────────────────────
+test('filterRejectedContacts: drops the rejected finding and any contact left empty', () => {
+  const aggregated = {
+    '+15551234567': {
+      family: [{ name: 'Sarah', relationship: 'wife', birthday: 'March 3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 's' }] }],
+      birthdays: [{ person: 'Sarah', date: 'March 3', md: '3-3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 's' }] }],
+    },
+    '15559998888': {
+      family: [{ name: 'Tommy', relationship: 'son', models: ['fake'], sources: [{ id: '5001', source: 'whatsapp', snippet: 't' }] }],
+      birthdays: [],
+    },
+  };
+  const index = job.buildContactIndex(CONTACTS);
+  const staged = job.stageAggregate(aggregated, index, { providerCount: 1 });
+
+  // Reject Sarah's FAMILY match (person:p1|wife|sarah) and Tommy's ONLY match (person:p2|son|tommy).
+  const rejected = new Set(['person:p1|wife|sarah', 'person:p2|son|tommy']);
+  const filtered = job.filterRejectedContacts(staged, rejected);
+
+  // Tommy's contact is dropped entirely (no findings left); Sarah keeps only her birthday.
+  assert.strictEqual(filtered.length, 1);
+  assert.strictEqual(filtered[0].personId, 'p1');
+  assert.deepStrictEqual(filtered[0].findings.map((f) => f.kind), ['birthday']);
+  // The input array is never mutated.
+  assert.strictEqual(staged.find((c) => c.personId === 'p2').findings.length, 1);
+});
+
+test('filterRejectedContacts: an empty rejection set returns the contacts unchanged', () => {
+  const index = job.buildContactIndex(CONTACTS);
+  const staged = job.stageAggregate({
+    '+15551234567': { family: [{ name: 'Sarah', relationship: 'wife', models: ['fake'], sources: [] }], birthdays: [] },
+  }, index, { providerCount: 1 });
+
+  const filtered = job.filterRejectedContacts(staged, new Set());
+
+  assert.strictEqual(filtered.length, 1);
+  assert.strictEqual(filtered[0].findings.length, 1);
+});
+
+test('start: a persisted rejection drops the match from the review view AND from rehydrate', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-reject-'));
+  const checkpointPath = path.join(dir, 'assistant-scan.json');
+  // Reject Sarah's family match up front; the run must never surface it.
+  const rejections = [{ signature: 'person:p1|wife|sarah' }];
+
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [TOMMY],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    listRejections: () => rejections,
+    forwardWrite: makeFakeBridge().forwardWrite,
+    checkpointPath,
+  });
+
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const snap = j.getState();
+
+  // Sarah keeps her birthday only; Tommy's family match is untouched. Rejected family match is gone.
+  const sarah = snap.contacts.find((c) => c.personId === 'p1');
+  assert.deepStrictEqual(sarah.findings.map((f) => f.kind), ['birthday']);
+  assert.strictEqual(snap.reviewCount, 2); // Sarah birthday + Tommy family (was 3)
+
+  // Relaunch: a fresh instance rehydrates the checkpoint and re-applies the SAME rejection.
+  const relaunched = job.createAssistantJob({ listRejections: () => rejections, checkpointPath });
+  assert.strictEqual(relaunched.rehydrate(), true);
+  const resumed = relaunched.getState();
+  const sarahAfter = resumed.contacts.find((c) => c.personId === 'p1');
+  assert.deepStrictEqual(sarahAfter.findings.map((f) => f.kind), ['birthday']);
+  assert.strictEqual(resumed.reviewCount, 2);
+});
+
 // ── apply dispatch mapping ────────────────────────────────────────────────────────────────────────
 test('planApply: matched contact → update(birthday) + addRelationships(family)', () => {
   const findingById = new Map([
