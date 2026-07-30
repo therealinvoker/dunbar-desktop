@@ -1425,11 +1425,21 @@ body {
   background: var(--c-muted);
 }
 
-/* Page header — matches dunbar-app's CIRCLES page header, which is a single Newsreader Display title
-   with NO eyebrow kicker (unlike Settings' Eyebrow "Dunbar" + Display). Left-aligned at the page
-   gutter, offset from the top by the .assistant-app top padding, so it reads like the Circles title. */
+/* Page header — matches dunbar-app's SETTINGS page header: an Eyebrow "Dunbar" kicker above a
+   Newsreader Display title. Left-aligned at the page gutter, offset from the top by the
+   .assistant-app top padding, so it reads like the in-app Settings title. */
 .assistant-page-header {
   margin-bottom: var(--space-lg);
+}
+
+/* Eyebrow kicker — mirrors dunbar-app's <Eyebrow> (Text.tsx): 12px, 700, uppercase, tracked, faint. */
+.assistant-eyebrow {
+  margin: 0 0 var(--space-xs);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--c-faint);
 }
 
 .assistant-display {

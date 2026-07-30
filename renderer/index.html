@@ -365,10 +365,11 @@
              page, matching the app canvas's .app-titlebar (this page covers #view-app, hiding it). -->
         <div class="app-titlebar" aria-hidden="true"></div>
         <main class="app assistant-app">
-            <!-- App-style page header matching the CIRCLES page: a single large serif Display title
-                 with NO eyebrow kicker (Circles has none — only Settings uses the Eyebrow "Dunbar"
-                 kicker). Matches dunbar-app circles.tsx, whose header is just a <Display> title. -->
+            <!-- App-style page header: an Eyebrow "Dunbar" kicker above a large serif Display title,
+                 matching the app's SETTINGS header (Eyebrow "Dunbar" + Display). The eyebrow styling
+                 mirrors dunbar-app's <Eyebrow> (uppercase, tracked, faint). -->
             <header class="assistant-page-header">
+              <p class="assistant-eyebrow">Dunbar</p>
               <h1 class="assistant-display" id="assistant-page-title">Assistant</h1>
             </header>
               <section class="panel">
