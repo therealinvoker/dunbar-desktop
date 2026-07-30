@@ -154,6 +154,31 @@ test('appdb: listContactsForSearch unions primary + contact_points and excludes 
   assert.ok(!('c' in byId), 'hidden person excluded');
 });
 
+test('appdb: listContactsForSearch resolves avatars to a CSP-safe data: URI (uri, thumb, or none)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Three photo shapes:
+  //   d — photo_uri IS a data: URI               → use photo_uri directly.
+  //   r — photo_uri is a contact-avatars relpath  → file absent on desktop; fall back to data: thumb.
+  //   n — relpath photo_uri, NO thumb             → nothing renderable → no photoUri (initials chip).
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,phone,photo_uri,photo_thumb,hidden) VALUES " +
+      "('d','Dana','D','inner','weekly','',0,0,'+15550000001','data:image/jpeg;base64,AAAA',NULL,0)," +
+      "('r','Rosa','R','inner','weekly','',0,0,'+15550000002','contact-avatars/rosa.png','data:image/jpeg;base64,BBBB',0)," +
+      "('n','Ned','N','inner','weekly','',0,0,'+15550000003','contact-avatars/ned.png',NULL,0)",
+  });
+
+  const contacts = appdb.listContactsForSearch();
+  const byId = Object.fromEntries(contacts.map((c) => [c.personId, c]));
+
+  assert.strictEqual(byId.d.photoUri, 'data:image/jpeg;base64,AAAA', 'data: photo_uri used directly');
+  assert.strictEqual(byId.r.photoUri, 'data:image/jpeg;base64,BBBB', 'relpath photo_uri falls back to data: thumb');
+  assert.ok(!('photoUri' in byId.n), 'relpath with no data: thumb yields no photoUri (initials fallback)');
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
