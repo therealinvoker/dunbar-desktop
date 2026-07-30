@@ -7,6 +7,19 @@
   box-sizing: border-box;
 }
 
+/* Window vibrancy show-through for the MAIN content region + chrome overlays. The window renders a
+   frosted macOS material (main.js vibrancy: 'under-window'); the left sidebar is the most translucent
+   surface (color-mix 60% surface). Per design we let the frost read through the rest of the app too,
+   but only SLIGHTLY — always MORE opaque than the 60% rail — so text stays legible. The MAIN canvas
+   now shows through via the GUEST's own semi-transparent page background (dunbar-app paints its base
+   at ~90% opacity — windowFrostBg — in the desktop embed, and main.js sets the guest webContents bg
+   transparent), NOT via element opacity on the <webview> (which faded text). This knob only drives the
+   chrome overlays; higher --window-frost-pct = more opaque = less frost. Keep it in sync with the app's
+   WINDOW_FROST_ALPHA (0.9) so the overlays and the main canvas frost to the same degree. */
+:root {
+  --window-frost-pct: 90%; /* overlay panel/header backgrounds (via color-mix) */
+}
+
 /* The `hidden` attribute is our single source of truth for show/hide across the chrome (renderer.js
    toggles `element.hidden`). The UA rule `[hidden]{display:none}` has low precedence, so any author
    rule that sets `display` on a hidden element (e.g. `.sync-error{display:flex}`, `.qr{display:block}`)
@@ -22,9 +35,10 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
-  /* Transparent so the window's macOS vibrancy material shows through the chrome. The opaque app
-     <webview> and the overlay surfaces paint their own --c-bg, so only the translucent sidebar (and
-     any empty chrome) reveals the frost — main content stays solid and legible. */
+  /* Transparent so the window's macOS vibrancy material shows through the chrome. The main region
+     (app <webview>) and the overlay surfaces now let a SLIGHT amount of that frost read through too
+     (see --window-frost-* and the #view-app / .overlay-panel rules) — kept subtle + more opaque than
+     the translucent sidebar so main content stays legible. */
   background: transparent;
   color: var(--c-ink);
   font: 14px/1.5 var(--font-sans);
@@ -150,7 +164,11 @@ body {
    letterbox). */
 #view-app {
   overflow: hidden;
-  background: var(--c-bg);
+  /* Transparent (not --c-bg) so the window's vibrancy sits DIRECTLY behind the app <webview>. The
+     webview is then rendered at --window-frost-opacity so a slight amount of that frost reads through
+     the main canvas (Circles/Today/Insights/Settings) — otherwise an opaque bg here would paint over
+     the material and the webview's 6% show-through would reveal --c-bg instead of the frost. */
+  background: transparent;
   display: flex;
   justify-content: center;
   align-items: stretch;
@@ -164,7 +182,8 @@ body {
   width: 100%;
   height: 100%;
   min-height: 0;
-  background: var(--c-bg);
+  /* Transparent so the vibrancy shows behind the slightly-transparent webview (see #view-app). */
+  background: transparent;
 }
 
 /* Electron <webview> defaults to a 150px replaced-element height; force it to flex to full height
@@ -176,6 +195,10 @@ body {
   min-height: 0;
   border: 0;
   display: flex;
+  /* No element opacity here (it faded the app's text). The guest now paints its OWN base background at
+     ~90% opacity in the desktop embed (dunbar-app windowFrostBg), and main.js sets the guest webContents
+     background transparent, so the window vibrancy reads through the main canvas at full text crispness —
+     still subtler than the 60% sidebar. #view-app / .app-frame stay transparent behind it. */
 }
 
 /* Draggable title-bar strip over the MAIN canvas. The left rail already drags the frameless
@@ -188,7 +211,11 @@ body {
    as a title-bar area rather than a separate surface; token-driven height keeps it subtle. */
 .app-titlebar {
   flex: 0 0 auto;
-  height: var(--space-xl);
+  /* Proper title-bar height (not the thinner --space-xl) so the transparent grab band is a reliable
+     drag target on content-dense routes (Insights/Circles/Today) where the app's own header sits
+     right below it — a <webview>'s content can't move the host window, so this band is the only
+     drag handle over the main canvas. */
+  height: var(--space-xxl);
   background: transparent;
   -webkit-app-region: drag;
 }
@@ -232,7 +259,14 @@ body {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--c-bg);
+  /* Slightly translucent so the same subtle frost reads through the Assistant / Connections / Sync /
+     email pages as the main canvas — panels/cards inside keep their own solid surfaces, so only the
+     gutters reveal the material. More opaque than the 60% sidebar (see --window-frost-pct). An overlay
+     sits OVER the app <webview>, so we blur what's behind it (frosted glass) rather than showing faint
+     live app content through the translucency — matches the search results overlay's treatment. */
+  background: color-mix(in srgb, var(--c-bg) var(--window-frost-pct), transparent);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
   -webkit-app-region: no-drag;
 }
 
@@ -243,7 +277,20 @@ body {
   justify-content: space-between;
   padding: var(--space-md) var(--space-lg);
   border-bottom: 1px solid var(--c-border);
-  background: var(--c-surface);
+  /* Matches the panel's slight translucency so the header band reads through consistently. */
+  background: color-mix(in srgb, var(--c-surface) var(--window-frost-pct), transparent);
+  /* An overlay (Assistant / Connections / Sync / email) covers the app's own .app-titlebar, so its
+     header doubles as the window-drag handle — otherwise these chrome pages have no way to move the
+     window from their top bar. .overlay-panel pins no-drag; this re-enables drag for the header band,
+     and the interactive controls inside it opt back out below so clicks/inputs still work. */
+  -webkit-app-region: drag;
+}
+
+.overlay-header button,
+.overlay-header input,
+.overlay-header select,
+.overlay-header a {
+  -webkit-app-region: no-drag;
 }
 
 /* Left cluster of the overlay header: the onboarding-only "← Back" button sits before the title so

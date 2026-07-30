@@ -1114,6 +1114,14 @@ app.whenReady().then(async () => {
         if (appViewContents === contents) appViewContents = null;
       });
 
+      // Transparent guest base so the app's semi-transparent page background (dunbar-app paints its
+      // base at ~90% opacity in the embed — windowFrostBg) composites onto the window's macOS vibrancy
+      // instead of an opaque Chromium white base. Without this the guest's frost would reveal white,
+      // not the material. The host window is already transparent + vibrant (see createWindow); this is
+      // the matching piece on the guest. Replaces the old <webview> element-opacity hack (which faded
+      // text). Kept minimal — the app's opaque cards/surfaces still paint their own themed fills.
+      contents.setBackgroundColor('#00000000');
+
       // Route the app view's Text/Call/Email/Maps actions (sms:/imessage:/tel:/mailto:/maps:/geo:)
       // to the OS — otherwise Electron drops them and clicking "Text" launches nothing.
       wireExternalSchemeHandling(contents);
