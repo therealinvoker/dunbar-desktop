@@ -63,11 +63,11 @@ body {
   padding-top: 44px;
   /* Translucent surface so the window's frosted vibrancy reads through the left nav (light + dark),
      while text/icons stay legible. Falls back to the solid surface token if color-mix is unavailable.
-     40% surface + the blur/saturate below is the app's shared frosted-chrome material: the top bar
+     25% surface + the blur/saturate below is the app's shared frosted-chrome material: the top bar
      (.app-titlebar) uses these EXACT values, so the rail and the top bar read as one continuous
      material; the border separators below keep text/icons legible and each surface visually distinct. */
   background: var(--c-surface);
-  background: color-mix(in srgb, var(--c-surface) 40%, transparent);
+  background: color-mix(in srgb, var(--c-surface) 25%, transparent);
   /* Frost the window content behind the translucent rail so it composites as a soft blurred material
      (like macOS vibrancy) rather than a flat wash. Token-driven alpha above keeps it legible and
      theme-correct in both light and dark; the -webkit- prefix covers Chromium/Safari. */
@@ -225,11 +225,11 @@ body {
      right below it — a <webview>'s content can't move the host window, so this band is the only
      drag handle over the main canvas. */
   height: var(--space-xxl);
-  /* Match .sidenav's frosted-chrome material EXACTLY (40% surface + blur/saturate over the window
+  /* Match .sidenav's frosted-chrome material EXACTLY (25% surface + blur/saturate over the window
      vibrancy) so the top bar and the left rail composite as one continuous chrome material. Fallback
      to the solid surface token where color-mix is unavailable. */
   background: var(--c-surface);
-  background: color-mix(in srgb, var(--c-surface) 40%, transparent);
+  background: color-mix(in srgb, var(--c-surface) 25%, transparent);
   backdrop-filter: blur(18px) saturate(1.4);
   -webkit-backdrop-filter: blur(18px) saturate(1.4);
   -webkit-app-region: drag;
