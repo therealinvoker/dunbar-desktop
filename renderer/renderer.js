@@ -2052,13 +2052,38 @@ function describeFindingSource(src) {
   return `${channel} · ${dir}${date}`;
 }
 
-/** The primary line for a finding: "name · relationship (+ birthday)" or "person · Mon D". */
+/**
+ * The primary line for a finding. Family findings read "name · relationship (+ birthday)". Birthday-kind
+ * findings are DISAMBIGUATED by `birthdayConfirmed` (set in lib/assistantJob.makeFinding from an explicit
+ * birthday cue in the source text): a confirmed birthday reads "<Name>’s birthday · Mon D" (or just
+ * "Birthday · Mon D" when the subject word was a pronoun/role), while a bare date the message merely
+ * mentioned reads "Date mentioned · Mon D" — never asserted as a birthday. See findingTypeTag for the
+ * matching category badge.
+ */
 function describeFinding(finding) {
   if (finding.kind === 'family') {
     const bday = finding.birthday ? ` (${finding.birthday})` : '';
     return `${finding.name} · ${finding.relationship}${bday}`;
   }
-  return `${finding.person || 'Birthday'} · ${finding.date}`;
+  if (finding.birthdayConfirmed) {
+    return finding.subjectName
+      ? `${finding.subjectName}’s birthday · ${finding.date}`
+      : `Birthday · ${finding.date}`;
+  }
+  return `Date mentioned · ${finding.date}`;
+}
+
+/**
+ * The category badge for a finding, so a reviewer can tell at a glance WHAT kind of match this is:
+ *   • family                     → "Name match"           (a named relative mentioned in the message)
+ *   • birthday + birthdayConfirmed → "Birthday"           (the text actually states a birthday)
+ *   • birthday, unconfirmed      → "Mentioned in message" (a date appeared in the text — NOT a birthday)
+ * Returns { label, cls }; `cls` selects the themed pill treatment in styles.css.
+ */
+function findingTypeTag(finding) {
+  if (finding.kind === 'family') return { label: 'Name match', cls: 'is-name' };
+  if (finding.birthdayConfirmed) return { label: 'Birthday', cls: 'is-birthday' };
+  return { label: 'Mentioned in message', cls: 'is-mention' };
 }
 
 /**
@@ -2207,6 +2232,25 @@ function buildContactAvatar(contact, label) {
   return chip;
 }
 
+/**
+ * Whether a review card's contact IS the account owner (the thread party is the user themselves). The
+ * job now stamps `isOwner` at stage time (see lib/assistantJob stageAggregate); the `me/unknown`
+ * sentinel check is a SAFETY NET for review results staged BEFORE owner resolution was threaded (their
+ * rehydrated contacts carry the raw sentinel handle but no `isOwner`).
+ */
+function isOwnerContact(contact) {
+  return Boolean(contact && (contact.isOwner || contact.handle === 'me/unknown'));
+}
+
+/**
+ * The display label for a contact card: the owner renders as their profile name (or the literal "Me"),
+ * a matched contact as the person's name, and everything else as the raw handle.
+ */
+function assistantContactLabel(contact) {
+  if (isOwnerContact(contact)) return (contact && contact.personName) || 'Me';
+  return contact.matched ? contact.personName : contact.handle;
+}
+
 /** Build one contact review card (matched person or raw handle + "create as new"). When `live` (the
  *  scan is still streaming), the card is a read-only preview: the Apply button is disabled because the
  *  job only accepts apply from the terminal 'ready' state. */
@@ -2215,30 +2259,37 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
   card.className = 'assistant-contact';
   // Group the contact's findings + controls under an accessible name so assistive tech announces
   // whose findings these are when entering the card.
-  const contactLabel = contact.matched ? contact.personName : contact.handle;
+  const owner = isOwnerContact(contact);
+  const contactLabel = assistantContactLabel(contact);
   card.setAttribute('role', 'group');
   card.setAttribute('aria-label', `Findings for ${contactLabel}`);
 
   const header = document.createElement('div');
   header.className = 'assistant-contact-header';
-  // Avatar beside the name. A matched person with a stored photo (resolved to a CSP-allowed data: URI
-  // in appdb.listContactsForSearch — from photo_uri when it's base64, or photo_thumb when photo_uri is
-  // a device-relative contact-avatars path) renders as a small rounded image; otherwise we fall back to
-  // an initials chip derived from the label so the header still reads as a person row.
+  // Avatar beside the name. A matched person (or the owner's self-contact) with a stored photo (resolved
+  // to a CSP-allowed data: URI in appdb.listContactsForSearch — from photo_uri when it's base64, or
+  // photo_thumb when photo_uri is a device-relative contact-avatars path) renders as a small rounded
+  // image; otherwise we fall back to an initials chip derived from the label ("Me" → "M") so the header
+  // still reads as a person row.
   header.append(buildContactAvatar(contact, contactLabel));
   const title = document.createElement('span');
   title.className = 'assistant-contact-name';
   title.textContent = contactLabel;
   header.append(title);
-  if (contact.matched) {
+  if (owner) {
+    // The owner's own thread — mark it as "You" rather than "Matched" so the card reads as the user.
+    header.append(badge('You', 'ok'));
+  } else if (contact.matched) {
     header.append(badge('Matched', 'ok'));
   }
   card.append(header);
 
-  // Unmatched → offer create-as-new: a checkbox + an editable name (prefilled from the handle).
+  // Unmatched → offer create-as-new: a checkbox + an editable name (prefilled from the handle). The
+  // owner is NEVER "create as new" (they're the account holder, not a new person), so skip it for the
+  // owner card even when no self-contact resolved.
   let createCheckbox = null;
   let nameInput = null;
-  if (!contact.matched) {
+  if (!contact.matched && !owner) {
     const createRow = document.createElement('label');
     createRow.className = 'assistant-create-new';
     createCheckbox = document.createElement('input');
@@ -2281,6 +2332,15 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
 
     const body = document.createElement('div');
     body.className = 'assistant-finding-body';
+
+    // Category badge FIRST so the reviewer can instantly tell a birthday from a name match from a bare
+    // date the message mentioned — the core disambiguation. Themed pill (light/dark) via styles.css.
+    const typeTag = findingTypeTag(finding);
+    const tag = document.createElement('span');
+    tag.className = `assistant-finding-type ${typeTag.cls}`;
+    tag.textContent = typeTag.label;
+    body.append(tag);
+
     const primary = document.createElement('p');
     primary.className = 'assistant-finding-primary';
     // Family findings in the interactive ready state get an editable relationship dropdown (the model's
@@ -2441,7 +2501,7 @@ async function applyAssistantContact(contact, findingInputs, createCheckbox, nam
     return;
   }
   const applied = (result.results || []).filter((r) => r.status === 'applied').length;
-  showToast({ key: 'assistant', title: 'Saved to Dunbar', body: `Applied ${applied} ${applied === 1 ? 'finding' : 'findings'} for ${contact.matched ? contact.personName : contact.handle}.` });
+  showToast({ key: 'assistant', title: 'Saved to Dunbar', body: `Applied ${applied} ${applied === 1 ? 'finding' : 'findings'} for ${assistantContactLabel(contact)}.` });
   // Repaint from the authoritative post-apply state (marks applied items, updates review count).
   try {
     const snap = await window.dunbar.assistantJobState();

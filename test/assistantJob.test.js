@@ -236,6 +236,57 @@ test('stageAggregate: builds per-contact findings with resolution + confidence f
   assert.strictEqual(birthday.md, '3-3');
 });
 
+// ── makeFinding: birthday-vs-date-in-text classification ────────────────────────────────────────
+test('makeFinding: a date backed by explicit birthday language IS a confirmed birthday', () => {
+  const slot = {
+    person: 'Sarah',
+    date: 'March 3',
+    md: '3-3',
+    models: ['fake'],
+    sources: [{ id: '1001', source: 'imessage', text: "my wife Sarah's birthday is March 3" }],
+  };
+
+  const finding = job.makeFinding('birthday', '+15551234567', slot, 1);
+
+  assert.strictEqual(finding.birthdayConfirmed, true);
+  assert.strictEqual(finding.subjectName, 'Sarah');
+  assert.strictEqual(finding.defaultAccept, true);
+  assert.strictEqual(finding.autoEligible, true);
+});
+
+test('makeFinding: a bare date the message mentions is NOT a birthday (the reported bug)', () => {
+  const slot = {
+    person: 'mom',
+    date: 'June 18',
+    md: '6-18',
+    models: ['fake'],
+    sources: [{ id: '1001', source: 'imessage', text: 'My mom will be coming here around June 18th- July 10th so it works out perfect' }],
+  };
+
+  const finding = job.makeFinding('birthday', '+15551234567', slot, 1);
+
+  assert.strictEqual(finding.birthdayConfirmed, false);
+  assert.strictEqual(finding.subjectName, null); // "mom" is a kinship role, not a real name
+  assert.strictEqual(finding.defaultAccept, false); // never pre-accept an unevidenced birthday
+  assert.strictEqual(finding.autoEligible, false); // and never auto-apply it
+});
+
+test('makeFinding: a pronoun subject is dropped even when the birthday is confirmed', () => {
+  const slot = {
+    person: 'them',
+    date: 'June 18',
+    md: '6-18',
+    models: ['fake'],
+    sources: [{ id: '1001', source: 'imessage', text: 'my birthday is June 18' }],
+  };
+
+  const finding = job.makeFinding('birthday', '+15551234567', slot, 1);
+
+  assert.strictEqual(finding.birthdayConfirmed, true);
+  assert.strictEqual(finding.subjectName, null); // "them" is a pronoun → no confident name
+  assert.strictEqual(finding.person, 'them'); // raw person preserved (reject signature stays stable)
+});
+
 // ── per-match rejections filter ─────────────────────────────────────────────────────────────────
 test('filterRejectedContacts: drops the rejected finding and any contact left empty', () => {
   const aggregated = {

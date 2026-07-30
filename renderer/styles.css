@@ -1325,104 +1325,83 @@ body {
    The .panel cards + the .assistant-* pieces (Requirements rows, selector fields, action row, review
    list, subway-flip) are unchanged and stay token-driven — no hardcoded colors, light + dark. */
 
-/* Page shell: fills the region to the right of the sidenav and scrolls its own content.
-   TRANSPARENT (not the opaque --c-bg it used to paint) is the crux of the rail↔top-bar material match.
-   backdrop-filter composites over whatever is painted BEHIND an element down to the window canvas. The
-   .sidenav is a direct child of the transparent <body>, so its frosted material blurs the WINDOW
-   VIBRANCY (main.js: vibrancy 'under-window' + transparent backgroundColor). When this page painted an
-   opaque --c-bg, the sticky .app-titlebar below (a child of this element) had that flat --c-bg as its
-   backdrop instead of the vibrancy — so identical 40%-surface+blur CSS produced a DIFFERENT (darker,
-   flat) shade than the rail. Making this container transparent hands the top bar the SAME vibrancy
-   backdrop the rail has, so the two finally read as one continuous frosted material. The readable page
-   surface now lives on .assistant-app below (a subtle window-frost over the vibrancy), not here. */
+/* Page shell: fills the region to the right of the sidenav. Structured to be VISUALLY IDENTICAL to a
+   normal app tab (Circles/Today/…): a flex COLUMN whose first child is the shared transparent
+   .app-titlebar drag strip and whose second child (.assistant-app) is the scrolling content — the
+   exact same stack the app <webview> uses (#view-app → .app-frame → transparent .app-titlebar +
+   scrolling content). This is the crux of the rail↔top-bar material match: on a normal tab the top
+   strip is a TRANSPARENT band that reveals the window's macOS vibrancy (main.js: vibrancy
+   'under-window' + transparent backgroundColor) exactly like the .sidenav's backdrop, so top bar and
+   rail composite over the SAME material. The previous Assistant-specific override painted the top bar
+   as a 40%-surface + blur + bordered band (matching the rail rather than Circles), which read as more
+   opaque / differently tinted than every other tab — so it's removed and the Assistant now inherits
+   the generic transparent .app-titlebar. Container stays transparent so the strip reveals the vibrancy;
+   the readable surface lives on .assistant-app below (the same 90% window-frost the webview paints). */
 #view-assistant.assistant-view {
   position: absolute;
   inset: 0;
   z-index: 100;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
   background: transparent;
-  /* Firefox: thin, theme-colored scrollbar (matches the app's dark board scrollers). */
-  scrollbar-width: thin;
-  scrollbar-color: var(--c-border-strong) transparent;
 }
 
 #view-assistant.assistant-view[hidden] {
   display: none;
 }
 
-/* WebKit scrollbar theming for the page scroll container (mirrors .overlay-body). */
-#view-assistant.assistant-view::-webkit-scrollbar {
+/* The Assistant top bar is now the SHARED, unstyled .app-titlebar (transparent drag strip revealing
+   the window vibrancy) — the identical treatment Circles/Today/Insights get — with NO Assistant
+   override. It sits ABOVE the scrolling .assistant-app as a fixed flex child (never scrolls, mirroring
+   the webview's chrome band), so the drag handle stays pinned and the strip always shows raw vibrancy
+   like the other tabs. See the generic `.app-titlebar` rule for the shared height/background/drag. */
+
+/* Content region: unlike the shared .app column (centered, max-width 640), the Assistant page spans
+   the FULL width of the region right of the sidenav — like the Circles board — so its body isn't
+   pinned to a narrow centered column. We keep the in-app pages' gutters: 20px (--space-xl) sides
+   matching dunbar-app's Screen (paddingHorizontal: Spacing.xl). This is the scroll container (the
+   .app-titlebar above it stays fixed), matching how the app <webview> scrolls its content beneath the
+   chrome band. Overrides .app's max-width/margin. */
+.assistant-app {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  max-width: none;
+  margin: 0;
+  padding: var(--space-lg) var(--space-xl) var(--space-xxxl);
+  /* Readable page surface = the SAME subtle window-frost the app <webview> paints (dunbar-app
+     windowFrostBg — --window-frost-pct 90% of --c-bg over the vibrancy). So the Assistant content
+     reads as the identical frosted material the Circles canvas does, over the same vibrancy the top
+     bar + rail composite on. Stays ~90% opaque so the Display title/body copy remain crisp and the
+     inner .panel cards keep their own solid --c-surface fills — legible in both light and dark. Solid
+     --c-bg fallback if color-mix is unavailable. */
+  background: var(--c-bg);
+  background: color-mix(in srgb, var(--c-bg) var(--window-frost-pct), transparent);
+  /* Firefox: thin, theme-colored scrollbar (matches the app's dark board scrollers). */
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border-strong) transparent;
+}
+
+/* WebKit scrollbar theming for the Assistant content scroll container (mirrors .overlay-body). */
+.assistant-app::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 
-#view-assistant.assistant-view::-webkit-scrollbar-track {
+.assistant-app::-webkit-scrollbar-track {
   background: transparent;
 }
 
-#view-assistant.assistant-view::-webkit-scrollbar-thumb {
+.assistant-app::-webkit-scrollbar-thumb {
   background: var(--c-border-strong);
   border-radius: 8px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 
-#view-assistant.assistant-view::-webkit-scrollbar-thumb:hover {
+.assistant-app::-webkit-scrollbar-thumb:hover {
   background: var(--c-muted);
-}
-
-/* This page covers #view-app, hiding the app canvas's own .app-titlebar drag strip. Re-add the
-   top bar — but as the SAME VISIBLE frosted band the app views show (on the app canvas the
-   transparent .app-titlebar reveals the window's translucent vibrancy above the ~90%-opaque webview,
-   reading as a top bar; the Assistant page paints an opaque --c-bg, so a transparent strip here shows
-   nothing). We give it the shared translucent material — the exact color-mix/blur the .sidenav uses,
-   which was tuned to read as that same window vibrancy — plus a bottom separator, so the Assistant
-   carries the same visible top bar as Circles/Insights/Today. Sticky so it stays pinned at the top as
-   the page scrolls (matching the app views, whose chrome bar never scrolls with the webview content),
-   and still draggable so the frameless window can be moved from the Assistant page's top edge. */
-#view-assistant.assistant-view .app-titlebar {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  height: var(--space-xxl);
-  /* EXACT same frosted material as the left rail (see .sidenav): 40% surface + blur(18px) saturate(1.4).
-     These values were always identical to the rail's — the mismatch was the BACKDROP, not the tint.
-     Now that #view-assistant is transparent (above), this bar blurs the window vibrancy just like the
-     rail does, so the two composite over the same material and read as one continuous surface across
-     the rail↔top-bar seam, in both light and dark (both are token-driven and the vibrancy adapts to the
-     scheme). Falls back to the solid surface token if color-mix is unavailable. */
-  background: var(--c-surface);
-  background: color-mix(in srgb, var(--c-surface) 40%, transparent);
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  border-bottom: 1px solid var(--c-border-strong);
-  -webkit-app-region: drag;
-}
-
-/* Content region: unlike the shared .app column (centered, max-width 640), the Assistant page spans
-   the FULL width of the region right of the sidenav — like the Circles board — so its body isn't
-   pinned to a narrow centered column. We keep the in-app pages' gutters: 20px (--space-xl) sides
-   matching dunbar-app's Screen (paddingHorizontal: Spacing.xl). The top bar (.app-titlebar) is now an
-   in-flow sticky band above this element, so the content only needs a normal gutter below it (no
-   extra clearance for an absolute strip), plus generous bottom breathing room. Overrides .app's
-   max-width/margin. */
-.assistant-app {
-  position: relative;
-  max-width: none;
-  margin: 0;
-  padding: var(--space-lg) var(--space-xl) var(--space-xxxl);
-  /* The readable page surface now lives HERE, not on #view-assistant (which had to go transparent so
-     the sticky top bar could share the rail's vibrancy backdrop — see #view-assistant.assistant-view).
-     Use the SAME subtle window-frost the main app canvas + chrome overlays use (--window-frost-pct 90%
-     of --c-bg over the vibrancy, matching dunbar-app's windowFrostBg), so the whole Assistant surface
-     reads as one frosted material with the rail/top bar instead of a flat opaque wash. It stays ~90%
-     opaque, so the Display title/body copy remain crisp and the inner .panel cards keep their own solid
-     --c-surface fills — legible in both light and dark. Fills the scroll region (minus the top bar) so
-     short content never leaves a raw-vibrancy strip below. Solid --c-bg fallback if color-mix is
-     unavailable. */
-  min-height: calc(100% - var(--space-xxl));
-  background: var(--c-bg);
-  background: color-mix(in srgb, var(--c-bg) var(--window-frost-pct), transparent);
 }
 
 /* Page header — matches dunbar-app's CIRCLES page header, which is a single Newsreader Display title
@@ -1830,6 +1809,49 @@ body {
 
 .assistant-finding-primary .badge {
   font-size: 11px;
+}
+
+/* Category badge on every finding: tells a reviewer at a glance whether a card is a Birthday, a Name
+   match, or just a date the message Mentioned — the core disambiguation. A small themed pill (mirrors
+   the .source .badge pill treatment) sized to its own content so it sits above the detail line. All
+   colors come from theme tokens, so it reads correctly in light and dark. */
+.assistant-finding-type {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 2px;
+  padding: 1px var(--space-xs);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-surface-alt);
+  color: var(--c-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* Birthday — the confident, positive signal: sage 'ok' tokens (mirrors .badge.ok). */
+.assistant-finding-type.is-birthday {
+  color: var(--c-sage-ink);
+  border-color: var(--c-sage);
+  background: transparent;
+}
+
+/* Name match — a named relative in the text: accent tokens (mirrors .badge.warn's accent family). */
+.assistant-finding-type.is-name {
+  color: var(--c-accent);
+  border-color: var(--c-accent-soft);
+  background: var(--c-accent-wash);
+}
+
+/* Mentioned in message — the weakest signal (a date the message referenced, NOT a birthday): kept the
+   plainest, muted treatment so it never reads as a confirmed fact. */
+.assistant-finding-type.is-mention {
+  color: var(--c-muted);
+  border-color: var(--c-border-strong);
+  background: var(--c-surface-alt);
 }
 
 /* Editable relationship picker on a family finding's primary line: inline, sized to its content (the
