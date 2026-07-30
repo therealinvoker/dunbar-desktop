@@ -62,11 +62,11 @@
           <span>Insights</span>
         </button>
         <!-- Assistant: a CHROME view (not an embedded app route), so it carries data-view instead of
-             data-route. The nav click handler branches on data-view → openAssistant()/closeAssistant()
-             (mirrors the Connect/Sync overlays) rather than navigating the app <webview>. Placed
-             directly BEFORE Settings. -->
-        <button class="navtab" type="button" data-view="assistant" aria-label="Assistant"
-                aria-haspopup="dialog" aria-expanded="false" aria-controls="view-assistant">
+             data-route. The nav click handler branches on data-view → openAssistant() rather than
+             navigating the app <webview>; switching to any app tab calls closeAssistant() first. It's
+             an in-app PAGE (not a dialog), so the tab carries no dialog/aria-modal semantics — it just
+             lights up like the other nav tabs. Placed directly BEFORE Settings. -->
+        <button class="navtab" type="button" data-view="assistant" aria-label="Assistant">
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
             <path
               d="M10 2.2l1.8 4.1 4.1 1.8-4.1 1.8L10 14l-1.8-4.1L4.1 8.1l4.1-1.8L10 2.2z"
@@ -351,20 +351,26 @@
         </aside>
       </div>
 
-      <!-- Assistant — a CHROME view (not an embedded app route), layered over the app view in the
-           content region like the Connect/Sync overlays. On-device only: it mines this Mac's local
-           Messages via Apple's on-device model to find birthdays + family/partner names, and writes
-           nothing off the device. Opened from the left-nav Assistant tab (openAssistant); dismissed
-           via the ✕, a nav click, or Escape. Requirements + selectors are the WS-A shell; the crawl,
-           model providers, and review UI are later workstreams (WS-D/WS-E). -->
-      <div id="view-assistant" class="overlay" hidden>
-        <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Assistant">
-          <header class="overlay-header">
-            <h2 class="overlay-title">Assistant</h2>
-            <button id="close-assistant" class="icon-btn" type="button" aria-label="Back to app">✕</button>
-          </header>
-          <div class="overlay-body">
-            <main class="app">
+      <!-- Assistant — a CHROME view (not an embedded app route) that reads as an in-app page (like
+           Circles/Settings), NOT a modal overlay. It fills the content region to the right of the
+           always-present sidenav; you leave it by picking another nav item (there is no ✕, no scrim,
+           and no Escape-to-close — the sidenav is the way out, matching the app's pages). On-device
+           only: it mines this Mac's local Messages via Apple's on-device model to find birthdays +
+           family/partner names, and writes nothing off the device. Opened from the left-nav Assistant
+           tab (openAssistant). The page header mirrors the app pages' <Eyebrow>Dunbar</Eyebrow> +
+           <Display>Assistant</Display>. Requirements + selectors are the WS-A shell; the crawl, model
+           providers, and review UI are later workstreams (WS-D/WS-E). -->
+      <section id="view-assistant" class="assistant-view" aria-labelledby="assistant-page-title" hidden>
+        <!-- Thin transparent drag band so the window can still be moved from the top of the Assistant
+             page, matching the app canvas's .app-titlebar (this page covers #view-app, hiding it). -->
+        <div class="app-titlebar" aria-hidden="true"></div>
+        <main class="app assistant-app">
+            <!-- App-style page header: eyebrow kicker + large serif Display title, mirroring the
+                 in-app pages (e.g. Settings' <Eyebrow>Dunbar</Eyebrow> + <Display>Settings</Display>). -->
+            <header class="assistant-page-header">
+              <p class="assistant-eyebrow">Dunbar</p>
+              <h1 class="assistant-display" id="assistant-page-title">Assistant</h1>
+            </header>
               <section class="panel">
                 <!-- Explainer copy is aligned with the mobile assistant intro (dunbar-app
                      src/lib/assistant-intro.ts → ASSISTANT_INTRO_TITLE "Let Dunbar’s assistant fill
@@ -558,10 +564,8 @@
                   </div>
                 </div>
               </section>
-            </main>
-          </div>
-        </aside>
-      </div>
+        </main>
+      </section>
     </div>
 
     <!-- Toast stack — chrome-level feedback that deliberately lives OUTSIDE #views, so it is not tied

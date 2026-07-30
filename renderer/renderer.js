@@ -3013,24 +3013,16 @@ renderSectionFromCache();
   document.getElementById('close-sync').addEventListener('click', closeSync);
 
   // ── Assistant view ──────────────────────────────────────────────────────────────
-  // A CHROME view (not an embedded app route), opened from the left-nav Assistant tab. Mirrors
-  // openConnect/closeConnect: toggle the overlay's hidden attr, keep the navtab highlight in sync, and
-  // (on open + on focus) re-probe the prerequisites so the Discover gate reflects reality.
-  // Remember what had focus before the Assistant opened, so closing restores it (typically the
-  // Assistant navtab that triggered it) — proper dialog focus management.
-  let assistantReturnFocus = null;
+  // A CHROME view (not an embedded app route) that reads as an in-app PAGE (like Circles/Settings),
+  // opened from the left-nav Assistant tab. It is NOT a modal: no ✕, no scrim, no Escape-to-close and
+  // no focus trap — you leave it by picking another nav item (which calls closeAssistant() then
+  // navigateApp(...)). open/close just toggle the page's hidden attr, keep the navtab highlight in
+  // sync, and (on open) re-probe the prerequisites so the Discover gate reflects reality.
   function openAssistant() {
     if (!els.assistantView) return;
-    assistantReturnFocus = document.activeElement;
     els.assistantView.hidden = false;
     openChromeView = 'assistant';
-    if (els.assistantNavtab) els.assistantNavtab.setAttribute('aria-expanded', 'true');
     highlightActive();
-    // Move focus INTO the dialog so keyboard/screen-reader users land inside it (Escape still closes).
-    if (closeAssistantBtn && typeof closeAssistantBtn.focus === 'function') {
-      // Defer a tick so the element is unhidden/laid out before we focus it.
-      requestAnimationFrame(() => closeAssistantBtn.focus());
-    }
     // Probe Apple Intelligence + Full Disk Access and toggle Discover accordingly.
     refreshAssistantPrereqs();
     // Rehydrate any in-flight/completed Discover job so leaving the view and returning shows live
@@ -3040,29 +3032,17 @@ renderSectionFromCache();
   }
   function closeAssistant() {
     if (!els.assistantView) return;
-    // Any exit from the Assistant view (✕, Escape, a nav-tab click, a nudge deep link) also ends an
-    // in-flight request-info presentation: stop the watcher and drop the webview back beneath the
-    // overlay so we never leave the app view lifted with no Assistant behind it.
+    // Any exit from the Assistant page (a nav-tab click, a nudge deep link) also ends an in-flight
+    // request-info presentation: stop the watcher and drop the webview back beneath the page so we
+    // never leave the app view lifted with no Assistant behind it.
     endAssistantRequestInfo();
-    const wasOpen = !els.assistantView.hidden;
-    // Only reclaim focus if it was still INSIDE the dialog when we closed (Escape or the ✕). If the
-    // user closed the view by clicking a different nav tab, focus already moved there — don't yank it
-    // back to the Assistant navtab.
-    const focusWasInside = wasOpen && (els.assistantView.contains(document.activeElement) || document.activeElement === document.body);
     els.assistantView.hidden = true;
     if (openChromeView === 'assistant') openChromeView = null;
-    if (els.assistantNavtab) els.assistantNavtab.setAttribute('aria-expanded', 'false');
     // Re-light the app tab for the current route now that the chrome view is gone.
     highlightActive(currentPath);
-    if (focusWasInside && assistantReturnFocus && typeof assistantReturnFocus.focus === 'function' && document.contains(assistantReturnFocus)) {
-      assistantReturnFocus.focus();
-    }
-    assistantReturnFocus = null;
   }
   // Host-side hook (QA parity with __dunbarOpenConnect/__dunbarOpenSync).
   window.__dunbarOpenAssistant = openAssistant;
-  const closeAssistantBtn = document.getElementById('close-assistant');
-  if (closeAssistantBtn) closeAssistantBtn.addEventListener('click', closeAssistant);
 
   // Load + persist the selector scaffolding once (provider / review mode / scan scope).
   initAssistantSelectors();
@@ -3198,9 +3178,9 @@ renderSectionFromCache();
       closeConnect();
     } else if (!syncOverlay.hidden) {
       closeSync();
-    } else if (els.assistantView && !els.assistantView.hidden) {
-      closeAssistant();
     }
+    // The Assistant is an in-app page, not a modal — Escape does NOT close it (you leave via the
+    // sidenav), matching Circles/Settings and the other embedded app pages.
   });
 
   // Embed the real app view: attach preload-app.js (the synchronous sql.js client) + the local URL.
