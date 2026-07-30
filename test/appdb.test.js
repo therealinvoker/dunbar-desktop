@@ -179,6 +179,37 @@ test('appdb: listContactsForSearch resolves avatars to a CSP-safe data: URI (uri
   assert.ok(!('photoUri' in byId.n), 'relpath with no data: thumb yields no photoUri (initials fallback)');
 });
 
+test('appdb: getContactPhoto resolves one person\'s avatar to a CSP-safe data: URI by id', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Same three photo shapes as the search test, resolved one-at-a-time by person id (render-time
+  // lookup for a matched review contact whose staged record predates avatar threading):
+  //   d — photo_uri IS a data: URI               → returned directly.
+  //   r — photo_uri is a contact-avatars relpath  → file absent on desktop; fall back to data: thumb.
+  //   n — relpath photo_uri, NO thumb             → nothing renderable → null (initials chip).
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,phone,photo_uri,photo_thumb,hidden) VALUES " +
+      "('d','Dana','D','inner','weekly','',0,0,'+15550000001','data:image/jpeg;base64,AAAA',NULL,0)," +
+      "('r','Rosa','R','inner','weekly','',0,0,'+15550000002','contact-avatars/rosa.png','data:image/jpeg;base64,BBBB',0)," +
+      "('n','Ned','N','inner','weekly','',0,0,'+15550000003','contact-avatars/ned.png',NULL,0)",
+  });
+
+  const dana = appdb.getContactPhoto('d');
+  const rosa = appdb.getContactPhoto('r');
+  const ned = appdb.getContactPhoto('n');
+  const missing = appdb.getContactPhoto('nope');
+  const blank = appdb.getContactPhoto('');
+
+  assert.strictEqual(dana, 'data:image/jpeg;base64,AAAA', 'data: photo_uri returned directly');
+  assert.strictEqual(rosa, 'data:image/jpeg;base64,BBBB', 'relpath photo_uri falls back to data: thumb');
+  assert.strictEqual(ned, null, 'relpath with no data: thumb yields null');
+  assert.strictEqual(missing, null, 'unknown person id yields null');
+  assert.strictEqual(blank, null, 'blank person id yields null');
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
