@@ -1132,7 +1132,9 @@ app.whenReady().then(async () => {
       // to the OS — otherwise Electron drops them and clicking "Text" launches nothing.
       wireExternalSchemeHandling(contents);
 
-      contents.on('console-message', (_e, _level, message) => console.log('[appview]', message));
+      // Electron deprecated the positional (event, level, message, …) args in favor of a single
+      // WebContentsConsoleMessageEventParams event object; read `.message` off it.
+      contents.on('console-message', (event) => console.log('[appview]', event.message));
       contents.on('did-fail-load', (_e, code, desc, url) => console.log('[appview] did-fail-load', code, desc, url));
       contents.on('preload-error', (_e, preloadPath, error) =>
         console.log('[appview] preload-error', preloadPath, error && error.stack ? error.stack : String(error)),
