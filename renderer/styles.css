@@ -62,9 +62,12 @@ body {
      red/yellow/green controls stay visible and clickable above the wordmark. */
   padding-top: 44px;
   /* Translucent surface so the window's frosted vibrancy reads through the left nav (light + dark),
-     while text/icons stay legible. Falls back to the solid surface token if color-mix is unavailable. */
+     while text/icons stay legible. Falls back to the solid surface token if color-mix is unavailable.
+     Dropped from 60% → 40% surface so the rail reads as the SAME translucent material as the page
+     header (.app-titlebar / .assistant-page-header are fully transparent, showing raw window
+     vibrancy); the blur + border below keep text/icons legible and the rail visually separated. */
   background: var(--c-surface);
-  background: color-mix(in srgb, var(--c-surface) 60%, transparent);
+  background: color-mix(in srgb, var(--c-surface) 40%, transparent);
   /* Frost the window content behind the translucent rail so it composites as a soft blurred material
      (like macOS vibrancy) rather than a flat wash. Token-driven alpha above keeps it legible and
      theme-correct in both light and dark; the -webkit- prefix covers Chromium/Safari. */
