@@ -453,6 +453,44 @@ test('resolveOwnerProfile: an unknown owner (no profile) stays unlinked and labe
   assert.strictEqual(profile.matched, false);
 });
 
+test('reresolveOwnerContacts: upgrades a STALE owner card (bare me/unknown) to the current profile', () => {
+  // A checkpoint written before owner resolution existed: the owner card is a bare `me/unknown` handle
+  // with no name / personId / photo / isOwner — exactly what a pre-fix scan persisted.
+  const stale = [
+    { handle: 'me/unknown', personId: null, personName: null, photoUri: undefined, matched: false, findings: [{ id: 'f1', kind: 'family', name: 'Dad', relationship: 'father' }] },
+    { handle: '+15551234567', personId: 'p1', personName: 'Sarah Contact', matched: true, findings: [{ id: 'f2', kind: 'family', name: 'Kid', relationship: 'son' }] },
+  ];
+  const index = job.buildContactIndex(CONTACTS);
+
+  const upgraded = job.reresolveOwnerContacts(stale, index, {
+    displayName: 'Ryan Holmes',
+    handles: ['+1 (604) 785-2476', 'ryanh@loi.vc'],
+    photoUri: 'data:image/jpeg;base64,PROFILE',
+    selfPersonId: job.SELF_PROFILE_PERSON_ID,
+  });
+
+  const owner = upgraded[0];
+  assert.strictEqual(owner.isOwner, true);
+  assert.strictEqual(owner.personId, job.SELF_PROFILE_PERSON_ID);
+  assert.strictEqual(owner.personName, 'Ryan Holmes');
+  assert.strictEqual(owner.photoUri, 'data:image/jpeg;base64,PROFILE');
+  assert.strictEqual(owner.matched, true);
+  assert.deepStrictEqual(owner.findings, stale[0].findings, 'findings are preserved untouched');
+  // A non-owner contact is left exactly as-is.
+  assert.deepStrictEqual(upgraded[1], stale[1]);
+});
+
+test('reresolveOwnerContacts: no owner + no profile are no-ops (returns the list unchanged)', () => {
+  const contacts = [{ handle: '+15551234567', personId: 'p1', personName: 'Sarah Contact', matched: true, findings: [] }];
+  const index = job.buildContactIndex(CONTACTS);
+
+  const noProfile = job.reresolveOwnerContacts(contacts, index, null);
+  const noOwner = job.reresolveOwnerContacts(contacts, index, { displayName: 'Ryan', handles: [] });
+
+  assert.strictEqual(noProfile, contacts, 'null owner short-circuits to the same array');
+  assert.deepStrictEqual(noOwner, contacts, 'a list with no owner card is unchanged');
+});
+
 test('planApply: an owner card (self id, not create-as-new) fills the existing self person — never a create', () => {
   const findingById = new Map([
     ['f-fam', { id: 'f-fam', kind: 'family', name: 'Dad', relationship: 'father' }],
@@ -1129,6 +1167,59 @@ test('checkpoint: a completed scan survives a relaunch via the userData checkpoi
     relaunched.clear();
     assert.strictEqual(fs.existsSync(checkpointPath), false);
     assert.strictEqual(relaunched.getState().state, 'idle');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rehydrate: a stale checkpoint owner card is re-resolved to the current profile on relaunch', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-job-'));
+  const checkpointPath = path.join(dir, 'assistant-scan.json');
+  try {
+    // Hand-write a checkpoint exactly like a pre-fix scan persisted: a settled `ready` scan whose owner
+    // card is a bare `me/unknown` (no name / personId / photo / isOwner). This reproduces the reported
+    // bug where a relaunch rehydrated a stale owner card and kept showing a generic, unlinked "You".
+    const staleCheckpoint = {
+      v: job.CHECKPOINT_VERSION,
+      state: 'ready',
+      counts: { scanned: 1, candidates: 1, processed: 1, total: 1 },
+      meta: { provider: 'apple-fm', scope: 'all', reviewMode: 'review', providerCount: 1, startedAt: 1, finishedAt: 2 },
+      autoApplied: null,
+      staged: [
+        {
+          handle: 'me/unknown',
+          personId: null,
+          personName: null,
+          photoUri: undefined,
+          matched: false,
+          findings: [{ id: 'f1', kind: 'family', name: 'Dad', relationship: 'father', models: ['fake'], sources: [] }],
+        },
+      ],
+    };
+    fs.writeFileSync(checkpointPath, JSON.stringify(staleCheckpoint));
+
+    // Relaunch with the profile now available (the desktop DB has the synced settings) — same shape
+    // main.js getOwnerIdentity yields from appdb.getUserProfile().
+    const relaunched = job.createAssistantJob({
+      checkpointPath,
+      listContacts: () => CONTACTS,
+      getOwnerIdentity: () => ({
+        displayName: 'Ryan Holmes',
+        handles: ['+1 (604) 785-2476', 'ryanh@loi.vc'],
+        photoUri: 'data:image/jpeg;base64,PROFILE',
+        selfPersonId: job.SELF_PROFILE_PERSON_ID,
+      }),
+    });
+    const resumed = relaunched.rehydrate();
+
+    assert.strictEqual(resumed, true);
+    const owner = relaunched.getState().contacts[0];
+    assert.strictEqual(owner.isOwner, true, 'the rehydrated owner card is now flagged isOwner');
+    assert.strictEqual(owner.personName, 'Ryan Holmes', 'shows the real profile name, not a bare "You"');
+    assert.strictEqual(owner.personId, job.SELF_PROFILE_PERSON_ID, 'links to the self/"You" person');
+    assert.strictEqual(owner.photoUri, 'data:image/jpeg;base64,PROFILE', 'shows the profile avatar');
+    assert.strictEqual(owner.matched, true);
+    assert.strictEqual(owner.findings.length, 1, 'findings survive the re-resolution');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

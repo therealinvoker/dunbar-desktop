@@ -1127,10 +1127,21 @@ app.whenReady().then(async () => {
     // request-info template ("this is {user_display_name}'s assistant Dunbar"). The owner's own
     // phone/email (the profile handles) let the self-guard also match handle-shaped subjects. Purely
     // additive + best-effort — a missing value degrades to an unknown owner (self-guard inert).
-    getOwnerIdentity: () => ({
-      displayName: appdb.getSetting('user_display_name') || '',
-      handles: [appdb.getSetting('user_phone'), appdb.getSetting('user_email')].filter(Boolean),
-    }),
+    getOwnerIdentity: () => {
+      const profile = appdb.getUserProfile();
+      const handles = [profile.phone, profile.email].filter(Boolean);
+      // Once the user has ANY profile (name, a handle, or a photo), link the owner review card to their
+      // synthetic self/"You" person: thread the profile avatar (CSP-safe data: URI) + the reserved self
+      // person id so resolveOwnerProfile shows their real name + avatar and apply stays on the
+      // fill-existing path (never spawns a duplicate). No profile → unknown owner, self-guard inert.
+      const hasProfile = Boolean(profile.displayName || profile.photoUri || handles.length);
+      return {
+        displayName: profile.displayName,
+        handles,
+        photoUri: profile.photoUri,
+        selfPersonId: hasProfile ? assistantJob.SELF_PROFILE_PERSON_ID : null,
+      };
+    },
     forwardWrite: mcpWriteBridge.forwardWrite,
     emit: (snapshot) => pushAssistantProgress(snapshot),
     checkpointPath: path.join(app.getPath('userData'), 'assistant-scan.json'),

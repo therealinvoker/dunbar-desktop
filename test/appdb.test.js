@@ -299,6 +299,40 @@ test('appdb: getUserProfile reads the synced profile settings + keeps only a CSP
   assert.strictEqual(withRelpathPhoto.photoUri, null, 'a non-data: (relative path) profile photo is dropped');
 });
 
+test('appdb: getUserProfile reads a profile that arrived via device sync (settings rows) + it rides the snapshot onward', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Simulate what the phone→desktop sync merge writes: the profile lives as `settings` key/value rows
+  // (dunbar-app stores the self card there, NOT as a people row), including a self-contained data:
+  // image (as observed on a real synced desktop DB). Insert them as one batch, like the union apply.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO settings (key, value) VALUES " +
+      "('user_display_name','Ryan Holmes')," +
+      "('user_phone','+1 (604) 785-2476')," +
+      "('user_email','ryanh@loi.vc')," +
+      "('user_profile_image','data:image/jpeg;base64,/9j/4AAQSkZJRg')",
+  });
+
+  const profile = appdb.getUserProfile();
+
+  assert.deepStrictEqual(profile, {
+    displayName: 'Ryan Holmes',
+    phone: '+1 (604) 785-2476',
+    email: 'ryanh@loi.vc',
+    photoUri: 'data:image/jpeg;base64,/9j/4AAQSkZJRg',
+  });
+
+  // The profile rows also ride the sync snapshot (so a peer pulling THIS desktop receives them) —
+  // confirming the settings/profile path is symmetric across devices.
+  const snapshot = JSON.parse(appdb.readSnapshotJson());
+  const settingKeys = snapshot.settings.map((s) => s.key);
+  assert.ok(settingKeys.includes('user_display_name'), 'display name is carried in the sync snapshot');
+  assert.ok(settingKeys.includes('user_profile_image'), 'profile image is carried in the sync snapshot');
+});
+
 test('appdb: assistant_rejections is desktop-local (present in schema, absent from the sync envelope)', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
