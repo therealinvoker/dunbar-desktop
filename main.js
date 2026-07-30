@@ -1119,6 +1119,10 @@ app.whenReady().then(async () => {
   // to userData so a relaunch can offer the last results (it emits a snapshot the renderer reads).
   assistant = assistantJob.createAssistantJob({
     listContacts: () => appdb.listContactsForSearch(),
+    // Per-match rejections the reviewer marked "not related" (desktop-local, never synced). Loaded
+    // once per run/rehydrate so a rejected finding is dropped from the view, on rehydrate, and on any
+    // future scan — permanently, across relaunches.
+    listRejections: () => appdb.listAssistantRejections(),
     // Account-owner identity, sourced from the SAME synced `settings` the app uses to build the
     // request-info template ("this is {user_display_name}'s assistant Dunbar"). The owner's own
     // phone/email (the profile handles) let the self-guard also match handle-shaped subjects. Purely
@@ -1620,6 +1624,13 @@ ipcMain.handle('assistant-resume-discover', async () => (assistant ? assistant.r
 ipcMain.handle('assistant-apply', async (_event, payload) => (
   assistant ? assistant.apply(payload || { contacts: [] }) : { ok: false, error: 'assistant not ready' }
 ));
+
+// Persist a per-match rejection (desktop-local, never synced): the reviewer marked this finding "not
+// related", so it must never surface again — on the current view, on rehydrate, or on future scans.
+// `payload` = { personId, handle, relationship, subjectName }; the stable signature is computed in
+// appdb via the shared lib/assistantRejections scheme (matching the assistantJob filter). Returns
+// { ok, signature }. Best-effort — a persist hiccup must not crash the reviewer's click.
+ipcMain.handle('assistant-reject', async (_event, payload) => appdb.addAssistantRejection(payload || {}));
 
 // Drop all staged results + the userData checkpoint and return to idle (explicit "start over"/clear;
 // also the privacy cleanup that removes staged snippets from disk).

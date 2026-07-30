@@ -210,6 +210,69 @@ test('appdb: getContactPhoto resolves one person\'s avatar to a CSP-safe data: U
   assert.strictEqual(blank, null, 'blank person id yields null');
 });
 
+test('appdb: assistant_rejections is desktop-local (present in schema, absent from the sync envelope)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const tables = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
+    .rows.map((r) => r.name);
+  const payload = JSON.parse(appdb.readSnapshotJson());
+
+  assert.ok(tables.includes('assistant_rejections'), 'assistant_rejections table exists');
+  // It must NEVER ride the sync snapshot to the phone — it's a purely local preference.
+  assert.ok(!('assistantRejections' in payload), 'assistant_rejections is excluded from the sync envelope');
+});
+
+test('appdb: addAssistantRejection persists + isRejected/list find it (signature normalization)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A matched-contact rejection: identity is the personId; the subject name + relationship are
+  // normalized (trimmed, lowercased, whitespace collapsed) into the signature.
+  const first = appdb.addAssistantRejection({
+    personId: 'p1',
+    handle: '+15551234567',
+    relationship: 'Wife',
+    subjectName: '  Sarah   Connor ',
+  });
+
+  assert.strictEqual(first.ok, true);
+  assert.strictEqual(first.signature, 'person:p1|wife|sarah connor');
+  assert.strictEqual(appdb.isRejected(first.signature), true);
+  assert.strictEqual(appdb.isRejected('person:p1|husband|sarah connor'), false);
+
+  // A differently-cased/spaced but semantically identical reject maps to the SAME signature → deduped.
+  const dup = appdb.addAssistantRejection({
+    personId: 'p1',
+    handle: '+15551234567',
+    relationship: '  wife ',
+    subjectName: 'sarah connor',
+  });
+  assert.strictEqual(dup.signature, first.signature);
+
+  // An unmatched finding falls back to the normalized handle as the identity (no personId).
+  const unmatched = appdb.addAssistantRejection({
+    personId: null,
+    handle: '  +1 (555) 000-1111 ',
+    relationship: '',
+    subjectName: 'Grandma Joan',
+  });
+  // identity = normalized handle (trim/lowercase), empty relationship, normalized subject name.
+  assert.strictEqual(unmatched.signature, 'handle:+1 (555) 000-1111||grandma joan');
+  assert.strictEqual(appdb.isRejected(unmatched.signature), true);
+
+  const rows = appdb.listAssistantRejections();
+  const bySig = Object.fromEntries(rows.map((r) => [r.signature, r]));
+
+  assert.strictEqual(rows.length, 2, 'the duplicate reject did not add a second row');
+  assert.strictEqual(bySig[first.signature].person_id, 'p1');
+  assert.strictEqual(bySig[first.signature].relationship, 'Wife'); // component fields stored verbatim
+  assert.strictEqual(bySig[first.signature].subject_name, '  Sarah   Connor ');
+  assert.strictEqual(typeof bySig[first.signature].created_at, 'number');
+  assert.strictEqual(bySig[unmatched.signature].person_id, null);
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
