@@ -2146,6 +2146,19 @@ function buildContactAvatarInitials(label) {
   return chip;
 }
 
+/** A rounded avatar <img> for a data: URI, with an error fallback to the initials chip. */
+function buildContactAvatarImage(photoUri, label) {
+  const img = document.createElement('img');
+  img.className = 'assistant-contact-avatar';
+  img.src = photoUri;
+  img.alt = '';
+  img.setAttribute('aria-hidden', 'true');
+  img.addEventListener('error', () => {
+    img.replaceWith(buildContactAvatarInitials(label));
+  });
+  return img;
+}
+
 /**
  * Small rounded avatar for a review card header. Uses the matched person's photo when available — a
  * self-contained `data:` URI resolved in appdb.listContactsForSearch (either photo_uri when it's
@@ -2153,20 +2166,31 @@ function buildContactAvatarInitials(label) {
  * whose file isn't present on this Mac) — otherwise an initials chip. Decorative (the adjacent name is
  * the accessible label), so the image is alt="" and the chip is aria-hidden. If the image ever fails
  * to decode/load, we swap in the initials chip so the header never shows a broken-image icon.
+ *
+ * When the staged contact carries no usable `photoUri` but IS a matched person (`personId`), resolve
+ * the avatar at RENDER time from the current DB (get-contact-photo). This covers rehydrated review
+ * results staged BEFORE avatars were threaded (their `photoUri` is baked null) — the initials chip
+ * shows immediately and the photo swaps in when it resolves. Fully CSP-safe (data: URIs only).
  */
 function buildContactAvatar(contact, label) {
   if (contact && contact.photoUri) {
-    const img = document.createElement('img');
-    img.className = 'assistant-contact-avatar';
-    img.src = contact.photoUri;
-    img.alt = '';
-    img.setAttribute('aria-hidden', 'true');
-    img.addEventListener('error', () => {
-      img.replaceWith(buildContactAvatarInitials(label));
-    });
-    return img;
+    return buildContactAvatarImage(contact.photoUri, label);
   }
-  return buildContactAvatarInitials(label);
+
+  const chip = buildContactAvatarInitials(label);
+  const personId = contact && contact.personId;
+  if (personId && window.dunbar && typeof window.dunbar.getContactPhoto === 'function') {
+    window.dunbar
+      .getContactPhoto(personId)
+      .then((res) => {
+        const photoUri = res && res.photoUri;
+        if (photoUri && chip.isConnected) chip.replaceWith(buildContactAvatarImage(photoUri, label));
+      })
+      .catch(() => {
+        // Best-effort: a lookup failure just leaves the initials chip in place.
+      });
+  }
+  return chip;
 }
 
 /** Build one contact review card (matched person or raw handle + "create as new"). When `live` (the

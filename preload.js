@@ -99,6 +99,13 @@ contextBridge.exposeInMainWorld('dunbar', {
    */
   assistantJobState: () => ipcRenderer.invoke('assistant-job-state'),
 
+  /**
+   * Assistant (WS-E): resolve a MATCHED review contact's avatar to a CSP-safe data: URI at render
+   * time, by person id. Lets the card fill an avatar even when the staged record predates photo
+   * threading (a rehydrated checkpoint has photoUri:null). Resolves to { photoUri } (data: or null).
+   */
+  getContactPhoto: (personId) => ipcRenderer.invoke('get-contact-photo', personId),
+
   /** Assistant (WS-E): cancel an in-flight scan/extraction → { cancelled }. */
   assistantCancelDiscover: () => ipcRenderer.invoke('assistant-cancel-discover'),
 

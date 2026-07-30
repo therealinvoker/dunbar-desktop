@@ -1599,6 +1599,12 @@ ipcMain.handle('assistant-discover', async (_event, opts = {}) => {
 // can rehydrate progress or the review list on (re)opening the Assistant view.
 ipcMain.handle('assistant-job-state', async () => (assistant ? assistant.getState() : { state: 'idle', contacts: [] }));
 
+// Resolve a MATCHED review contact's avatar to a CSP-safe data: URI at RENDER time, by person id.
+// The review list can be a rehydrated checkpoint staged BEFORE avatars were threaded (photoUri:null
+// baked in), so the renderer fills the avatar live from the current DB. Returns { photoUri } (data:
+// URI or null). data:-only keeps it within the chrome CSP (img-src 'self' data:).
+ipcMain.handle('get-contact-photo', async (_event, personId) => ({ photoUri: appdb.getContactPhoto(personId) }));
+
 // Cancel an in-flight scan/extraction → { cancelled }.
 ipcMain.handle('assistant-cancel-discover', async () => (assistant ? assistant.cancel() : { cancelled: false }));
 
