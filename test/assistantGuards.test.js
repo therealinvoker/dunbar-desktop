@@ -13,6 +13,7 @@ const {
   canonDate,
   datesInText,
   hasBirthdayCue,
+  birthdaySubjectName,
   isGenericRoleName,
   nameOk,
   relOk,
@@ -78,6 +79,20 @@ test('hasBirthdayCue: false for a bare date the message merely mentions (the rep
   assert.strictEqual(afterSchool, false);
   assert.strictEqual(noDate, false);
   assert.strictEqual(empty, false);
+});
+
+test('birthdaySubjectName: keeps a real given name, drops pronouns/roles/junk', () => {
+  const realName = birthdaySubjectName('Sarah');
+  const pronoun = birthdaySubjectName('them');
+  const role = birthdaySubjectName('mom');
+  const empty = birthdaySubjectName('');
+  const nonAlpha = birthdaySubjectName('18th');
+
+  assert.strictEqual(realName, 'Sarah');
+  assert.strictEqual(pronoun, null);
+  assert.strictEqual(role, null);
+  assert.strictEqual(empty, null);
+  assert.strictEqual(nonAlpha, null);
 });
 
 // ---------------------------------------------------------------- name guard
