@@ -1309,9 +1309,96 @@ body {
 }
 
 /* ── Assistant view (WS-A chrome shell) ─────────────────────────────────────────────────────────
-   The Assistant view reuses the .overlay/.overlay-panel/.panel chrome (so it themes in light + dark
-   via the same --c-* tokens), and adds a few view-specific pieces: the Requirements rows, the
-   selector fields, and the action row. Everything is token-driven — no hardcoded colors. */
+   The Assistant is an in-app-style PAGE (not a modal overlay): it fills the content region right of
+   the sidenav like the app <webview>, paints the app background (--c-bg), and has NO scrim, NO
+   max-width modal panel, and NO ✕/close. It still layers over #view-app (which is always mounted),
+   so it's absolutely positioned at z-index:100 — kept below the email modal (200), info pop (300) and
+   toasts (400); request-info fronting lifts #view-app to 150 so the app's own drawer paints over it.
+   The .panel cards + the .assistant-* pieces (Requirements rows, selector fields, action row, review
+   list, subway-flip) are unchanged and stay token-driven — no hardcoded colors, light + dark. */
+
+/* Page shell: fills the region to the right of the sidenav, scrolls its own content, and reads on the
+   app background token so it aligns visually with Circles/Settings (the generated tokens track the app
+   palette, so the pinned data-theme drives light/dark exactly like the other pages). */
+#view-assistant.assistant-view {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  overflow: auto;
+  background: var(--c-bg);
+  /* Firefox: thin, theme-colored scrollbar (matches the app's dark board scrollers). */
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border-strong) transparent;
+}
+
+#view-assistant.assistant-view[hidden] {
+  display: none;
+}
+
+/* WebKit scrollbar theming for the page scroll container (mirrors .overlay-body). */
+#view-assistant.assistant-view::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+#view-assistant.assistant-view::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#view-assistant.assistant-view::-webkit-scrollbar-thumb {
+  background: var(--c-border-strong);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+#view-assistant.assistant-view::-webkit-scrollbar-thumb:hover {
+  background: var(--c-muted);
+}
+
+/* This page covers #view-app, hiding the app canvas's own .app-titlebar drag strip. Re-add an
+   equivalent transparent grab band pinned to the top so the frameless window can still be moved from
+   the Assistant page's top edge. Absolute over the empty top padding, so it never covers content. */
+#view-assistant.assistant-view .app-titlebar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--space-xxl);
+  background: transparent;
+  -webkit-app-region: drag;
+}
+
+/* Content column: reuse the shared .app column (max-width, centered, app-page padding) so the header
+   and body sections line up with the app's page gutters. */
+.assistant-app {
+  position: relative;
+}
+
+/* Page header — the app's Eyebrow (small, tracked, muted uppercase kicker) over the Display headline
+   (Newsreader serif, large), matching dunbar-app's Text.tsx Eyebrow/Display scale. */
+.assistant-page-header {
+  margin-bottom: var(--space-lg);
+}
+
+.assistant-eyebrow {
+  margin: 0 0 var(--space-xs);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--c-faint);
+}
+
+.assistant-display {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: 500;
+  font-size: 30px;
+  line-height: 36px;
+  letter-spacing: -0.3px;
+  color: var(--c-ink);
+}
 
 /* The requirement rows share ONE card with the settings fields, so close the group with a divider
    and some breathing room before the first .assistant-field below. */
