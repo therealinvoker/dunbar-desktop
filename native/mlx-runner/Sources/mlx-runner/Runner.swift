@@ -48,8 +48,18 @@ func speakerPreamble(_ fromMe: Bool?) -> String {
         + "First-person mentions like \"my wife\" describe \(sender)'s own relatives.\n"
 }
 
-func buildPrompt(_ text: String, fromMe: Bool?) -> String {
-    "\(systemPrompt)\n\nExample message:\n\(fewshotIn)\nJSON:\n\(fewshotOut)\n\n\(speakerPreamble(fromMe))Message:\n\(text)\nJSON:\n"
+/// Account-owner preamble so the model knows WHO the user is and never labels the owner as a
+/// contact's relative when a friend addresses them by name ("Happy birthday Ryan…" where Ryan is the
+/// user). Empty when no owner name was supplied.
+func ownerPreamble(_ owner: String?) -> String {
+    guard let owner, !owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+    return "The account owner (the user) is \"\(owner)\". A message addressed TO \(owner) (a vocative "
+        + "or second-person \"you\") is talking to the user, not describing a relative — NEVER output "
+        + "a relationship whose subject is \(owner) (the user).\n"
+}
+
+func buildPrompt(_ text: String, fromMe: Bool?, owner: String?) -> String {
+    "\(systemPrompt)\n\nExample message:\n\(fewshotIn)\nJSON:\n\(fewshotOut)\n\n\(ownerPreamble(owner))\(speakerPreamble(fromMe))Message:\n\(text)\nJSON:\n"
 }
 
 // MARK: - Output structs (stable JSON protocol)
@@ -116,20 +126,22 @@ func extractExtraction(from raw: String) -> ExtractionOut? {
 
 // MARK: - Arg parsing
 
-func parseArgs() -> (model: String?, jsonl: Bool, text: String?) {
+func parseArgs() -> (model: String?, jsonl: Bool, text: String?, owner: String?) {
     var model: String?
     var jsonl = false
     var text: String?
+    var owner: String?
     var it = CommandLine.arguments.dropFirst().makeIterator()
     while let a = it.next() {
         switch a {
         case "--model": model = it.next()
         case "--jsonl": jsonl = true
         case "--text": text = it.next()
+        case "--owner": owner = it.next()
         default: break
         }
     }
-    return (model, jsonl, text)
+    return (model, jsonl, text, owner)
 }
 
 // MARK: - Main
@@ -137,7 +149,7 @@ func parseArgs() -> (model: String?, jsonl: Bool, text: String?) {
 @main
 struct Main {
     static func main() async {
-        let (modelPath, jsonl, argText) = parseArgs()
+        let (modelPath, jsonl, argText, owner) = parseArgs()
         guard let modelPath, !modelPath.isEmpty else {
             err("error: --model <dir> is required")
             exit(2)
@@ -165,7 +177,7 @@ struct Main {
                     let input = try await context.processor.prepare(
                         input: UserInput(messages: [
                             ["role": "system", "content": systemPrompt],
-                            ["role": "user", "content": buildPrompt(text, fromMe: fromMe)],
+                            ["role": "user", "content": buildPrompt(text, fromMe: fromMe, owner: owner)],
                         ])
                     )
                     return try MLXLMCommon.generate(

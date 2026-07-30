@@ -16,6 +16,7 @@ const {
   nameOk,
   relOk,
   relationshipStatedInText,
+  subjectIsOwner,
   governingPossessive,
   familyOwner,
   birthdayOwner,
@@ -216,6 +217,87 @@ test('guardExtraction: a "Happy Birthday, <Name>" wish yields NO relationship (b
   assert.strictEqual(withDate.birthdays[0].person, 'James');
   assert.strictEqual(withDate.birthdays[0].date, 'March 3');
   assert.strictEqual('relationship' in withDate.birthdays[0], false, 'birthday finding carries no relationship');
+});
+
+// ---------------------------------------------------------------- self-guard (owner identity)
+test('subjectIsOwner: matches the owner display name, first name, and owned handles', () => {
+  const owner = { displayName: 'Ryan Holmes', handles: ['+1 (415) 555-0199', 'Ryan@Example.com'] };
+
+  const fullName = subjectIsOwner('Ryan Holmes', owner);
+  const firstName = subjectIsOwner('ryan', owner); // case-insensitive first-name match
+  const phone = subjectIsOwner('4155550199', owner); // last-10 digits, punctuation-insensitive
+  const email = subjectIsOwner('ryan@example.com', owner);
+
+  assert.strictEqual(fullName, true);
+  assert.strictEqual(firstName, true);
+  assert.strictEqual(phone, true);
+  assert.strictEqual(email, true);
+});
+
+test('subjectIsOwner: does NOT match a different person or when the owner is unknown', () => {
+  const owner = { displayName: 'Ryan Holmes', handles: [] };
+
+  const otherFull = subjectIsOwner('Ryan Smith', owner); // shares a first name but is a distinct person
+  const otherName = subjectIsOwner('Sam', owner);
+  const noOwner = subjectIsOwner('Ryan', { displayName: '', handles: [] });
+  const nullOwner = subjectIsOwner('Ryan', null);
+
+  assert.strictEqual(otherFull, false, 'a fully-named different person is not the owner');
+  assert.strictEqual(otherName, false);
+  assert.strictEqual(noOwner, false, 'unknown owner → inert');
+  assert.strictEqual(nullOwner, false);
+});
+
+test('guardExtraction: DROPS a relationship whose subject is the account owner', () => {
+  const owner = { displayName: 'Ryan Holmes', handles: [] };
+
+  // A friend (contact) states an explicit kinship for "Ryan" — but Ryan is the USER, so it is not the
+  // contact's relative. Grounding passes (the word "brother" is present); the self-guard drops it.
+  const kinship = guardExtraction(
+    { family: [{ name: 'Ryan', relationship: 'brother' }] },
+    'Ryan is my brother',
+    { isFromMe: 0, contactName: 'Noah Bloom', owner },
+  );
+  assert.deepStrictEqual(kinship.family, [], 'self-subject relationship dropped');
+
+  // The concrete failure: a birthday wish addressed to the owner. Grounding already kills this (no
+  // kinship word), and the self-guard is a second, independent gate.
+  const wish = guardExtraction(
+    { family: [{ name: 'Ryan', relationship: 'husband' }] },
+    'Happy birthday Ryan, have a great one!',
+    { isFromMe: 0, contactName: 'Noah Bloom', owner },
+  );
+  assert.deepStrictEqual(wish.family, [], 'no relationship for the owner');
+});
+
+test('guardExtraction: a stated relationship for a NON-owner still passes the self-guard', () => {
+  const owner = { displayName: 'Ryan Holmes', handles: [] };
+  // Sam is not the owner → the self-guard is inert and the (grounded) relationship survives.
+  const { family } = guardExtraction(
+    { family: [{ name: 'Sam', relationship: 'brother' }] },
+    'her brother Sam called',
+    { owner },
+  );
+
+  assert.strictEqual(family.length, 1);
+  assert.strictEqual(family[0].name, 'Sam');
+  assert.strictEqual(family[0].relationship, 'brother');
+});
+
+test('aggregate: threads the owner identity into the guard (self-subject dropped)', () => {
+  const owner = { displayName: 'Ryan', handles: [] };
+  const records = [
+    {
+      candidate: { id: '1', source: 'imessage', handle: '+15550001111', is_from_me: 0, text: 'Ryan is my brother' },
+      model: 'apple-fm',
+      ok: true,
+      extraction: { family: [{ name: 'Ryan', relationship: 'brother' }], birthdays: [] },
+    },
+  ];
+
+  const aggregated = aggregate(records, { owner });
+
+  assert.deepStrictEqual(aggregated, {}, 'the only finding is the owner → nothing aggregated');
 });
 
 test('guardExtraction: keeps a family birthday only when the date is literally in the text', () => {

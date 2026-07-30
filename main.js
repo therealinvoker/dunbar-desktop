@@ -1085,6 +1085,14 @@ app.whenReady().then(async () => {
   // to userData so a relaunch can offer the last results (it emits a snapshot the renderer reads).
   assistant = assistantJob.createAssistantJob({
     listContacts: () => appdb.listContactsForSearch(),
+    // Account-owner identity, sourced from the SAME synced `settings` the app uses to build the
+    // request-info template ("this is {user_display_name}'s assistant Dunbar"). The owner's own
+    // phone/email (the profile handles) let the self-guard also match handle-shaped subjects. Purely
+    // additive + best-effort — a missing value degrades to an unknown owner (self-guard inert).
+    getOwnerIdentity: () => ({
+      displayName: appdb.getSetting('user_display_name') || '',
+      handles: [appdb.getSetting('user_phone'), appdb.getSetting('user_email')].filter(Boolean),
+    }),
     forwardWrite: mcpWriteBridge.forwardWrite,
     emit: (snapshot) => pushAssistantProgress(snapshot),
     checkpointPath: path.join(app.getPath('userData'), 'assistant-scan.json'),
