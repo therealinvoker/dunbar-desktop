@@ -2128,6 +2128,36 @@ function buildFindingPrimary(primary, finding, { live = false, applied = false }
   return select;
 }
 
+/** Up-to-two-letter initials from a display label (falls back to '?'), for the avatar placeholder. */
+function contactInitials(label) {
+  const parts = String(label || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  const first = parts[0].charAt(0);
+  const last = parts.length > 1 ? parts[parts.length - 1].charAt(0) : '';
+  return (first + last).toUpperCase() || '?';
+}
+
+/**
+ * Small rounded avatar for a review card header. Uses the matched person's photo (a data: URI) when
+ * available; otherwise an initials chip. Decorative (the adjacent name is the accessible label), so
+ * the image is alt="" and the chip is aria-hidden.
+ */
+function buildContactAvatar(contact, label) {
+  if (contact && contact.photoUri) {
+    const img = document.createElement('img');
+    img.className = 'assistant-contact-avatar';
+    img.src = contact.photoUri;
+    img.alt = '';
+    img.setAttribute('aria-hidden', 'true');
+    return img;
+  }
+  const chip = document.createElement('span');
+  chip.className = 'assistant-contact-avatar assistant-contact-avatar-initials';
+  chip.textContent = contactInitials(label);
+  chip.setAttribute('aria-hidden', 'true');
+  return chip;
+}
+
 /** Build one contact review card (matched person or raw handle + "create as new"). When `live` (the
  *  scan is still streaming), the card is a read-only preview: the Apply button is disabled because the
  *  job only accepts apply from the terminal 'ready' state. */
@@ -2142,6 +2172,10 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
 
   const header = document.createElement('div');
   header.className = 'assistant-contact-header';
+  // Avatar beside the name. A matched person with a stored photo (a self-contained data: URI from the
+  // AddressBook import, CSP-allowed) renders as a small rounded image; otherwise we fall back to an
+  // initials chip derived from the label so the header still reads as a person row.
+  header.append(buildContactAvatar(contact, contactLabel));
   const title = document.createElement('span');
   title.className = 'assistant-contact-name';
   title.textContent = contactLabel;

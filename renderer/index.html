@@ -357,18 +357,18 @@
            and no Escape-to-close — the sidenav is the way out, matching the app's pages). On-device
            only: it mines this Mac's local Messages via Apple's on-device model to find birthdays +
            family/partner names, and writes nothing off the device. Opened from the left-nav Assistant
-           tab (openAssistant). The page header mirrors the app pages' <Eyebrow>Dunbar</Eyebrow> +
-           <Display>Assistant</Display>. Requirements + selectors are the WS-A shell; the crawl, model
-           providers, and review UI are later workstreams (WS-D/WS-E). -->
+           tab (openAssistant). The page header matches the app's CIRCLES page: a single serif
+           <Display>Assistant</Display> title, no eyebrow. Requirements + selectors are the WS-A shell;
+           the crawl, model providers, and review UI are later workstreams (WS-D/WS-E). -->
       <section id="view-assistant" class="assistant-view" aria-labelledby="assistant-page-title" hidden>
         <!-- Thin transparent drag band so the window can still be moved from the top of the Assistant
              page, matching the app canvas's .app-titlebar (this page covers #view-app, hiding it). -->
         <div class="app-titlebar" aria-hidden="true"></div>
         <main class="app assistant-app">
-            <!-- App-style page header: eyebrow kicker + large serif Display title, mirroring the
-                 in-app pages (e.g. Settings' <Eyebrow>Dunbar</Eyebrow> + <Display>Settings</Display>). -->
+            <!-- App-style page header matching the CIRCLES page: a single large serif Display title
+                 with NO eyebrow kicker (Circles has none — only Settings uses the Eyebrow "Dunbar"
+                 kicker). Matches dunbar-app circles.tsx, whose header is just a <Display> title. -->
             <header class="assistant-page-header">
-              <p class="assistant-eyebrow">Dunbar</p>
               <h1 class="assistant-display" id="assistant-page-title">Assistant</h1>
             </header>
               <section class="panel">
