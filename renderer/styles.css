@@ -1325,15 +1325,22 @@ body {
    The .panel cards + the .assistant-* pieces (Requirements rows, selector fields, action row, review
    list, subway-flip) are unchanged and stay token-driven — no hardcoded colors, light + dark. */
 
-/* Page shell: fills the region to the right of the sidenav, scrolls its own content, and reads on the
-   app background token so it aligns visually with Circles/Settings (the generated tokens track the app
-   palette, so the pinned data-theme drives light/dark exactly like the other pages). */
+/* Page shell: fills the region to the right of the sidenav and scrolls its own content.
+   TRANSPARENT (not the opaque --c-bg it used to paint) is the crux of the rail↔top-bar material match.
+   backdrop-filter composites over whatever is painted BEHIND an element down to the window canvas. The
+   .sidenav is a direct child of the transparent <body>, so its frosted material blurs the WINDOW
+   VIBRANCY (main.js: vibrancy 'under-window' + transparent backgroundColor). When this page painted an
+   opaque --c-bg, the sticky .app-titlebar below (a child of this element) had that flat --c-bg as its
+   backdrop instead of the vibrancy — so identical 40%-surface+blur CSS produced a DIFFERENT (darker,
+   flat) shade than the rail. Making this container transparent hands the top bar the SAME vibrancy
+   backdrop the rail has, so the two finally read as one continuous frosted material. The readable page
+   surface now lives on .assistant-app below (a subtle window-frost over the vibrancy), not here. */
 #view-assistant.assistant-view {
   position: absolute;
   inset: 0;
   z-index: 100;
   overflow: auto;
-  background: var(--c-bg);
+  background: transparent;
   /* Firefox: thin, theme-colored scrollbar (matches the app's dark board scrollers). */
   scrollbar-width: thin;
   scrollbar-color: var(--c-border-strong) transparent;
@@ -1378,8 +1385,12 @@ body {
   top: 0;
   z-index: 1;
   height: var(--space-xxl);
-  /* Same translucent material as the left rail so the bar + sidenav read as one continuous frosted
-     surface (see .sidenav). Falls back to the solid surface token if color-mix is unavailable. */
+  /* EXACT same frosted material as the left rail (see .sidenav): 40% surface + blur(18px) saturate(1.4).
+     These values were always identical to the rail's — the mismatch was the BACKDROP, not the tint.
+     Now that #view-assistant is transparent (above), this bar blurs the window vibrancy just like the
+     rail does, so the two composite over the same material and read as one continuous surface across
+     the rail↔top-bar seam, in both light and dark (both are token-driven and the vibrancy adapts to the
+     scheme). Falls back to the solid surface token if color-mix is unavailable. */
   background: var(--c-surface);
   background: color-mix(in srgb, var(--c-surface) 40%, transparent);
   backdrop-filter: blur(18px) saturate(1.4);
@@ -1400,6 +1411,18 @@ body {
   max-width: none;
   margin: 0;
   padding: var(--space-lg) var(--space-xl) var(--space-xxxl);
+  /* The readable page surface now lives HERE, not on #view-assistant (which had to go transparent so
+     the sticky top bar could share the rail's vibrancy backdrop — see #view-assistant.assistant-view).
+     Use the SAME subtle window-frost the main app canvas + chrome overlays use (--window-frost-pct 90%
+     of --c-bg over the vibrancy, matching dunbar-app's windowFrostBg), so the whole Assistant surface
+     reads as one frosted material with the rail/top bar instead of a flat opaque wash. It stays ~90%
+     opaque, so the Display title/body copy remain crisp and the inner .panel cards keep their own solid
+     --c-surface fills — legible in both light and dark. Fills the scroll region (minus the top bar) so
+     short content never leaves a raw-vibrancy strip below. Solid --c-bg fallback if color-mix is
+     unavailable. */
+  min-height: calc(100% - var(--space-xxl));
+  background: var(--c-bg);
+  background: color-mix(in srgb, var(--c-bg) var(--window-frost-pct), transparent);
 }
 
 /* Page header — matches dunbar-app's CIRCLES page header, which is a single Newsreader Display title
