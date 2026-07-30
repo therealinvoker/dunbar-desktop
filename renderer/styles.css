@@ -63,9 +63,9 @@ body {
   padding-top: 44px;
   /* Translucent surface so the window's frosted vibrancy reads through the left nav (light + dark),
      while text/icons stay legible. Falls back to the solid surface token if color-mix is unavailable.
-     Dropped from 60% → 40% surface so the rail reads as the SAME translucent material as the page
-     header (.app-titlebar / .assistant-page-header are fully transparent, showing raw window
-     vibrancy); the blur + border below keep text/icons legible and the rail visually separated. */
+     40% surface + the blur/saturate below is the app's shared frosted-chrome material: the top bar
+     (.app-titlebar) uses these EXACT values, so the rail and the top bar read as one continuous
+     material; the border separators below keep text/icons legible and each surface visually distinct. */
   background: var(--c-surface);
   background: color-mix(in srgb, var(--c-surface) 40%, transparent);
   /* Frost the window content behind the translucent rail so it composites as a soft blurred material
@@ -1364,29 +1364,42 @@ body {
   background: var(--c-muted);
 }
 
-/* This page covers #view-app, hiding the app canvas's own .app-titlebar drag strip. Re-add an
-   equivalent transparent grab band pinned to the top so the frameless window can still be moved from
-   the Assistant page's top edge. Absolute over the empty top padding, so it never covers content. */
+/* This page covers #view-app, hiding the app canvas's own .app-titlebar drag strip. Re-add the
+   top bar — but as the SAME VISIBLE frosted band the app views show (on the app canvas the
+   transparent .app-titlebar reveals the window's translucent vibrancy above the ~90%-opaque webview,
+   reading as a top bar; the Assistant page paints an opaque --c-bg, so a transparent strip here shows
+   nothing). We give it the shared translucent material — the exact color-mix/blur the .sidenav uses,
+   which was tuned to read as that same window vibrancy — plus a bottom separator, so the Assistant
+   carries the same visible top bar as Circles/Insights/Today. Sticky so it stays pinned at the top as
+   the page scrolls (matching the app views, whose chrome bar never scrolls with the webview content),
+   and still draggable so the frameless window can be moved from the Assistant page's top edge. */
 #view-assistant.assistant-view .app-titlebar {
-  position: absolute;
+  position: sticky;
   top: 0;
-  left: 0;
-  right: 0;
+  z-index: 1;
   height: var(--space-xxl);
-  background: transparent;
+  /* Same translucent material as the left rail so the bar + sidenav read as one continuous frosted
+     surface (see .sidenav). Falls back to the solid surface token if color-mix is unavailable. */
+  background: var(--c-surface);
+  background: color-mix(in srgb, var(--c-surface) 40%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border-bottom: 1px solid var(--c-border-strong);
   -webkit-app-region: drag;
 }
 
 /* Content region: unlike the shared .app column (centered, max-width 640), the Assistant page spans
    the FULL width of the region right of the sidenav — like the Circles board — so its body isn't
    pinned to a narrow centered column. We keep the in-app pages' gutters: 20px (--space-xl) sides
-   matching dunbar-app's Screen (paddingHorizontal: Spacing.xl), a top pad that clears the drag band,
-   and generous bottom breathing room. Overrides .app's max-width/margin. */
+   matching dunbar-app's Screen (paddingHorizontal: Spacing.xl). The top bar (.app-titlebar) is now an
+   in-flow sticky band above this element, so the content only needs a normal gutter below it (no
+   extra clearance for an absolute strip), plus generous bottom breathing room. Overrides .app's
+   max-width/margin. */
 .assistant-app {
   position: relative;
   max-width: none;
   margin: 0;
-  padding: var(--space-xxl) var(--space-xl) var(--space-xxxl);
+  padding: var(--space-lg) var(--space-xl) var(--space-xxxl);
 }
 
 /* Page header — matches dunbar-app's CIRCLES page header, which is a single Newsreader Display title
