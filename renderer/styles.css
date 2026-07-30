@@ -215,16 +215,23 @@ body {
    doesn't reach the host window anyway. This thin band is a real flex child at the TOP of the
    app-frame (above the webview), so it offers a grab handle WITHOUT overlapping any app content:
    the webview simply starts below it. Sits to the RIGHT of the 188px sidebar, so it never covers
-   the macOS traffic-light buttons. Transparent so the app's own --c-bg shows through and it reads
-   as a title-bar area rather than a separate surface; token-driven height keeps it subtle. */
+   the macOS traffic-light buttons. Uses the SAME frosted-chrome material as the left rail (.sidenav)
+   so the top bar and the rail read as one continuous material rather than two different tints;
+   token-driven height keeps it subtle. */
 .app-titlebar {
   flex: 0 0 auto;
-  /* Proper title-bar height (not the thinner --space-xl) so the transparent grab band is a reliable
+  /* Proper title-bar height (not the thinner --space-xl) so the frosted grab band is a reliable
      drag target on content-dense routes (Insights/Circles/Today) where the app's own header sits
      right below it — a <webview>'s content can't move the host window, so this band is the only
      drag handle over the main canvas. */
   height: var(--space-xxl);
-  background: transparent;
+  /* Match .sidenav's frosted-chrome material EXACTLY (40% surface + blur/saturate over the window
+     vibrancy) so the top bar and the left rail composite as one continuous chrome material. Fallback
+     to the solid surface token where color-mix is unavailable. */
+  background: var(--c-surface);
+  background: color-mix(in srgb, var(--c-surface) 40%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
   -webkit-app-region: drag;
 }
 
