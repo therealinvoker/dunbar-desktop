@@ -269,6 +269,36 @@ test('appdb: getContactPhoto resolves one person\'s avatar to a CSP-safe data: U
   assert.strictEqual(blank, null, 'blank person id yields null');
 });
 
+test('appdb: getUserProfile reads the synced profile settings + keeps only a CSP-safe data: photo', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A fresh DB with no profile set → empty strings and a null photo (never throws / undefined).
+  const empty = appdb.getUserProfile();
+
+  assert.deepStrictEqual(empty, { displayName: '', phone: '', email: '', photoUri: null });
+
+  // The user configures their profile in dunbar-app (Settings ▸ Profile) — stored in `settings`, NOT a
+  // people row. A data: image is kept; a device-relative path (whose file isn't on this Mac) is dropped.
+  appdb.setSetting('user_display_name', 'Ryan Holmes');
+  appdb.setSetting('user_phone', '+1 (555) 000-0000');
+  appdb.setSetting('user_email', 'ryan@example.com');
+  appdb.setSetting('user_profile_image', 'data:image/png;base64,PROFILE');
+  const withDataPhoto = appdb.getUserProfile();
+
+  assert.deepStrictEqual(withDataPhoto, {
+    displayName: 'Ryan Holmes',
+    phone: '+1 (555) 000-0000',
+    email: 'ryan@example.com',
+    photoUri: 'data:image/png;base64,PROFILE',
+  });
+
+  appdb.setSetting('user_profile_image', 'contact-avatars/me.png');
+  const withRelpathPhoto = appdb.getUserProfile();
+
+  assert.strictEqual(withRelpathPhoto.photoUri, null, 'a non-data: (relative path) profile photo is dropped');
+});
+
 test('appdb: assistant_rejections is desktop-local (present in schema, absent from the sync envelope)', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);

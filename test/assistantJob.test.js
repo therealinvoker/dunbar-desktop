@@ -281,7 +281,7 @@ test('stageAggregate: builds per-contact findings with resolution + confidence f
 });
 
 // ── owner (self) card resolution ────────────────────────────────────────────────────────────────
-test('stageAggregate: the me/unknown sentinel stages as the owner ("Me") with isOwner, not a raw handle', () => {
+test('stageAggregate: the me/unknown sentinel stages as the owner ("You") with isOwner, not a raw handle', () => {
   const aggregated = {
     'me/unknown': {
       family: [{ name: 'Mom', relationship: 'mother', models: ['fake'], sources: [{ id: '1', source: 'imessage', snippet: 's' }] }],
@@ -290,27 +290,62 @@ test('stageAggregate: the me/unknown sentinel stages as the owner ("Me") with is
   };
   const index = job.buildContactIndex(CONTACTS);
 
-  // No owner handles resolve to a self-contact here, so we fall back to the configured display name.
+  // No self-contact people row matches here, but the user HAS a profile (a display name), so the owner
+  // links to the synthetic self/"You" person (a stable id → never "create as new") under their real name.
   const staged = job.stageAggregate(aggregated, index, { providerCount: 1, owner: { displayName: 'Ryan Holmes', handles: [] } });
 
   assert.strictEqual(staged.length, 1);
   const contact = staged[0];
   assert.strictEqual(contact.isOwner, true);
   assert.strictEqual(contact.personName, 'Ryan Holmes');
-  assert.strictEqual(contact.matched, false);
+  assert.strictEqual(contact.personId, job.SELF_PROFILE_PERSON_ID);
+  assert.strictEqual(contact.matched, true);
   assert.strictEqual(contact.photoUri, null);
 });
 
-test('stageAggregate: the me/unknown sentinel falls back to "Me" when the owner has no display name', () => {
+test('stageAggregate: the me/unknown sentinel falls back to "You" when the owner has no profile at all', () => {
   const aggregated = {
     'me/unknown': { family: [{ name: 'Mom', relationship: 'mother', models: ['fake'], sources: [] }], birthdays: [] },
   };
   const index = job.buildContactIndex(CONTACTS);
 
+  // A truly blank owner (no display name, no handles, no photo) has no profile to link to: stay unlinked
+  // (personId null) — the pre-existing safety net — but still LABEL the card "You" (renamed from "Me").
   const staged = job.stageAggregate(aggregated, index, { providerCount: 1, owner: { displayName: '', handles: [] } });
 
   assert.strictEqual(staged[0].isOwner, true);
-  assert.strictEqual(staged[0].personName, 'Me');
+  assert.strictEqual(staged[0].personName, 'You');
+  assert.strictEqual(staged[0].personId, null);
+  assert.strictEqual(staged[0].matched, false);
+});
+
+test('stageAggregate: an owner with only a synthetic profile (no self-contact row) resolves to name + avatar + self id', () => {
+  const aggregated = {
+    // A note-to-self whose counterparty normalizes to the owner's own phone — but there is NO people row
+    // for that handle (the user's profile is synthetic, stored in settings, not the contacts table).
+    '5550000000': {
+      family: [{ name: 'Dad', relationship: 'father', models: ['fake'], sources: [{ id: '1', source: 'imessage', snippet: 's' }] }],
+      birthdays: [],
+    },
+  };
+  const index = job.buildContactIndex(CONTACTS); // does NOT contain the owner
+
+  const staged = job.stageAggregate(aggregated, index, {
+    providerCount: 1,
+    owner: {
+      displayName: 'Ryan Holmes',
+      handles: ['+1 (555) 000-0000'],
+      photoUri: 'data:image/png;base64,PROFILE',
+      selfPersonId: job.SELF_PROFILE_PERSON_ID,
+    },
+  });
+
+  const contact = staged[0];
+  assert.strictEqual(contact.isOwner, true);
+  assert.strictEqual(contact.matched, true);
+  assert.strictEqual(contact.personId, job.SELF_PROFILE_PERSON_ID);
+  assert.strictEqual(contact.personName, 'Ryan Holmes');
+  assert.strictEqual(contact.photoUri, 'data:image/png;base64,PROFILE');
 });
 
 test('stageAggregate: an owned handle resolves the owner to their self-contact (personId + photo)', () => {
@@ -363,6 +398,77 @@ test('handleIsOwner: matches the sentinel and normalized owned handles, not othe
   assert.strictEqual(job.handleIsOwner('me@example.com', ownerKeys), true);
   assert.strictEqual(job.handleIsOwner('+15551234567', ownerKeys), false);
   assert.strictEqual(job.handleIsOwner(null, ownerKeys), false);
+});
+
+test('resolveOwnerProfile: a matched self-contact people row wins (real personId + stored photo)', () => {
+  const index = job.buildContactIndex([
+    { personId: 'self', name: 'Ryan Holmes', values: ['+1 (555) 000-0000'], photoUri: 'data:image/png;base64,SELF' },
+  ]);
+
+  const profile = job.resolveOwnerProfile(
+    { displayName: 'Ryan Holmes', handles: ['+1 (555) 000-0000'], photoUri: 'data:image/png;base64,PROFILE', selfPersonId: job.SELF_PROFILE_PERSON_ID },
+    index,
+  );
+
+  assert.strictEqual(profile.personId, 'self');
+  assert.strictEqual(profile.name, 'Ryan Holmes');
+  assert.strictEqual(profile.photoUri, 'data:image/png;base64,SELF');
+  assert.strictEqual(profile.matched, true);
+});
+
+test('resolveOwnerProfile: a synthetic-only profile links to the self id with the profile name + avatar', () => {
+  const index = job.buildContactIndex(CONTACTS); // no self-contact row
+
+  const profile = job.resolveOwnerProfile(
+    { displayName: 'Ryan Holmes', handles: ['+1 (555) 000-0000'], photoUri: 'data:image/png;base64,PROFILE', selfPersonId: job.SELF_PROFILE_PERSON_ID },
+    index,
+  );
+
+  assert.strictEqual(profile.personId, job.SELF_PROFILE_PERSON_ID);
+  assert.strictEqual(profile.name, 'Ryan Holmes');
+  assert.strictEqual(profile.photoUri, 'data:image/png;base64,PROFILE');
+  assert.strictEqual(profile.matched, true);
+});
+
+test('resolveOwnerProfile: defaults the self id + label to "You" when a profile exists but omits both', () => {
+  const index = job.buildContactIndex(CONTACTS);
+
+  // A profile with only a display name (no explicit selfPersonId / photo) still links to the reserved
+  // self id and never blanks the label.
+  const profile = job.resolveOwnerProfile({ displayName: '', handles: ['+1 (555) 000-0000'] }, index);
+
+  assert.strictEqual(profile.personId, job.SELF_PROFILE_PERSON_ID);
+  assert.strictEqual(profile.name, 'You');
+  assert.strictEqual(profile.photoUri, null);
+  assert.strictEqual(profile.matched, true);
+});
+
+test('resolveOwnerProfile: an unknown owner (no profile) stays unlinked and labels "You"', () => {
+  const index = job.buildContactIndex(CONTACTS);
+
+  const profile = job.resolveOwnerProfile({ displayName: '', handles: [] }, index);
+
+  assert.strictEqual(profile.personId, null);
+  assert.strictEqual(profile.name, 'You');
+  assert.strictEqual(profile.matched, false);
+});
+
+test('planApply: an owner card (self id, not create-as-new) fills the existing self person — never a create', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Dad', relationship: 'father' }],
+  ]);
+  // The owner card carries the resolved self personId and is NOT flagged create-as-new (the renderer
+  // never offers it for the owner), so apply must stay on the fill-existing path.
+  const payload = {
+    contacts: [{ handle: '5550000000', personId: job.SELF_PROFILE_PERSON_ID, createAsNew: false, acceptedFindingIds: ['f-fam'] }],
+  };
+
+  const { intents } = job.planApply(findingById, payload);
+
+  assert.ok(!intents.some((i) => i.op === 'create'), 'no create intent for the owner self card');
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.ok(rel, 'family → addRelationships against the existing self person');
+  assert.strictEqual(rel.input.id, job.SELF_PROFILE_PERSON_ID);
 });
 
 // ── makeFinding: birthday-vs-date-in-text classification ────────────────────────────────────────

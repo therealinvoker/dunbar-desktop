@@ -2243,11 +2243,11 @@ function isOwnerContact(contact) {
 }
 
 /**
- * The display label for a contact card: the owner renders as their profile name (or the literal "Me"),
+ * The display label for a contact card: the owner renders as their profile name (or the literal "You"),
  * a matched contact as the person's name, and everything else as the raw handle.
  */
 function assistantContactLabel(contact) {
-  if (isOwnerContact(contact)) return (contact && contact.personName) || 'Me';
+  if (isOwnerContact(contact)) return (contact && contact.personName) || 'You';
   return contact.matched ? contact.personName : contact.handle;
 }
 
@@ -2269,7 +2269,7 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
   // Avatar beside the name. A matched person (or the owner's self-contact) with a stored photo (resolved
   // to a CSP-allowed data: URI in appdb.listContactsForSearch — from photo_uri when it's base64, or
   // photo_thumb when photo_uri is a device-relative contact-avatars path) renders as a small rounded
-  // image; otherwise we fall back to an initials chip derived from the label ("Me" → "M") so the header
+  // image; otherwise we fall back to an initials chip derived from the label ("You" → "Y") so the header
   // still reads as a person row.
   header.append(buildContactAvatar(contact, contactLabel));
   const title = document.createElement('span');
