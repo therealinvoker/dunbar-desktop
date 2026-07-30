@@ -65,6 +65,11 @@ body {
      while text/icons stay legible. Falls back to the solid surface token if color-mix is unavailable. */
   background: var(--c-surface);
   background: color-mix(in srgb, var(--c-surface) 60%, transparent);
+  /* Frost the window content behind the translucent rail so it composites as a soft blurred material
+     (like macOS vibrancy) rather than a flat wash. Token-driven alpha above keeps it legible and
+     theme-correct in both light and dark; the -webkit- prefix covers Chromium/Safari. */
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
   border-right: 1px solid var(--c-border-strong);
   /* Let the empty sidebar area drag the frameless-ish window; interactive controls opt out below. */
   -webkit-app-region: drag;
@@ -1369,25 +1374,23 @@ body {
   -webkit-app-region: drag;
 }
 
-/* Content column: reuse the shared .app column (max-width, centered, app-page padding) so the header
-   and body sections line up with the app's page gutters. */
+/* Content region: unlike the shared .app column (centered, max-width 640), the Assistant page spans
+   the FULL width of the region right of the sidenav — like the Circles board — so its body isn't
+   pinned to a narrow centered column. We keep the in-app pages' gutters: 20px (--space-xl) sides
+   matching dunbar-app's Screen (paddingHorizontal: Spacing.xl), a top pad that clears the drag band,
+   and generous bottom breathing room. Overrides .app's max-width/margin. */
 .assistant-app {
   position: relative;
+  max-width: none;
+  margin: 0;
+  padding: var(--space-xxl) var(--space-xl) var(--space-xxxl);
 }
 
-/* Page header — the app's Eyebrow (small, tracked, muted uppercase kicker) over the Display headline
-   (Newsreader serif, large), matching dunbar-app's Text.tsx Eyebrow/Display scale. */
+/* Page header — matches dunbar-app's CIRCLES page header, which is a single Newsreader Display title
+   with NO eyebrow kicker (unlike Settings' Eyebrow "Dunbar" + Display). Left-aligned at the page
+   gutter, offset from the top by the .assistant-app top padding, so it reads like the Circles title. */
 .assistant-page-header {
   margin-bottom: var(--space-lg);
-}
-
-.assistant-eyebrow {
-  margin: 0 0 var(--space-xs);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.7px;
-  text-transform: uppercase;
-  color: var(--c-faint);
 }
 
 .assistant-display {
@@ -1675,9 +1678,15 @@ body {
   100% { margin-left: 100%; }
 }
 
+/* Review results flow into TWO columns on the full-width Assistant page (was a single stacked
+   column). auto-fit + a min track width keeps it responsive: two equal columns at typical desktop
+   widths, collapsing to a single column when the content region gets too narrow for two readable
+   cards. align-items:start so a taller card never stretches its shorter neighbour. Card internals
+   (expand/collapse, relationship dropdown, apply controls) are untouched — only the list track. */
 .assistant-review-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  align-items: start;
   gap: var(--space-md);
   margin-top: var(--space-sm);
 }
@@ -1697,6 +1706,29 @@ body {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
+}
+
+/* Small rounded avatar beside the contact name: either the matched person's photo (data: URI) or an
+   initials chip fallback. Fixed square so it never distorts the header row; theme-token colors so it
+   reads on both light and dark. */
+.assistant-contact-avatar {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  object-fit: cover;
+  background: var(--c-surface-alt);
+}
+
+.assistant-contact-avatar-initials {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--c-muted);
+  border: 1px solid var(--c-border);
 }
 
 .assistant-contact-name {
