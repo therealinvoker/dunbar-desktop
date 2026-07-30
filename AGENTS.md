@@ -197,6 +197,27 @@ dbServe/dbSync), phoneBackup, syncNotify, appdb, the MCP server/bridge/queries, 
 > better-sqlite3 ABI mismatches described above (the tests need the Node ABI), not regressions.
 > Restore the Node ABI (above) to make them pass. Don't "fix" them by editing source.
 
+## Branching & sync
+
+Keep branches short-lived and integrate often. A long-lived catch-all branch that accumulates
+unrelated features while `main` moves is how you end up reconciling a scary divergent merge.
+
+- **Sync before you start.** `git fetch && git switch main && git pull --ff-only`, then branch off a
+  fresh `main`.
+- **One feature, one branch, one merge.** Name the branch for the work, not a catch-all. Don't pile
+  unrelated features onto the same branch.
+- **Commit in small scoped commits as each piece lands.** Don't let a large uncommitted stack sit in
+  the working tree while `main` advances underneath you.
+- **Re-integrate `main` frequently** (`git merge main` / `git rebase main`) so conflicts stay tiny.
+- **Merge with `--no-ff` and push promptly** when done, so `origin` is the shared truth other
+  sessions/agents build on.
+- **Parallelize with `git worktree`, not a shared tree.** Multiple agents editing one working tree
+  race; give each task its own worktree.
+- **Don't commit generated artifacts.** The embedded `../dunbar-app/dist` and the generated
+  `renderer/theme.generated.*` are regenerated, not hand-committed.
+- **Cross-repo changes land together.** A change that spans this shell and `../dunbar-app` should be
+  committed/merged in lockstep so the embedded `dist/` and the shell stay in sync.
+
 ## Conventions
 
 - `lib/` is plain CommonJS Node — no TypeScript, no build step for it.
