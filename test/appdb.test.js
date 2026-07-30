@@ -125,6 +125,65 @@ test('appdb: readSnapshotJson emits the versioned camelCase envelope the app-vie
   assert.strictEqual(rel.birthdayYear, null);
 });
 
+test('appdb: readSnapshotJson emits the demote/tombstone fields so the anchor merge has inputs', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A person whose real anchor was demoted: placeholder live anchor + the real date stashed aside,
+  // plus a delete/restore stamp pair. These are migration-only columns on the phone.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,contact_anchor_real,demoted_last_contact_at,demoted_anchor_phase_zero,hidden_at,restored_at) " +
+      "VALUES ('p1','Ada','A','inner','weekly','',1000,1000,0,987654321,1,111,222)",
+  });
+  // A tombstoned import touchpoint (demoted_at set) — must be carried, not dropped.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO touchpoints (id,person_id,kind,detail,occurred_at,source,demoted_at) " +
+      "VALUES ('import_p1','p1','Texted','',900,'import',555)",
+  });
+
+  const payload = JSON.parse(appdb.readSnapshotJson());
+  const ada = payload.people[0];
+  const tp = payload.touchpoints[0];
+
+  assert.strictEqual(ada.demotedLastContactAt, 987654321, 'demoted real date carried camelCase');
+  assert.strictEqual(ada.demotedAnchorPhaseZero, 1);
+  assert.strictEqual(ada.hiddenAt, 111);
+  assert.strictEqual(ada.restoredAt, 222);
+  assert.strictEqual(tp.demotedAt, 555, 'touchpoint tombstone carried camelCase');
+});
+
+test('appdb: hydrateFromBytes preserves a tombstoned import touchpoint + demote stash', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,contact_anchor_real,demoted_last_contact_at) " +
+      "VALUES ('p1','Ada','A','inner','weekly','',1000,1000,0,987654321)",
+  });
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO touchpoints (id,person_id,kind,detail,occurred_at,source,demoted_at) " +
+      "VALUES ('import_p1','p1','Texted','',900,'import',555)",
+  });
+
+  // Round-trip the DB image through the full-sync path and confirm the tombstone survives.
+  const bytes = appdb.exportBytes();
+  appdb.hydrateFromBytes(bytes);
+
+  const tp = appdb.handle({ op: 'all', sql: 'SELECT demoted_at FROM touchpoints WHERE id = ?', params: ['import_p1'] }).rows[0];
+  const person = appdb.handle({ op: 'all', sql: 'SELECT demoted_last_contact_at FROM people WHERE id = ?', params: ['p1'] }).rows[0];
+
+  assert.strictEqual(tp.demoted_at, 555, 'tombstone preserved across hydrate');
+  assert.strictEqual(person.demoted_last_contact_at, 987654321, 'demote stash preserved across hydrate');
+});
+
 test('appdb: listContactsForSearch unions primary + contact_points and excludes hidden people', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
