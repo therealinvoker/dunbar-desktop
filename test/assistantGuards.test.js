@@ -12,6 +12,7 @@ const {
   parseDate,
   canonDate,
   datesInText,
+  hasBirthdayCue,
   isGenericRoleName,
   nameOk,
   relOk,
@@ -50,6 +51,33 @@ test('datesInText: returns every (month, day) literally derivable from the text'
   assert.strictEqual(found.has('3-3'), true);
   assert.strictEqual(found.has('12-25'), true);
   assert.strictEqual(found.has('1-1'), false);
+});
+
+// ---------------------------------------------------------------- birthday-vs-date-in-text cue
+test('hasBirthdayCue: true only when the text carries explicit birthday language', () => {
+  const explicitBirthday = hasBirthdayCue("Sarah's birthday is March 3");
+  const bday = hasBirthdayCue('her bday is 3/3');
+  const born = hasBirthdayCue('he was born on August 22');
+  const turns = hasBirthdayCue('Tommy turns 5 next week');
+  const turning = hasBirthdayCue('turning 30 in June');
+
+  assert.strictEqual(explicitBirthday, true);
+  assert.strictEqual(bday, true);
+  assert.strictEqual(born, true);
+  assert.strictEqual(turns, true);
+  assert.strictEqual(turning, true);
+});
+
+test('hasBirthdayCue: false for a bare date the message merely mentions (the reported bug)', () => {
+  const dateRange = hasBirthdayCue('My mom will be coming here around June 18th- July 10th so it works out perfect');
+  const afterSchool = hasBirthdayCue('Babe December 11th after school - we all go to Vancouver');
+  const noDate = hasBirthdayCue('talk soon');
+  const empty = hasBirthdayCue('');
+
+  assert.strictEqual(dateRange, false);
+  assert.strictEqual(afterSchool, false);
+  assert.strictEqual(noDate, false);
+  assert.strictEqual(empty, false);
 });
 
 // ---------------------------------------------------------------- name guard
