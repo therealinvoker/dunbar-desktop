@@ -273,6 +273,58 @@ test('appdb: addAssistantRejection persists + isRejected/list find it (signature
   assert.strictEqual(bySig[unmatched.signature].person_id, null);
 });
 
+test('appdb: shared-circle tables exist (relay-only) but are excluded from the sync envelope', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const tables = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
+    .rows.map((r) => r.name);
+  const payload = JSON.parse(appdb.readSnapshotJson());
+
+  // All three tables must be schema-present so the app-view's relay queries never hit "no such table".
+  for (const t of ['shared_circles', 'shared_circle_members', 'shared_circle_contributions']) {
+    assert.ok(tables.includes(t), `${t} table exists`);
+  }
+  // They are a local, relay-only data path — they must NEVER ride the device-sync snapshot.
+  for (const key of ['sharedCircles', 'sharedCircleMembers', 'sharedCircleContributions']) {
+    assert.ok(!(key in payload), `${key} is excluded from the sync envelope`);
+  }
+});
+
+test('appdb: shared-circle tables round-trip inserts against the mirrored DDL', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Insert exercising the exact columns mirrored from dunbar-app/src/data/ddl.ts (defaults included).
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circles (id,name,created_by,created_at,my_role,circle_key) " +
+      "VALUES ('sc1','Book Club','m1',0,'owner','inner')",
+  });
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_members (id,shared_circle_id,participant_id,public_key,role,joined_at) " +
+      "VALUES ('mem1','sc1','m1','pk-abc','owner',0)",
+  });
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_contributions (id,shared_circle_id,contributor_id,name,updated_at) " +
+      "VALUES ('con1','sc1','m1','Ada Lovelace',0)",
+  });
+
+  const circle = appdb.handle({ op: 'all', sql: 'SELECT op_cursor FROM shared_circles WHERE id = ?', params: ['sc1'] }).rows[0];
+  const member = appdb.handle({ op: 'all', sql: 'SELECT status FROM shared_circle_members WHERE id = ?', params: ['mem1'] }).rows[0];
+  const contribution = appdb.handle({ op: 'all', sql: 'SELECT deleted FROM shared_circle_contributions WHERE id = ?', params: ['con1'] }).rows[0];
+
+  assert.strictEqual(circle.op_cursor, 0, 'op_cursor defaults to 0');
+  assert.strictEqual(member.status, 'active', "member status defaults to 'active'");
+  assert.strictEqual(contribution.deleted, 0, 'contribution deleted defaults to 0');
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
