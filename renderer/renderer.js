@@ -125,12 +125,6 @@ const els = {
   qr: document.getElementById('qr'),
   noLan: document.getElementById('no-lan'),
   syncDevicesStatus: document.getElementById('sync-devices-status'),
-  // Determinate transfer-progress bar shown in the Sync devices overlay while the Mac pulls the
-  // phone's DB during a converge.
-  syncProgress: document.getElementById('sync-progress'),
-  syncProgressTrack: document.getElementById('sync-progress-track'),
-  syncProgressFill: document.getElementById('sync-progress-fill'),
-  syncProgressLabel: document.getElementById('sync-progress-label'),
   syncError: document.getElementById('sync-error'),
   syncErrorText: document.getElementById('sync-error-text'),
   syncRetry: document.getElementById('sync-retry'),
@@ -413,17 +407,16 @@ function showSyncToast(message) {
 
 // ── Sync transfer progress ─────────────────────────────────────────────────────────────────────────
 // While the Mac pulls the phone's DB during a converge, main forwards throttled byte progress (the
-// pure `{ indeterminate, percent, received, total }` shape). We render it in TWO places: the Sync
-// devices overlay's determinate bar (when the overlay is open) and — because the converge often runs
-// AFTER the user has closed that overlay — a progress toast in the always-visible 'sync' slot. Both
-// resolve cleanly into the completion state: the success/failure toast REPLACES the 'sync' slot and
-// clearSyncProgress() hides the overlay bar, so a failed transfer never leaves a stuck bar.
+// pure `{ indeterminate, percent, received, total }` shape). We render it in a single place: a
+// progress toast in the always-visible 'sync' slot (the redundant in-window overlay bar was removed).
+// It resolves cleanly into the completion state: the success/failure toast REPLACES the 'sync' slot,
+// so a failed transfer never leaves a stuck bar.
 
 /**
- * Apply a determinate/indeterminate state to a progressbar (track + fill + optional label). Shared by
- * the overlay bar and the progress toast so both read identically and stay accessible: a known percent
- * sets the fill width + `aria-valuenow`; an unknown total drops `aria-valuenow` and shows a sweeping
- * indeterminate bar via the `progress--indeterminate` class.
+ * Apply a determinate/indeterminate state to a progressbar (track + fill + optional label). Used by
+ * the progress toast so it reads accessibly: a known percent sets the fill width + `aria-valuenow`;
+ * an unknown total drops `aria-valuenow` and shows a sweeping indeterminate bar via the
+ * `progress--indeterminate` class.
  *
  * `describe(percent|null)` is an optional label builder so a non-sync caller (the Assistant Discover
  * toast) can supply its own copy; it defaults to the phone-sync wording.
@@ -472,26 +465,10 @@ function updateSyncProgressToast(progress) {
   });
 }
 
-/** Render a transfer-progress tick to both the overlay bar and the always-visible progress toast. */
+/** Render a transfer-progress tick to the always-visible progress toast (the only pairing progress
+ *  surface — the redundant in-window overlay bar was removed). */
 function updateSyncProgress(progress) {
-  if (els.syncProgress) {
-    els.syncProgress.hidden = false;
-    applyProgressBar(els.syncProgressTrack, els.syncProgressFill, els.syncProgressLabel, progress);
-  }
   updateSyncProgressToast(progress);
-}
-
-/** Hide the overlay progress bar and reset it to empty. The 'sync' toast slot is handed off to the
- *  completion toast separately (it replaces the progress toast), so we don't touch it here. */
-function clearSyncProgress() {
-  if (!els.syncProgress) return;
-  els.syncProgress.hidden = true;
-  if (els.syncProgressTrack) {
-    els.syncProgressTrack.classList.remove('progress--indeterminate');
-    els.syncProgressTrack.removeAttribute('aria-valuenow');
-  }
-  if (els.syncProgressFill) els.syncProgressFill.style.width = '0%';
-  if (els.syncProgressLabel) els.syncProgressLabel.textContent = '';
 }
 
 // Host-side hook (same spirit as __dunbarOpenSync): lets a QA/dev console fire a toast without a real
@@ -2816,8 +2793,6 @@ async function startSyncDevices({ force = false } = {}) {
   syncStarting = true;
   els.syncError.hidden = true;
   els.handoff.hidden = true;
-  // Drop any leftover progress bar from a previous session so a fresh QR starts clean.
-  clearSyncProgress();
   els.syncDevicesStatus.textContent = 'Preparing this Mac’s data and building the phone code…';
   try {
     const result = await window.dunbar.syncDevicesServe();
@@ -2909,15 +2884,14 @@ els.fdaGrant.addEventListener('click', () => onRequestSource('imessage'));
 // while a step is running, and the "Try again" control. main fires the native OS banner only when the
 // window isn't in front (see syncNotify.shouldNotifyNatively), i.e. when the toast can't be seen.
 // Throttled transfer progress from main while the Mac pulls the phone's DB — render the determinate
-// bar in the overlay + the always-visible progress toast. The completion handler below clears it.
+// bar in the always-visible progress toast. The completion handler below replaces it.
 window.dunbar.onSyncProgress((progress) => {
   updateSyncProgress(progress);
 });
 
 window.dunbar.onSyncDevicesConverged((data) => {
-  // The transfer is done (succeeded or failed) — retire the overlay progress bar so it can't stick;
-  // the completion toast below replaces the progress toast in the shared 'sync' slot.
-  clearSyncProgress();
+  // The transfer is done (succeeded or failed) — the completion toast below replaces the progress
+  // toast in the shared 'sync' slot.
   if (data && data.error) {
     syncSessionActive = false;
     // Plain-language, actionable reason (timeout / cut-off transfer / unreachable / expired) from main;
