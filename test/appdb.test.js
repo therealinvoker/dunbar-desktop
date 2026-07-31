@@ -448,6 +448,110 @@ test('appdb: shared-circle tables round-trip inserts against the mirrored DDL', 
   assert.strictEqual(contribution.deleted, 0, 'contribution deleted defaults to 0');
 });
 
+test('appdb: source_cursors is desktop-local (present in schema, absent from the sync envelope)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const tables = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
+    .rows.map((r) => r.name);
+  const payload = JSON.parse(appdb.readSnapshotJson());
+
+  assert.ok(tables.includes('source_cursors'), 'source_cursors table exists');
+  // It backs the desktop self-update poll only — it must NEVER ride the device-sync snapshot.
+  assert.ok(!('sourceCursors' in payload), 'source_cursors is excluded from the sync envelope');
+});
+
+test('appdb: getSourceCursor/setSourceCursor upsert + advance the per-source cursor', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Absent cursor reads back undefined (never a throw) — this is the first-run signal for the poll.
+  const initial = appdb.getSourceCursor('imessage');
+
+  assert.strictEqual(initial, undefined);
+
+  appdb.setSourceCursor('imessage', 42);
+  const seeded = appdb.getSourceCursor('imessage');
+
+  assert.strictEqual(seeded, '42', 'cursor round-trips as a string');
+
+  // Advancing upserts by source (ON CONFLICT) rather than inserting a second row.
+  appdb.setSourceCursor('imessage', 99);
+  const advanced = appdb.getSourceCursor('imessage');
+  const rowCount = appdb.handle({
+    op: 'all',
+    sql: 'SELECT COUNT(*) AS n FROM source_cursors WHERE source = ?',
+    params: ['imessage'],
+  }).rows[0].n;
+
+  assert.strictEqual(advanced, '99');
+  assert.strictEqual(rowCount, 1);
+
+  // A second source is tracked independently.
+  appdb.setSourceCursor('whatsapp', 7);
+  const cursors = appdb.listSourceCursors();
+  const bySource = Object.fromEntries(cursors.map((c) => [c.source, c.cursor]));
+
+  assert.strictEqual(bySource.imessage, '99');
+  assert.strictEqual(bySource.whatsapp, '7');
+});
+
+test('appdb: recordDerivedTouchpoint inserts idempotently + advances the real contact anchor', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A friend with a stale anchor (last_contact_at in the distant past, non-real).
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,contact_anchor_real,anchor_phase_zero) " +
+      "VALUES ('p1','Ada','A','inner','weekly','',1000,1000,0,0)",
+  });
+
+  const first = appdb.recordDerivedTouchpoint({
+    id: 'tp_abc',
+    personId: 'p1',
+    occurredAt: 5000,
+    channel: 'imessage',
+    source: 'self-update',
+  });
+
+  assert.strictEqual(first.inserted, true);
+  assert.strictEqual(first.anchored, true, 'a newer interaction advances the anchor');
+
+  const person = appdb.handle({
+    op: 'all',
+    sql: 'SELECT last_contact_at, contact_anchor_real, anchor_phase_zero FROM people WHERE id = ?',
+    params: ['p1'],
+  }).rows[0];
+  const tpCount = appdb.handle({ op: 'all', sql: 'SELECT COUNT(*) AS n FROM touchpoints' }).rows[0].n;
+
+  assert.strictEqual(person.last_contact_at, 5000);
+  assert.strictEqual(person.contact_anchor_real, 1);
+  assert.strictEqual(person.anchor_phase_zero, 1);
+  assert.strictEqual(tpCount, 1);
+
+  // Re-applying the SAME deterministic id is a no-op (INSERT OR IGNORE) — the whole point of §7.1.
+  const dup = appdb.recordDerivedTouchpoint({ id: 'tp_abc', personId: 'p1', occurredAt: 5000, channel: 'imessage' });
+  const tpCountAfterDup = appdb.handle({ op: 'all', sql: 'SELECT COUNT(*) AS n FROM touchpoints' }).rows[0].n;
+
+  assert.strictEqual(dup.inserted, false);
+  assert.strictEqual(tpCountAfterDup, 1);
+
+  // A NEW but OLDER interaction inserts the touchpoint yet must NOT regress last_contact_at.
+  const older = appdb.recordDerivedTouchpoint({ id: 'tp_old', personId: 'p1', occurredAt: 2000, channel: 'imessage' });
+  const anchorAfterOlder = appdb.handle({
+    op: 'all',
+    sql: 'SELECT last_contact_at FROM people WHERE id = ?',
+    params: ['p1'],
+  }).rows[0].last_contact_at;
+
+  assert.strictEqual(older.inserted, true);
+  assert.strictEqual(older.anchored, false, 'an older interaction never moves the anchor back');
+  assert.strictEqual(anchorAfterOlder, 5000);
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
