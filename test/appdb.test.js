@@ -683,6 +683,38 @@ test('appdb: contact fingerprint set/list upsert by contact_key + bulk seed', as
   assert.strictEqual(byKey['db#3'], 'cf_ddd');
 });
 
+test('appdb: linkedin_import_markers is desktop-local (in schema, absent from the sync envelope)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const tables = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
+    .rows.map((r) => r.name);
+  const payload = JSON.parse(appdb.readSnapshotJson());
+
+  assert.ok(tables.includes('linkedin_import_markers'), 'linkedin_import_markers table exists');
+  assert.ok(!('linkedinImportMarkers' in payload), 'linkedin markers are excluded from the sync envelope');
+});
+
+test('appdb: linkedin marker has/add/list is idempotent by fingerprint', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const before = appdb.hasLinkedinMarker('linkedin:abc');
+
+  appdb.addLinkedinMarker('linkedin:abc');
+  appdb.addLinkedinMarker('linkedin:abc'); // INSERT OR IGNORE — no duplicate row
+  appdb.addLinkedinMarker('linkedin:def');
+  appdb.addLinkedinMarker(''); // blank is ignored
+
+  const after = appdb.hasLinkedinMarker('linkedin:abc');
+  const markers = appdb.listLinkedinMarkers().map((r) => r.fingerprint).sort();
+
+  assert.strictEqual(before, false, 'unknown fingerprint is not marked');
+  assert.strictEqual(after, true, 'fingerprint is marked once added');
+  assert.deepStrictEqual(markers, ['linkedin:abc', 'linkedin:def']);
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
