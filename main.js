@@ -44,6 +44,7 @@ const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
 const mdns = require('./lib/mdnsAdvertise');
 const { initDesktopNudges } = require('./lib/notifications');
+const { initSelfUpdatePoll } = require('./lib/selfUpdatePoll');
 const syncNotify = require('./lib/syncNotify');
 const mcpServer = require('./lib/mcpServer');
 const mcpClientConfig = require('./lib/mcpClientConfig');
@@ -409,6 +410,10 @@ let assistant = null;
 // The desktop daily-nudge scheduler handle (native Notification + deep-link on click). Kept so we
 // can dispose its timer/power listener on quit.
 let desktopNudges = null;
+// The desktop self-update poll (mechanism A): incrementally mines connected local sources (chat.db,
+// WhatsApp) into this Mac's own DB on launch/focus/wake + a light timer + a chat.db-wal watcher. Kept
+// so we can tear down its timers/watchers/power+focus listeners on quit. See lib/selfUpdatePoll.js.
+let selfUpdatePoll = null;
 // The currently-live single-use handoff server, if any. Kept so a second "Sync" tears down the
 // first (never leak a port/server) and so we can close it on quit.
 let activeServer = null;
@@ -1290,6 +1295,17 @@ app.whenReady().then(async () => {
     navigate: navigateAppView,
   });
 
+  // Desktop self-update poll (mechanism A). Keeps this Mac's own DB fresh from its connected message
+  // sources — incremental, cursor-based, cheap. Fires on launch/focus/wake + a ~20 min timer + a
+  // debounced chat.db-wal watcher, all serialized behind a single in-flight guard and the writeQueue
+  // mutex (so a pass can never race a full sync). The heavy Assistant "Discover" is deliberately NOT
+  // on this poll — it stays a manual action. Best-effort: a wiring failure never blocks launch.
+  try {
+    selfUpdatePoll = initSelfUpdatePoll({ appdb });
+  } catch (err) {
+    console.warn(`[self-update] init failed: ${describeError(err)}`);
+  }
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -1321,6 +1337,11 @@ app.on('before-quit', () => {
   if (desktopNudges) {
     desktopNudges.dispose();
     desktopNudges = null;
+  }
+  // Tear down the self-update poll's timers, chat.db-wal watcher, and focus/power listeners.
+  if (selfUpdatePoll) {
+    try { selfUpdatePoll.dispose(); } catch { /* best-effort */ }
+    selfUpdatePoll = null;
   }
   // Abort any in-flight Assistant scan/extraction so a half-run doesn't linger past quit (a completed
   // scan is already checkpointed to userData; an interrupted one is simply not resumed).
