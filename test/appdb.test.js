@@ -27,6 +27,9 @@ test('appdb: schema-complete on open (tables + migration-only columns)', async (
   assert.ok(tables.includes('people') && tables.includes('circles'), 'core tables exist');
   // mailing_address only exists as an ensureColumn migration (not in the CREATE TABLE) — must apply.
   assert.ok(peopleCols.includes('mailing_address'), 'migration-only column applied');
+  // circle_updated_at backs the last-write-wins circle merge — must exist so a synced move stamp
+  // round-trips and the desktop's own moves can carry a timestamp.
+  assert.ok(peopleCols.includes('circle_updated_at'), 'circle_updated_at column applied');
 });
 
 test('appdb: CRUD + transaction via the bridge ops', async () => {
@@ -154,6 +157,26 @@ test('appdb: readSnapshotJson emits the demote/tombstone fields so the anchor me
   assert.strictEqual(ada.hiddenAt, 111);
   assert.strictEqual(ada.restoredAt, 222);
   assert.strictEqual(tp.demotedAt, 555, 'touchpoint tombstone carried camelCase');
+});
+
+test('appdb: readSnapshotJson carries the circle_updated_at manual-move stamp (last-write-wins)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A person moved into a ring at a known time (the phone stamps circle_updated_at on every manual
+  // move). The desktop must carry it snake→camel so the app-view's merge resolves by recency.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,circle_locked,circle_updated_at) " +
+      "VALUES ('p1','Ada','A','inner','weekly','',0,0,1,1700000000000)",
+  });
+
+  const payload = JSON.parse(appdb.readSnapshotJson());
+  const ada = payload.people[0];
+
+  assert.strictEqual(ada.circleLocked, 1);
+  assert.strictEqual(ada.circleUpdatedAt, 1700000000000, 'manual-move stamp carried camelCase');
 });
 
 test('appdb: hydrateFromBytes preserves a tombstoned import touchpoint + demote stash', async () => {
