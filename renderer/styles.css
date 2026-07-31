@@ -52,7 +52,17 @@ body {
 /* ── Unified shell: one window, LEFT sidebar nav + the app view filling the region to its right ── */
 
 .sidenav {
-  flex: 0 0 auto;
+  /* OPTION-B TRANSPARENCY SPIKE (reversible): the rail is an OVERLAY pinned over the full-bleed
+     webview region (#views is now position:absolute inset:0 below), instead of a flex column that
+     reserves 188px to the LEFT of the board. This lets the app <webview> paint the circles board
+     UNDER the leftmost 188px so the rail's translucent backdrop-filter can (potentially) sample the
+     guest board pixels behind it. z-index keeps the rail above the webview. To revert: restore
+     `flex: 0 0 auto` (drop position/inset/z-index) here and the flex-row `#views` rule below. */
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 50;
   width: 188px;
   display: flex;
   flex-direction: column;
@@ -152,8 +162,12 @@ body {
 }
 
 #views {
-  position: relative;
-  flex: 1 1 auto;
+  /* OPTION-B TRANSPARENCY SPIKE (reversible): span the FULL window (x=0 to the right edge) instead
+     of flexing into the region to the RIGHT of the rail. The app <webview> inside now paints edge to
+     edge — including the leftmost 188px UNDER the .sidenav overlay above. To revert: restore
+     `position: relative; flex: 1 1 auto;` and drop the absolute inset. */
+  position: absolute;
+  inset: 0;
   min-width: 0;
   min-height: 0;
 }
