@@ -1728,20 +1728,28 @@ body {
 }
 
 /* Review results flow into TWO columns on the full-width Assistant page (was a single stacked
-   column). auto-fit + a min track width keeps it responsive: two equal columns at typical desktop
-   widths, collapsing to a single column when the content region gets too narrow for two readable
-   cards. align-items:start so a taller card never stretches its shorter neighbour. Card internals
-   (expand/collapse, relationship dropdown, apply controls) are untouched — only the list track. */
+   column). CSS multi-column (masonry / waterfall) packing: each card flows top-to-bottom into the
+   next available column position, so a tall card (e.g. a contact with many name matches) no longer
+   forces a block of empty whitespace under its shorter row neighbour — the previous grid aligned
+   cards on rows. `columns` sets two columns while keeping a min readable width, collapsing to a
+   single column when the content region gets too narrow. Vertical spacing between cards is the
+   card's own margin-bottom (multi-column has no row gap), so gap moves onto .assistant-contact.
+   Card internals (expand/collapse, relationship dropdown, apply controls) are untouched. New cards
+   are appended via replaceChildren in renderer.js and reflow into the columns automatically. */
 .assistant-review-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-  align-items: start;
-  gap: var(--space-md);
+  columns: 2 340px;
+  column-gap: var(--space-md);
   margin-top: var(--space-sm);
 }
 
-/* One card per contact (matched person or raw handle). */
+/* One card per contact (matched person or raw handle). break-inside:avoid keeps a card whole within
+   a single column (never split across the column break); margin-bottom is the inter-card vertical
+   gap and width:100% makes each card fill its column. */
 .assistant-contact {
+  break-inside: avoid;
+  -webkit-column-break-inside: avoid;
+  width: 100%;
+  margin-bottom: var(--space-md);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-sm);
   padding: var(--space-md);
