@@ -430,6 +430,12 @@ let syncAdvertisement = null;
 // `closeReusableSyncServer()` (on quit) ends it. SECURITY TRADEOFF (at the user's explicit request):
 // this drops the single-use posture for reusability — it remains loopback/LAN-bound + token-authed.
 let reusableSyncServer = null;
+// The live Bonjour/mDNS advertisement paired with the ALWAYS-ON reusable sync server. Kept SEPARATE
+// from `syncAdvertisement` (single-use mirror) so tearing down a mirror advert never stops the
+// reusable one, and so a paired phone's call-home can rediscover this Mac's REAL address + the
+// reusable server's ACTUAL (ephemeral) bound port after any desktop restart. Best-effort (see
+// lib/mdnsAdvertise): a publish failure never blocks the server. Torn down with the reusable server.
+let reusableSyncAdvertisement = null;
 // The stable session token baked into the reusable QR, persisted under userData so reopening the panel
 // (and app restarts) reuse the SAME token rather than minting a fresh one each time. Read/created
 // lazily on first use — reading/writing our OWN userData file needs no macOS permission (no TCC "App
@@ -466,8 +472,9 @@ function getReusableSyncToken() {
   return reusableSyncToken;
 }
 
-/** Tear down the reusable Sync-devices server (idempotent; called on quit). */
+/** Tear down the reusable Sync-devices server + its mDNS advertisement (idempotent; called on quit). */
 function closeReusableSyncServer() {
+  stopReusableSyncAdvertisement();
   if (reusableSyncServer) {
     try {
       reusableSyncServer.stop();
@@ -490,13 +497,17 @@ function closeReusableSyncServer() {
  *
  * Permission-free: it serves only Dunbar's own DB (appdb.exportBytes / readSnapshotJson) + LAN coords
  * + the persisted token — no Full Disk Access, no other-app data, no macOS "App Data" TCC prompt, and
- * no boot/panel-open source probe. mDNS is intentionally NOT advertised here (that stays paired with
- * the single-use `fullDbMirrorServer`); the QR's baked-in host/`hosts=` list carries the LAN coords.
+ * no boot/panel-open source probe. It ALSO advertises itself over mDNS (`_dunbarsync._tcp`, TXT
+ * `token`) via `startReusableSyncAdvertisement`, so a paired phone's call-home can rediscover this
+ * Mac's REAL address + the server's ACTUAL (ephemeral) bound port after a desktop restart — the QR's
+ * baked-in host/`hosts=` list only helps for a fresh scan, not for a phone that stored a now-stale port.
  *
  * SECURITY TRADEOFF (at the user's explicit request): a reusable QR is a longer-lived LAN bearer
- * credential granting a full-DB pull — it does not expire per-scan like the old single-use overlay
- * code did. It remains loopback/LAN-bound + token-authed and is not mDNS-broadcast, which keeps the
- * blast radius to a token holder already on the same LAN.
+ * credential granting a full-DB pull — it does not expire per-scan like the old single-use overlay code
+ * did, and (with serve-at-boot + mDNS advertise) it is now an always-on, mDNS-discoverable LAN service.
+ * It remains loopback/LAN-bound + token-authed — the phone's discovery only accepts an advert whose TXT
+ * `token` matches the token it stored at pairing — so the blast radius stays a token holder already on
+ * the same LAN.
  */
 async function ensureReusableSyncServer() {
   if (!reusableSyncServer) {
@@ -516,11 +527,15 @@ async function ensureReusableSyncServer() {
       `[sync] reusable sync server listening on ${reusableSyncServer.host || '(no-lan)'}:${reusableSyncServer.port} token=${tokenTag(reusableSyncServer.token)}`,
     );
     logSyncIdentity('reusable-sync');
-    // A reusable session only ends on stop() (quit) — but if it ever does, drop the stale reference so
-    // the next open starts a fresh one.
+    // Advertise the reusable server over mDNS with its ACTUAL bound port + persisted token so the paired
+    // phone's call-home can rediscover it after any restart (the ephemeral port always changes).
+    startReusableSyncAdvertisement(reusableSyncServer);
+    // A reusable session only ends on stop() (quit) — but if it ever does, drop the stale reference and
+    // its now-orphaned mDNS advert so the next open starts (and re-advertises) a fresh one.
     reusableSyncServer.done
       .then(() => {
         reusableSyncServer = null;
+        stopReusableSyncAdvertisement();
       })
       .catch(() => {});
   }
@@ -812,6 +827,51 @@ function startSyncAdvertisement(started) {
     );
   } else {
     console.log(`[sync] mDNS advertising _dunbarsync._tcp on port ${started.port}`);
+  }
+}
+
+/** Stop the reusable server's mDNS advertisement (idempotent, best-effort). */
+function stopReusableSyncAdvertisement() {
+  if (reusableSyncAdvertisement) {
+    try {
+      reusableSyncAdvertisement.stop();
+    } catch {
+      // advertiser already torn down / never published
+    }
+    reusableSyncAdvertisement = null;
+  }
+}
+
+/**
+ * Advertise the ALWAYS-ON reusable sync server over mDNS (`_dunbarsync._tcp`) so a paired phone's
+ * call-home can rediscover this Mac after any desktop restart. The advert MUST carry the reusable
+ * server's ACTUAL bound `port` (ephemeral, changes each launch) and its persisted `token` in the TXT
+ * record: the phone's discovery (`pickSyncService` → `serviceTokenMatches` in dunbar-app's
+ * full-db-wire) only accepts an advert whose TXT `token` equals the token it stored at pairing, so this
+ * is what lets it resolve the current host:port instead of the stale one baked into the QR. Uses a
+ * SEPARATE handle from the single-use mirror advert so their lifecycles never stomp each other.
+ * Best-effort; a publish failure is logged and never blocks the server.
+ */
+function startReusableSyncAdvertisement(started) {
+  stopReusableSyncAdvertisement();
+  reusableSyncAdvertisement = mdns.advertiseSyncService({ port: started.port, token: started.token });
+  if (reusableSyncAdvertisement && reusableSyncAdvertisement.error) {
+    console.warn(
+      '[sync] reusable mDNS advertising unavailable; QR/deep-link only:',
+      reusableSyncAdvertisement.error.message,
+    );
+    return;
+  }
+  const svc = reusableSyncAdvertisement && reusableSyncAdvertisement.service;
+  if (svc && typeof svc.on === 'function') {
+    svc.on('up', () =>
+      console.log(`[sync] reusable mDNS advertised _dunbarsync._tcp on port ${started.port}`),
+    );
+    svc.on('error', (err) =>
+      console.warn('[sync] reusable mDNS publish error:', err && err.message ? err.message : err),
+    );
+  } else {
+    console.log(`[sync] reusable mDNS advertising _dunbarsync._tcp on port ${started.port}`);
   }
 }
 
@@ -1304,6 +1364,18 @@ app.whenReady().then(async () => {
     selfUpdatePoll = initSelfUpdatePoll({ appdb });
   } catch (err) {
     console.warn(`[self-update] init failed: ${describeError(err)}`);
+  }
+
+  // Serve-at-boot: bring up the ALWAYS-ON reusable sync server (+ its mDNS advert, wired inside
+  // ensureReusableSyncServer) now — not only while a Sync/Connect panel is open — so a paired phone's
+  // call-home can reach this Mac's snapshot on ANY app open and rediscover the ephemeral port after a
+  // restart. Idempotent: ensureReusableSyncServer() reuses an already-running server, so opening a
+  // panel later won't start a second one. Best-effort: a start failure is logged and never blocks
+  // launch (mirrors the other boot steps).
+  try {
+    await ensureReusableSyncServer();
+  } catch (err) {
+    console.warn(`[sync] reusable serve-at-boot failed: ${describeError(err)}`);
   }
 
   app.on('activate', () => {
@@ -1971,8 +2043,8 @@ ipcMain.handle('mirror-full-db-to-phone', async () => {
 // reopen. So ONE code supports MANY phone scans/converges, and closing + reopening the overlay never
 // invalidates a previously-shown code (the server is not torn down on overlay close — see
 // `sync-devices-stop`). The closed-loop converge (each scan → runDesktopConverge → progress/toast/
-// backup) fires for every scan against the still-live token. Consistent with the reusable server's
-// posture, this path does NOT advertise mDNS (the QR's baked-in `hosts=` list carries the LAN coords).
+// backup) fires for every scan against the still-live token. The reusable server also advertises over
+// mDNS (started inside `ensureReusableSyncServer`) so a paired phone's call-home can rediscover it.
 ipcMain.handle('sync-devices-serve', async () => {
   const started = await ensureReusableSyncServer();
   return reusableSyncQrPayload(started);
