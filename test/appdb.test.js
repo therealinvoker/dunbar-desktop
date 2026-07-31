@@ -501,6 +501,43 @@ test('appdb: shared-circle tables round-trip inserts against the mirrored DDL', 
   assert.strictEqual(contribution.deleted, 0, 'contribution deleted defaults to 0');
 });
 
+test('appdb: createSchema rewrites legacy contribution ids to the circle-scoped form (Case B), idempotently', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A legacy row keyed `${contributorId}:${localContribId}` (pre-Case-B) and a row already migrated
+  // to `${sharedCircleId}:${contributorId}:${localContribId}`. The one-time SCOPE migration in
+  // createSchema must prefix the legacy row with its circle and leave the already-scoped row alone.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_contributions (id,shared_circle_id,contributor_id,name,updated_at) VALUES " +
+      "('m1:local-1','sc1','m1','Ada Lovelace',0)," +
+      "('sc2:m2:local-2','sc2','m2','Grace Hopper',0)",
+  });
+
+  // createSchema runs on every open/hydrate; re-run it via the full-sync hydrate path.
+  appdb.hydrateFromBytes(appdb.exportBytes());
+
+  const ids = appdb
+    .handle({ op: 'all', sql: 'SELECT id FROM shared_circle_contributions ORDER BY id' })
+    .rows.map((r) => r.id);
+
+  assert.deepStrictEqual(
+    ids,
+    ['sc1:m1:local-1', 'sc2:m2:local-2'],
+    'legacy id gets its circle prefix; already-scoped id is untouched',
+  );
+
+  // Idempotent: hydrating again must not double-prefix (e.g. 'sc1:sc1:m1:local-1').
+  appdb.hydrateFromBytes(appdb.exportBytes());
+  const idsAfterSecondRun = appdb
+    .handle({ op: 'all', sql: 'SELECT id FROM shared_circle_contributions ORDER BY id' })
+    .rows.map((r) => r.id);
+
+  assert.deepStrictEqual(idsAfterSecondRun, ['sc1:m1:local-1', 'sc2:m2:local-2'], 're-running the migration is a no-op');
+});
+
 test('appdb: source_cursors is desktop-local (present in schema, absent from the sync envelope)', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
