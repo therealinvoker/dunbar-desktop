@@ -162,6 +162,14 @@ contextBridge.exposeInMainWorld('dunbar', {
   /** Read this Mac's Contacts (AddressBook) as importable people → { csv, count }. */
   importContacts: () => ipcRenderer.invoke('import-contacts'),
 
+  /**
+   * Import a LinkedIn data EXPORT: opens a file dialog for the `.zip` (or a bare Connections.csv),
+   * parses it locally, creates/enriches contacts via the write bridge and records the 1:1 message
+   * history as interaction touchpoints → { created, enriched, skippedConnections, interactionsAdded,
+   * messagesUnmatched, connections, messages } | { canceled:true } | { error }. Never rejects.
+   */
+  linkedinImport: () => ipcRenderer.invoke('linkedin-import'),
+
   /** IMAP provider presets (host/port/secure only, no credentials) → { gmail, icloud, outlook }. */
   emailPresets: () => ipcRenderer.invoke('email-presets'),
 

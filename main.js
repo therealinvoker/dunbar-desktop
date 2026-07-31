@@ -45,6 +45,7 @@ const dbServe = require('./lib/dbServe');
 const mdns = require('./lib/mdnsAdvertise');
 const { initDesktopNudges } = require('./lib/notifications');
 const { initSelfUpdatePoll } = require('./lib/selfUpdatePoll');
+const linkedinImport = require('./lib/linkedinImport');
 const syncNotify = require('./lib/syncNotify');
 const mcpServer = require('./lib/mcpServer');
 const mcpClientConfig = require('./lib/mcpClientConfig');
@@ -1765,6 +1766,44 @@ ipcMain.handle('pick-archive', async (_event, platform) => {
   // `format` is 'html' for Meta's default export → the renderer shows a non-blocking "JSON is more
   // reliable" note. JSON picks carry no warning.
   return { canceled: false, count: contacts.length, path: archivePath, format };
+});
+
+// LinkedIn import (via the user's own data EXPORT — see lib/linkedinImport.js). Open a file dialog for
+// the downloaded `.zip` (or a bare Connections.csv), parse it locally, and run the full import:
+//   • Part A — CONNECTIONS become contacts through the SAME app-view write bridge friends use
+//     (mcpWriteBridge.forwardWrite → __dunbarCreateFriend / __dunbarUpdateFriend), idempotent by a
+//     per-connection fingerprint marker in appdb so a re-import doesn't duplicate/re-append.
+//   • Part B — the full MESSAGE history becomes 1:1 INTERACTION touchpoints written straight to appdb
+//     with deterministic ids (never storing the message body), batched under the writeQueue mutex.
+// Returns a SUMMARY { created, enriched, skippedConnections, interactionsAdded, messagesUnmatched }
+// (plus connections/messages totals) for the renderer to display. Never throws — a parse/read failure
+// comes back as { error } so the UI can surface a clean message.
+ipcMain.handle('linkedin-import', async () => {
+  const picked = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose your LinkedIn data export',
+    properties: ['openFile'],
+    filters: [{ name: 'LinkedIn export (.zip or Connections.csv)', extensions: ['zip', 'csv'] }],
+  });
+  if (picked.canceled || picked.filePaths.length === 0) return { canceled: true };
+  const archivePath = picked.filePaths[0];
+  try {
+    const archive = linkedinImport.loadArchive(archivePath);
+    if (!archive.connectionsText && !archive.messagesText) {
+      return { error: 'No Connections.csv or messages.csv found in that file. Choose the larger LinkedIn archive.' };
+    }
+    const summary = await linkedinImport.runLinkedinImport({
+      archive,
+      appdb,
+      // Connection writes go through the SAME app-view bridge friends use (already serialized under
+      // the writeQueue mutex — the orchestrator must NOT re-wrap it in runExclusive).
+      forwardWrite: (op, input) => mcpWriteBridge.forwardWrite(op, input),
+      runExclusive,
+      log: (msg) => console.log(msg),
+    });
+    return { ...summary, canceled: false };
+  } catch (err) {
+    return { error: err && err.message ? err.message : String(err) };
+  }
 });
 
 // The hosted Dunbar CSV template (columns: name, email, phone, birthday, mailing address, notes).
