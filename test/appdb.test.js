@@ -22,6 +22,7 @@ test('appdb: schema-complete on open (tables + migration-only columns)', async (
     .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
     .rows.map((r) => r.name);
   const peopleCols = appdb.handle({ op: 'all', sql: 'PRAGMA table_info(people)' }).rows.map((r) => r.name);
+  const circleCols = appdb.handle({ op: 'all', sql: 'PRAGMA table_info(circles)' }).rows.map((r) => r.name);
 
   assert.ok(tables.includes('touchpoints'), 'touchpoints table exists');
   assert.ok(tables.includes('people') && tables.includes('circles'), 'core tables exist');
@@ -30,6 +31,11 @@ test('appdb: schema-complete on open (tables + migration-only columns)', async (
   // circle_updated_at backs the last-write-wins circle merge — must exist so a synced move stamp
   // round-trips and the desktop's own moves can carry a timestamp.
   assert.ok(peopleCols.includes('circle_updated_at'), 'circle_updated_at column applied');
+  // updated_at + deleted_at back the last-write-wins CIRCLE-REGISTRY merge (resolveCircleRegistry):
+  // updated_at stamps every circle edit; deleted_at is the soft-delete tombstone. Migration-only on
+  // the phone, so they must apply here or a synced circle's edit/delete can't round-trip the snapshot.
+  assert.ok(circleCols.includes('updated_at'), 'circles.updated_at column applied');
+  assert.ok(circleCols.includes('deleted_at'), 'circles.deleted_at column applied');
 });
 
 test('appdb: CRUD + transaction via the bridge ops', async () => {
@@ -177,6 +183,30 @@ test('appdb: readSnapshotJson carries the circle_updated_at manual-move stamp (l
 
   assert.strictEqual(ada.circleLocked, 1);
   assert.strictEqual(ada.circleUpdatedAt, 1700000000000, 'manual-move stamp carried camelCase');
+});
+
+test('appdb: readSnapshotJson carries the circle updated_at edit stamp + deleted_at tombstone (last-write-wins)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // An EDITED circle (updated_at stamped) and a SOFT-DELETED one (deleted_at tombstone). The desktop
+  // must carry both snake→camel so the app-view's resolveCircleRegistry resolves by recency and the
+  // tombstone survives instead of the union resurrecting the deleted circle.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO circles (key,label,short_label,position,cadence_days,created_at,updated_at,deleted_at) VALUES " +
+      "('friends','Close Friends','CloseFri',1,30,1000,1700000000000,NULL)," +
+      "('work','Work','Work',2,30,1000,1700000000000,1700000009999)",
+  });
+
+  const payload = JSON.parse(appdb.readSnapshotJson());
+  const byKey = Object.fromEntries(payload.circles.map((c) => [c.key, c]));
+
+  assert.strictEqual(byKey.friends.updatedAt, 1700000000000, 'edit stamp carried camelCase');
+  assert.strictEqual(byKey.friends.deletedAt, null, 'a live circle has no tombstone');
+  assert.strictEqual(byKey.work.updatedAt, 1700000000000, 'deleted circle keeps its edit stamp');
+  assert.strictEqual(byKey.work.deletedAt, 1700000009999, 'soft-delete tombstone carried camelCase');
 });
 
 test('appdb: hydrateFromBytes preserves a tombstoned import touchpoint + demote stash', async () => {
