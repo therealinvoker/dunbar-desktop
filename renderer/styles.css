@@ -18,6 +18,11 @@
    WINDOW_FROST_ALPHA (0.9) so the overlays and the main canvas frost to the same degree. */
 :root {
   --window-frost-pct: 90%; /* overlay panel/header backgrounds (via color-mix) */
+  /* OPTION-B TRANSPARENCY SPIKE: single source of truth for the overlaid left rail's width. The
+     rail (.sidenav) is an absolute overlay over the full-bleed webview; in-app views that would
+     otherwise sit under it (the Assistant chrome page) inset their content by this so nothing hides
+     behind the rail. Mirrors dunbar-app's DESKTOP_RAIL_WIDTH (188). */
+  --desktop-rail-width: 188px;
 }
 
 /* The `hidden` attribute is our single source of truth for show/hide across the chrome (renderer.js
@@ -63,7 +68,7 @@ body {
   top: 0;
   bottom: 0;
   z-index: 50;
-  width: 188px;
+  width: var(--desktop-rail-width);
   display: flex;
   flex-direction: column;
   gap: var(--space-lg);
@@ -1375,7 +1380,14 @@ body {
 #view-assistant.assistant-view {
   position: absolute;
   inset: 0;
-  z-index: 100;
+  /* OPTION-B FIX: the Assistant is an in-app PAGE (you leave it via the sidenav), so it must sit
+     BELOW the rail (z-index:50) exactly like #view-app — NOT above it. At the old z-index:100 this
+     absolutely-positioned, full-bleed page painted (and captured clicks) OVER the rail's left 188px,
+     so the rail vanished and its nav tabs were unreachable — the only way out of the Assistant. It
+     still needs to layer over the always-mounted #view-app (z-index:auto/0), so keep it positive but
+     under the rail. Request-info fronting still lifts #view-app to z-index:150 to paint the app
+     drawer over this page; the Connect/Sync overlays (100) and modals (200+) also still layer above. */
+  z-index: 10;
   display: flex;
   flex-direction: column;
   background: transparent;
@@ -1405,6 +1417,12 @@ body {
   max-width: none;
   margin: 0;
   padding: var(--space-lg) var(--space-xl) var(--space-xxxl);
+  /* OPTION-B FIX: the rail now overlays this page's left edge (see #view-assistant z-index above), so
+     inset the scrolling content past the rail (rail width + the normal page gutter) — the eyebrow,
+     "Assistant" title, and every panel clear the rail instead of hiding beneath it, matching how the
+     other views now clear the rail. The transparent .app-titlebar drag strip above stays full-bleed
+     (the rail is also a drag region, so its overlap is harmless). */
+  padding-left: calc(var(--desktop-rail-width) + var(--space-xl));
   /* Readable page surface = the SAME subtle window-frost the app <webview> paints (dunbar-app
      windowFrostBg — --window-frost-pct 90% of --c-bg over the vibrancy). So the Assistant content
      reads as the identical frosted material the Circles canvas does, over the same vibrancy the top
