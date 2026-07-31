@@ -138,6 +138,21 @@ Both `predist:mac` and `prepack:mac` run `version:sync` first, so every packaged
 verifies alignment. **Never hand-edit `package.json`'s version.** Full rationale (including the
 `electron-updater` monotonic-increase constraint): [`docs/versioning.md`](docs/versioning.md).
 
+### When to bump (OTA runtime vs desktop auto-update)
+
+Mobile OTA matches on **runtime version** (= `expo.version` at the last native build); `electron-updater`
+only notifies existing users on a **strictly increasing** version. These conflict between native builds:
+
+- **Don't bump `app.json` just to cut a desktop drop mid-cycle** — it changes the mobile OTA runtime and
+  strands devices on the current native build.
+- **Batch bumps to major native builds**, when a new mobile native build ALSO ships at the bumped version
+  and mobile + desktop re-align.
+- **Between native builds** a desktop-only fix ships as a fresh DMG at the **same** version (no
+  auto-notify for existing users; new downloads get it); a temporary app ↔ desktop mismatch is fine.
+
+See [`docs/versioning.md`](docs/versioning.md) ▸ "OTA runtime vs desktop auto-update" for the full policy
+and current snapshot.
+
 ## Embedding `../dunbar-app/dist`
 
 The embedded web UI is the Expo Web export of the sibling app:

@@ -45,6 +45,33 @@ To advance the line, **bump `dunbar-app/app.json` `expo.version`** (the single s
 
 No other file should carry an independent version. Keep the number moving forward, never backward.
 
+## OTA runtime vs desktop auto-update (why we batch bumps to native builds)
+
+Two update mechanisms read the shared version differently, and they conflict *between* native builds:
+
+- **Mobile OTA (EAS Update)** matches on **runtime version**, which equals `app.json`'s `expo.version`
+  *at the time of the last NATIVE build*. Bumping `expo.version` changes the OTA runtime and **strands
+  devices on the current native build** — they stop receiving OTAs until a new native build ships at
+  the bumped version.
+- **Desktop auto-update (`electron-updater`)** only notifies existing users when it sees a **strictly
+  increasing** version. So a desktop release that must reach existing users via auto-update needs a bump.
+
+**Policy:** do **not** bump `app.json` just to cut a desktop update mid-cycle — it would break mobile
+OTA delivery to the current native build. Batch version bumps to **major native builds**, when a new
+mobile native build ALSO ships at the bumped version and everything re-aligns.
+
+- **Between native builds:** ship JS-only changes to mobile via OTA at the **current** runtime, and (if
+  needed) to desktop via a fresh DMG at the **same** version — accepting that `electron-updater` won't
+  auto-notify existing desktop users until the next bumped release (new downloads still get the latest
+  DMG). A temporary app/desktop version **mismatch is acceptable** in this window.
+- **At each major native build:** bump `dunbar-app/app.json` `expo.version`, rebuild + resubmit the
+  mobile native app, and cut a matching desktop release (new DMG + R2 upload) — re-syncing versions.
+
+**Snapshot (2026-07-31):** mobile TestFlight build 34 and the last desktop release are both at `1.3.1`;
+multiple JS-only fixes have since shipped to mobile via OTA at runtime `1.3.1`. The next planned SYNC
+version is `1.3.2`, applied at the next major native build (bump `app.json`, new native mobile build,
+matching desktop `1.3.2` release + R2 upload).
+
 ## Where the version shows up
 
 The **mobile footer displays this version dynamically** via `expo-constants`
