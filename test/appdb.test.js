@@ -552,6 +552,47 @@ test('appdb: recordDerivedTouchpoint inserts idempotently + advances the real co
   assert.strictEqual(anchorAfterOlder, 5000);
 });
 
+test('appdb: contact_fingerprints is desktop-local (present in schema, absent from the sync envelope)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const tables = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
+    .rows.map((r) => r.name);
+  const payload = JSON.parse(appdb.readSnapshotJson());
+
+  assert.ok(tables.includes('contact_fingerprints'), 'contact_fingerprints table exists');
+  // It backs the desktop Contacts self-update change detection only — never rides the device sync.
+  assert.ok(!('contactFingerprints' in payload), 'contact_fingerprints is excluded from the sync envelope');
+});
+
+test('appdb: contact fingerprint set/list upsert by contact_key + bulk seed', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Empty on first run — this is the poll's first-run signal.
+  const initial = appdb.listContactFingerprints();
+
+  assert.deepStrictEqual(initial, []);
+
+  appdb.setContactFingerprint('db#1', 'cf_aaa');
+  // Upsert (ON CONFLICT) replaces rather than duplicating the key.
+  appdb.setContactFingerprint('db#1', 'cf_bbb');
+  const written = appdb.setContactFingerprints([
+    { contactKey: 'db#2', fingerprint: 'cf_ccc' },
+    { contactKey: 'db#3', fingerprint: 'cf_ddd' },
+    { contactKey: '', fingerprint: 'skip-me' }, // blank key is skipped
+  ]);
+  const rows = appdb.listContactFingerprints();
+  const byKey = Object.fromEntries(rows.map((r) => [r.contact_key, r.fingerprint]));
+
+  assert.strictEqual(written, 2, 'bulk write skips the blank-key entry');
+  assert.strictEqual(rows.length, 3);
+  assert.strictEqual(byKey['db#1'], 'cf_bbb', 'single upsert replaces the prior fingerprint');
+  assert.strictEqual(byKey['db#2'], 'cf_ccc');
+  assert.strictEqual(byKey['db#3'], 'cf_ddd');
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
