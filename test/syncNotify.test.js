@@ -50,7 +50,7 @@ test('buildSyncSuccess reports what the sync CHANGED, singular and plural', () =
     { people: 4216, circles: 8, touchpoints: 5442 },
   );
 
-  assert.strictEqual(one.title, 'Synced with your phone');
+  assert.strictEqual(one.title, 'Paired with your phone');
   assert.strictEqual(one.body, '1 person added · 1 new touchpoint');
   assert.strictEqual(many.body, '2 people added · 300 new touchpoints');
 });
@@ -91,7 +91,7 @@ test('buildSyncSuccess says "Already up to date" when NOTHING changed', () => {
   const lonely = syncNotify.buildSyncSuccess({ people: 1 }, { people: 1 });
   const empty = syncNotify.buildSyncSuccess({ people: 0 }, { people: 0 });
 
-  assert.strictEqual(title, 'Synced with your phone');
+  assert.strictEqual(title, 'Paired with your phone');
   // The people total stays as a sanity check that the sync really did read a populated database.
   assert.strictEqual(body, 'Already up to date · 4,213 people');
   assert.strictEqual(lonely.body, 'Already up to date · 1 person');
@@ -119,15 +119,15 @@ test('buildSyncSuccess tolerates missing before (fresh/zero counts)', () => {
   assert.strictEqual(body, '12 people added · 5 circles added');
 });
 
-test('buildSyncSuccess says "Circles synced" when only circle assignments moved (no count delta)', () => {
+test('buildSyncSuccess says "Circles updated" when only circle assignments moved (no count delta)', () => {
   const { title, body } = syncNotify.buildSyncSuccess(
     { people: 4216, circles: 8, touchpoints: 5142 },
     { people: 4216, circles: 8, touchpoints: 5142 },
     { circlesChanged: true },
   );
 
-  assert.strictEqual(title, 'Synced with your phone');
-  assert.strictEqual(body, 'Circles synced');
+  assert.strictEqual(title, 'Paired with your phone');
+  assert.strictEqual(body, 'Circles updated');
 });
 
 test('buildSyncSuccess keeps "Already up to date" when nothing (not even circles) changed', () => {
@@ -156,7 +156,7 @@ test('buildSyncSuccess: counts LEAD — a real delta is reported even when circl
     { people: 4217, circles: 8, touchpoints: 5442 },
   );
 
-  // The count delta wins outright; "Circles synced" is suppressed (the whole-DB circle signal is
+  // The count delta wins outright; "Circles updated" is suppressed (the whole-DB circle signal is
   // ambiguous once membership changed), so both read the same delta copy.
   assert.strictEqual(both.body, '1 person added · 300 new touchpoints');
   assert.strictEqual(deltaOnly.body, both.body);
@@ -171,9 +171,9 @@ test('buildSyncSuccessMessage threads circlesChanged into the composed message b
   );
 
   assert.strictEqual(circlesOnly.kind, 'success');
-  assert.strictEqual(circlesOnly.title, 'Synced with your phone');
-  assert.strictEqual(circlesOnly.body, 'Circles synced');
-  assert.strictEqual(circlesOnly.text, 'Circles synced');
+  assert.strictEqual(circlesOnly.title, 'Paired with your phone');
+  assert.strictEqual(circlesOnly.body, 'Circles updated');
+  assert.strictEqual(circlesOnly.text, 'Circles updated');
   assert.deepStrictEqual(circlesOnly.details, []);
 });
 
@@ -247,26 +247,26 @@ test('classifySyncFailure maps each failure mode to a distinct actionable reason
   assert.match(expired, /expired/i);
   assert.match(unreachable, /same Wi-Fi/i);
   assert.match(byCode, /same Wi-Fi/i);
-  assert.match(generic, /interrupted the sync/i);
+  assert.match(generic, /interrupted pairing/i);
 });
 
 test('buildSyncFailure wraps the reason with a clear title', () => {
   const { title, body } = syncNotify.buildSyncFailure(new Error('Timed out fetching the database from your phone. Try again.'));
 
-  assert.strictEqual(title, "Sync didn't finish");
+  assert.strictEqual(title, "Pairing didn't finish");
   assert.match(body, /timed out/i);
 });
 
 test('composeSyncMessage normalizes the payload every channel renders', () => {
   const message = syncNotify.composeSyncMessage({
     kind: 'success',
-    title: 'Synced with your phone',
+    title: 'Paired with your phone',
     body: '1 person added · 300 new touchpoints',
   });
 
   assert.deepStrictEqual(message, {
     kind: 'success',
-    title: 'Synced with your phone',
+    title: 'Paired with your phone',
     body: '1 person added · 300 new touchpoints',
     details: [],
     text: '1 person added · 300 new touchpoints',
@@ -276,7 +276,7 @@ test('composeSyncMessage normalizes the payload every channel renders', () => {
 
 test('composeSyncMessage carries caller-supplied detail lines and flattens them into `text`', () => {
   const { details, text } = syncNotify.composeSyncMessage({
-    title: 'Synced with your phone',
+    title: 'Paired with your phone',
     body: '1 person added · 300 new touchpoints',
     details: ['12 people joined a circle', '2 circle conflicts kept as they were'],
   });
@@ -317,7 +317,7 @@ test('buildSyncSuccessMessage wraps the counts headline and appends detail lines
   );
 
   assert.strictEqual(kind, 'success');
-  assert.strictEqual(title, 'Synced with your phone');
+  assert.strictEqual(title, 'Paired with your phone');
   assert.strictEqual(body, '3,333 people added · 140 new touchpoints');
   assert.deepStrictEqual(details, ['12 people joined a circle']);
   assert.strictEqual(text, '3,333 people added · 140 new touchpoints · 12 people joined a circle');
@@ -329,7 +329,7 @@ test('buildSyncFailureMessage wraps the actionable reason as a persistent error 
   );
 
   assert.strictEqual(kind, 'error');
-  assert.strictEqual(title, "Sync didn't finish");
+  assert.strictEqual(title, "Pairing didn't finish");
   assert.match(body, /timed out/i);
   assert.strictEqual(dismissAfterMs, 0);
 });

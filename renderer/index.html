@@ -188,7 +188,7 @@
            phone scans and across reopening this panel. Permission-free — it serves only THIS Mac's own
            Dunbar data + LAN coords + a token, so it never fires the macOS "App Data" (TCC) prompt. -->
       <section class="panel">
-        <h2>Sync with your phone</h2>
+        <h2>Pair with your phone</h2>
         <p class="panel-intro">
           Scan this code with your phone’s Camera to combine both devices — new contacts on either
           device appear on both. Nothing is deleted or duplicated. The code stays ready, so you can
@@ -197,7 +197,7 @@
         <span id="connect-sync-status" class="status" role="status" aria-live="polite"></span>
         <section id="connect-handoff" class="handoff" hidden>
           <p class="hint scan-instruction">Scan this code with your phone’s camera.</p>
-          <img id="connect-qr" class="qr" alt="QR code the phone scans to sync devices" />
+          <img id="connect-qr" class="qr" alt="QR code the phone scans to pair devices" />
           <p id="connect-no-lan" class="hint warn-text" hidden>
             No Wi-Fi/LAN address found — connect to Wi-Fi and try again.
           </p>
@@ -261,9 +261,9 @@
            the phone SCANS it. A paste-link fallback covers the reverse direction (the phone shows a
            link, the Mac pastes it). Layered over the app view; dismiss returns to it. -->
       <div id="sync-overlay" class="overlay" hidden>
-        <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Sync devices">
+        <aside class="overlay-panel" role="dialog" aria-modal="true" aria-label="Pair devices">
           <header class="overlay-header">
-            <h2 class="overlay-title">Sync devices</h2>
+            <h2 class="overlay-title">Pair devices</h2>
             <button id="close-sync" class="icon-btn" type="button" aria-label="Back to app">✕</button>
           </header>
           <div class="overlay-body">
@@ -274,7 +274,7 @@
                    flipped by prefers-color-scheme), so the panel tracks light/dark exactly like the left nav
                    and toasts — no hardcoded colors. -->
               <section class="panel sync-card">
-                <h2>Sync devices</h2>
+                <h2>Pair devices</h2>
                 <!-- Direction-accurate copy: the MAC displays the code, the PHONE scans it. This is the
                      SINGLE scan instruction for the panel — the old standalone "Scan this code with your
                      phone's camera." line that used to sit above the QR was redundant and has been removed. -->
@@ -306,13 +306,13 @@
                     <span id="sync-progress-label" class="progress-label"></span>
                   </div>
                   <section id="handoff" class="handoff" hidden>
-                    <img id="qr" class="qr" alt="QR code linking to the one-time sync URL" />
+                    <img id="qr" class="qr" alt="QR code linking to the one-time pairing URL" />
                     <p id="no-lan" class="hint warn-text" hidden>
                       No Wi-Fi/LAN address found — connect to Wi-Fi and try again.
                     </p>
                   </section>
                   <p id="sync-error" class="hint warn-text sync-error" hidden>
-                    <span id="sync-error-text">Couldn’t start syncing this Mac.</span>
+                    <span id="sync-error-text">Couldn’t start pairing this Mac.</span>
                     <button id="sync-retry" class="btn small secondary" type="button">Try again</button>
                   </p>
                 </div>
@@ -330,7 +330,7 @@
                 <details class="sync-fallback">
                   <summary>No camera?</summary>
                   <p class="panel-intro">
-                    On your phone, open Settings ▸ Sync devices, copy the link, and paste it here.
+                    On your phone, open Settings ▸ Pair devices, copy the link, and paste it here.
                   </p>
                   <div class="fulldb-row">
                     <input
@@ -341,7 +341,7 @@
                       spellcheck="false"
                       placeholder="dunbar://import?…&amp;mode=syncdevices"
                     />
-                    <button id="sync-paste-submit" class="btn secondary" type="button">Sync</button>
+                    <button id="sync-paste-submit" class="btn secondary" type="button">Pair</button>
                   </div>
                   <span id="sync-paste-status" class="status" role="status" aria-live="polite"></span>
                 </details>

@@ -465,7 +465,7 @@ function updateSyncProgressToast(progress) {
   showToast({
     kind: 'success',
     key: 'sync',
-    title: 'Syncing with your phone',
+    title: 'Pairing with your phone',
     progressBar: true,
     progress,
     dismissAfterMs: 0,
@@ -2632,7 +2632,7 @@ async function onSyncPaste() {
   const link = els.syncPasteInput.value.trim();
   if (!link) {
     els.syncPasteStatus.textContent =
-      'Paste the link your phone shows under Settings ▸ Sync devices.';
+      'Paste the link your phone shows under Settings ▸ Pair devices.';
     return;
   }
   if (!appWebview || !appWebviewReady) {
@@ -2646,7 +2646,7 @@ async function onSyncPaste() {
     const stats = await syncDevicesIntoApp(snapshotJson);
     if (!stats) {
       els.syncPasteStatus.textContent =
-        'The app view sync bridge wasn’t ready — try again in a moment.';
+        'The app view pairing bridge wasn’t ready — try again in a moment.';
       return;
     }
     els.syncPasteStatus.textContent = 'Combining… bringing your phone to match.';
@@ -2658,12 +2658,12 @@ async function onSyncPaste() {
     if (converge && converge.ok) {
       els.syncPasteStatus.textContent = `Both devices combined ✓ — ${people} people, ${added} new. Refreshing…`;
     } else {
-      els.syncPasteStatus.textContent = `Combined on this Mac ✓ — ${people} people, ${added} new. Reopen Sync devices on your phone to finish bringing it to match.`;
+      els.syncPasteStatus.textContent = `Combined on this Mac ✓ — ${people} people, ${added} new. Reopen Pair devices on your phone to finish bringing it to match.`;
     }
     els.syncPasteInput.value = '';
     reloadAppView();
   } catch (err) {
-    els.syncPasteStatus.textContent = `Couldn’t sync from that link: ${err && err.message ? err.message : err}`;
+    els.syncPasteStatus.textContent = `Couldn’t pair from that link: ${err && err.message ? err.message : err}`;
   } finally {
     els.syncPasteSubmit.disabled = false;
   }
@@ -2833,7 +2833,7 @@ async function startSyncDevices({ force = false } = {}) {
     // Inline error state (with a Try again affordance) instead of a silently blank panel.
     syncSessionActive = false;
     els.handoff.hidden = true;
-    els.syncErrorText.textContent = `Couldn’t start syncing this Mac: ${err && err.message ? err.message : err}`;
+    els.syncErrorText.textContent = `Couldn’t start pairing this Mac: ${err && err.message ? err.message : err}`;
     els.syncError.hidden = false;
     els.syncDevicesStatus.textContent = '';
   } finally {
@@ -2856,7 +2856,7 @@ window.dunbar.onHandoffDone(({ reason }) => {
     // The overlay was closed (server torn down on purpose) — no user-facing message needed; the flag
     // reset above means the next open regenerates a fresh code.
   } else {
-    els.syncDevicesStatus.textContent = 'Phone code timed out — reopen Sync devices to make a new one.';
+    els.syncDevicesStatus.textContent = 'Phone code timed out — reopen Pair devices to make a new one.';
   }
 });
 
@@ -2923,15 +2923,15 @@ window.dunbar.onSyncDevicesConverged((data) => {
     // Plain-language, actionable reason (timeout / cut-off transfer / unreachable / expired) from main;
     // fall back to a generic line for older payloads that didn't carry `reason`/`message`.
     const reason =
-      (data && data.reason) || 'bringing it back to this Mac failed — reopen Sync devices to retry.';
-    showSyncToast((data && data.message) || { kind: 'error', title: 'Sync didn’t finish', body: reason });
+      (data && data.reason) || 'bringing it back to this Mac failed — reopen Pair devices to retry.';
+    showSyncToast((data && data.message) || { kind: 'error', title: 'Pairing didn’t finish', body: reason });
     // Overlay: the served QR died with the converge, so drop it and offer the retry the toast can't —
     // terse label only, since the toast is already explaining what went wrong.
     els.syncDevicesStatus.textContent = '';
     if (els.connectSyncStatus) els.connectSyncStatus.textContent = '';
     if (!els.syncOverlay.hidden) {
       els.handoff.hidden = true;
-      els.syncErrorText.textContent = 'Sync didn’t finish.';
+      els.syncErrorText.textContent = 'Pairing didn’t finish.';
       els.syncError.hidden = false;
     }
     return;
@@ -2940,7 +2940,7 @@ window.dunbar.onSyncDevicesConverged((data) => {
   // Prefer the composed message main built (headline + any extra summary lines); fall back to the
   // before→after summary, then the raw after-count, for payloads from an older main.
   const summary = (data && data.summary) || `${counts.people ?? ''} people here`;
-  showSyncToast((data && data.message) || { kind: 'success', title: 'Synced with your phone', body: summary });
+  showSyncToast((data && data.message) || { kind: 'success', title: 'Paired with your phone', body: summary });
   // The overlays keep PROGRESS only — the counts live in the toast. Clear it once the reload has had
   // time to land so a stale "Refreshing…" doesn't sit there forever.
   const refreshing = 'Refreshing the app view…';
