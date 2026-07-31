@@ -98,6 +98,25 @@ globalThis.__dunbarMessages = {
   },
 };
 
+// ── Shared-circle relay fetch bridge ─────────────────────────────────────────────────────────────
+// The app's shared-circle relay client (dunbar-app/src/lib/shared-circles/relay-client.ts) makes
+// HTTPS calls to the relay (thedunbar.app) to create circles + mint invites. Inside this <webview>
+// those go through Chromium's network stack; on a network running a TLS-inspection proxy, Chromium
+// rejects the proxy's re-signed cert and every relay call fails at TLS — so nothing ever persists and
+// the user sees "Couldn't create the invite". The MAIN process (plain Node) uses the system trust
+// store, so its fetch succeeds where the webview's does not (like curl/Node on the same machine).
+// The app's `relay-fetch.ts` picks this up on web (Platform.OS === 'web' && !!window.__dunbarRelayFetch)
+// and routes relay requests through here; main scopes it to the relay host so it can't be abused as a
+// general proxy. Always resolves with a serializable envelope (never rejects); a transport failure
+// comes back as status 0 + `error`, which the app maps to its normal best-effort failure.
+globalThis.__dunbarRelayFetch = function relayFetch(url, init) {
+  try {
+    return ipcRenderer.invoke('relay-fetch', { url: String(url), init: init || {} });
+  } catch (err) {
+    return Promise.resolve({ ok: false, status: 0, statusText: '', body: '', error: String(err) });
+  }
+};
+
 // ── External URL schemes (Text / Call / Email / Maps) ────────────────────────────────────────────
 // The app's "Text" action calls react-native-web's Linking.openURL('sms:…'), which dispatches via
 // `window.open(...)`. Our host embeds the app in a <webview> WITHOUT `allowpopups`, so Chromium drops

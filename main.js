@@ -52,6 +52,7 @@ const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const windowState = require('./lib/windowState');
 const { isMailComposeUrl } = require('./lib/mailCompose');
+const { performRelayFetch } = require('./lib/relayFetch');
 
 /** Where pre-hydrate phone snapshots live: ~/Library/Application Support/Dunbar/backups. */
 function phoneBackupDir() {
@@ -1757,6 +1758,19 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
     limit,
   });
 });
+
+// Shared-circle relay fetch, run in MAIN (plain Node, system trust store) on behalf of the embedded
+// app view. The app's relay client normally calls the relay (thedunbar.app) directly from the
+// <webview>, but Chromium's HTTPS is broken by a local TLS-inspection proxy that re-signs certs —
+// every create/invite fails at TLS and no circle ever persists. Node's fetch uses the OS trust store
+// and succeeds (like curl on the same machine), so we proxy the request here. The renderer reaches
+// this via `window.__dunbarRelayFetch(url, init)` (installed in preload-app.js).
+//
+// SECURITY: scoped to the relay host + HTTPS only (see lib/relayFetch.js), so this can't be used as a
+// general-purpose proxy out of the sandboxed app view. Always resolves (never throws) with a
+// serializable envelope; a transport failure comes back as `status: 0` + `error`, which the app maps
+// to its best-effort null.
+ipcMain.handle('relay-fetch', async (_event, req = {}) => performRelayFetch(req));
 
 // Provider presets (Gmail/iCloud/Outlook) for the Email connect form: host/port/secure only — never
 // any credential. Lets the renderer prefill the form while staying provider-agnostic.
