@@ -58,6 +58,16 @@ const CATALOG = [
       'date range to All time, then request.',
   },
   {
+    id: 'linkedin',
+    label: 'LinkedIn',
+    kind: 'linkedin',
+    steps:
+      'On LinkedIn: Settings ▸ Data privacy ▸ Get a copy of your data ▸ choose the larger archive ' +
+      '(so Connections, messages and Profile are all included), then Request archive. LinkedIn ' +
+      'emails you a .zip (often within minutes, up to ~24h). Download it, then pick it here — your ' +
+      'connections become contacts and your 1:1 message history fills in when you last talked.',
+  },
+  {
     id: 'spreadsheet',
     label: 'Spreadsheet',
     kind: 'spreadsheet',
@@ -89,6 +99,7 @@ const SOURCE_LOGOS = {
   contacts: { file: 'contacts.svg', color: '#C0714B' },
   instagram: { file: 'instagram.svg', color: '#E1306C' },
   facebook: { file: 'facebook.svg', color: '#1877F2' },
+  linkedin: { file: 'linkedin.svg', color: '#0A66C2' },
   spreadsheet: { file: 'googlesheets.svg', color: '#3F8E7D' },
   email: { file: 'gmail.svg', color: '#B5635A' },
 };
@@ -850,6 +861,72 @@ function renderEmailRow(li, checkbox, src) {
 }
 
 /**
+ * LinkedIn row — imports the user's downloaded LinkedIn data EXPORT (.zip or a bare Connections.csv).
+ * Unlike the batch sources it is SELF-CONTAINED: picking the file runs the whole import immediately
+ * (connections → contacts through the write bridge; the 1:1 message history → interaction touchpoints)
+ * and shows a result summary, so it is NOT folded into the "Import to Dunbar" batch. The row's own
+ * checkbox is therefore hidden/disabled (it never counts toward the batch). Not FDA-gated — it's a
+ * user-picked file. The last import's summary is remembered in `linkedinLastSummary` so it survives a
+ * renderSources() re-render.
+ */
+function renderLinkedinRow(li, checkbox, src) {
+  li.classList.add('archive');
+  // The LinkedIn import is action-driven (its own button), not part of the batch checkbox model.
+  checkbox.checked = false;
+  checkbox.disabled = true;
+  checkbox.hidden = true;
+
+  const s = linkedinLastSummary;
+  const badges = [
+    s
+      ? badge(`${s.created} added, ${s.enriched} enriched, ${s.interactionsAdded} interactions`, 'ok')
+      : badge('no import yet'),
+  ];
+  li.append(controlsGroup([button('Choose export…', 'secondary', onImportLinkedin)], badges));
+}
+
+// Remembered summary of the LAST LinkedIn import so the row's badge survives a renderSources re-render.
+let linkedinLastSummary = null;
+
+/**
+ * Import a LinkedIn data export: pick the .zip (or Connections.csv), parse + write in main, then show
+ * a summary and reload the app view so Circles/Today reflect the new contacts + interactions. The
+ * write bridge lives in the embedded app view, so it must be loaded first.
+ */
+async function onImportLinkedin() {
+  if (!appWebview || !appWebviewReady) {
+    els.status.textContent = 'The app view is still loading — try again in a moment.';
+    return;
+  }
+  els.status.textContent = 'Reading your LinkedIn export and importing into Dunbar…';
+  try {
+    const res = await window.dunbar.linkedinImport();
+    if (!res || res.canceled) {
+      els.status.textContent = '';
+      return;
+    }
+    if (res.error) {
+      els.status.textContent = `Couldn’t import that LinkedIn export: ${res.error}`;
+      return;
+    }
+    linkedinLastSummary = res;
+    els.counts.replaceChildren();
+    appendCountLine(`LinkedIn connections: ${res.created} added, ${res.enriched} enriched, ${res.skippedConnections} skipped`);
+    appendCountLine(`LinkedIn messages: ${res.interactionsAdded} interactions recorded, ${res.messagesUnmatched} unmatched`);
+    revealPostImport();
+    if (res.created || res.enriched || res.interactionsAdded) {
+      els.status.textContent = `LinkedIn imported ✓ — ${res.created} added, ${res.enriched} enriched, ${res.interactionsAdded} interactions. Refreshing…`;
+      reloadAppView();
+    } else {
+      els.status.textContent = 'LinkedIn imported ✓ — nothing new (already up to date).';
+    }
+    renderSources();
+  } catch (err) {
+    els.status.textContent = `Couldn’t import that LinkedIn export: ${err && err.message ? err.message : err}`;
+  }
+}
+
+/**
  * The Desktop sub-option inside the Calendar accordion: the EXISTING local macOS Calendar store
  * import. It's a real `db` source under the hood, so its checkbox keeps the canonical id
  * `src-calendar` + data-kind="db" and is rendered by the shared renderDbRow — meaning FDA-gating,
@@ -1012,6 +1089,7 @@ function renderSources() {
     else if (src.kind === 'contacts') renderContactsRow(li, checkbox, src);
     else if (src.kind === 'spreadsheet') renderSpreadsheetRow(li, checkbox, src);
     else if (src.kind === 'email') renderEmailRow(li, checkbox, src);
+    else if (src.kind === 'linkedin') renderLinkedinRow(li, checkbox, src);
     else renderDbRow(li, checkbox, src);
 
     els.sourceList.append(li);
