@@ -61,13 +61,21 @@ body {
      webview region (#views is now position:absolute inset:0 below), instead of a flex column that
      reserves 188px to the LEFT of the board. This lets the app <webview> paint the circles board
      UNDER the leftmost 188px so the rail's translucent backdrop-filter can (potentially) sample the
-     guest board pixels behind it. z-index keeps the rail above the webview. To revert: restore
-     `flex: 0 0 auto` (drop position/inset/z-index) here and the flex-row `#views` rule below. */
+     guest board pixels behind it. To revert: restore `flex: 0 0 auto` (drop position/inset/z-index)
+     here and the flex-row `#views` rule below.
+
+     z-index: the rail is persistent nav that must stay VISIBLE + clickable across the in-app pages
+     AND the full-page chrome sub-views reached from Settings (Connect & Sync, Sync devices — both
+     `.overlay` at z-index:100). So the rail sits ABOVE those (120) — a rail click closes any open
+     overlay (see renderer.js navtab handler) — while staying BELOW genuine top layers: the
+     request-info app-drawer fronting (#view-app z-index:150, an Assistant flow, left as-is) and the
+     toast region (z-index:400). Those overlays inset their content past the rail (see .overlay-panel /
+     .email-modal padding-left) so nothing hides beneath it. */
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  z-index: 50;
+  z-index: 120;
   width: var(--desktop-rail-width);
   display: flex;
   flex-direction: column;
@@ -316,6 +324,12 @@ body {
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
   -webkit-app-region: no-drag;
+  /* OPTION-B FIX: Connect & Sync / Sync devices are full-page sub-views reached from Settings, layered
+     over the full-bleed webview with the rail overlaid on their LEFT edge. The rail now paints ABOVE
+     them (z-index:120), so inset the panel's header + body past the rail so its title/✕ close/content
+     aren't hidden beneath it (box-sizing:border-box is global, so width:100% still fits). The frosted
+     panel background still fills the full width; the rail composites over its left strip. */
+  padding-left: var(--desktop-rail-width);
 }
 
 .overlay-header {
@@ -1000,6 +1014,11 @@ body {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.45);
+  /* OPTION-B FIX: this modal is nested inside #connect-overlay, so it can't out-stack the rail
+     (z-index:120) — and per the rail-stays-visible requirement it shouldn't. Inset its centered card
+     + scrim past the rail so the card centers in the region right of the rail and the rail composites
+     over the (undimmed) left strip instead of the card hiding under it. */
+  padding-left: var(--desktop-rail-width);
 }
 
 .email-modal[hidden] {
