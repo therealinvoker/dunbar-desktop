@@ -879,7 +879,7 @@ function renderLinkedinRow(li, checkbox, src) {
   const s = linkedinLastSummary;
   const badges = [
     s
-      ? badge(`${s.created} added, ${s.enriched} enriched, ${s.interactionsAdded} interactions`, 'ok')
+      ? badge(`${s.created} added, ${s.enriched} tagged, ${s.interactionsAdded} interactions`, 'ok')
       : badge('no import yet'),
   ];
   li.append(controlsGroup([button('Choose export…', 'secondary', onImportLinkedin)], badges));
@@ -911,11 +911,11 @@ async function onImportLinkedin() {
     }
     linkedinLastSummary = res;
     els.counts.replaceChildren();
-    appendCountLine(`LinkedIn connections: ${res.created} added, ${res.enriched} enriched, ${res.skippedConnections} skipped`);
+    appendCountLine(`LinkedIn connections: ${res.created} added, ${res.enriched} tagged, ${res.skippedConnections} skipped`);
     appendCountLine(`LinkedIn messages: ${res.interactionsAdded} interactions recorded, ${res.messagesUnmatched} unmatched`);
     revealPostImport();
     if (res.created || res.enriched || res.interactionsAdded) {
-      els.status.textContent = `LinkedIn imported ✓ — ${res.created} added, ${res.enriched} enriched, ${res.interactionsAdded} interactions. Refreshing…`;
+      els.status.textContent = `LinkedIn imported ✓ — ${res.created} added, ${res.enriched} tagged, ${res.interactionsAdded} interactions. Refreshing…`;
       reloadAppView();
     } else {
       els.status.textContent = 'LinkedIn imported ✓ — nothing new (already up to date).';

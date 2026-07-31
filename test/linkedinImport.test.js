@@ -102,7 +102,20 @@ test('detectOwner: falls back to the most-frequent FROM/TO name across conversat
 
 // ── connection write policy (Part A) ─────────────────────────────────────────────────────────────
 
-test('buildConnectionWrite: matched-by-email → fill-empty update with a note', () => {
+test('buildConnectionTags: [Position, Company], non-empty + de-duplicated, else []', () => {
+  assert.deepStrictEqual(
+    li.buildConnectionTags({ position: 'Mathematician', company: 'Analytical Engines' }),
+    ['Mathematician', 'Analytical Engines'],
+  );
+  // Empty fields are skipped.
+  assert.deepStrictEqual(li.buildConnectionTags({ position: '', company: 'US Navy' }), ['US Navy']);
+  // Case-insensitive de-dupe when position == company.
+  assert.deepStrictEqual(li.buildConnectionTags({ position: 'Acme', company: 'acme' }), ['Acme']);
+  // Both empty → no tags.
+  assert.deepStrictEqual(li.buildConnectionTags({ position: '', company: '' }), []);
+});
+
+test('buildConnectionWrite: matched-by-email → fill-empty update carrying [Position, Company] tags', () => {
   const friends = [{ personId: 'p1', name: 'Ada Lovelace', values: ['ada@analytical.io'] }];
   const handleIndex = buildHandleIndex(friends);
   const row = {
@@ -116,10 +129,11 @@ test('buildConnectionWrite: matched-by-email → fill-empty update with a note',
 
   assert.strictEqual(decision.op, 'update');
   assert.strictEqual(decision.input.id, 'p1');
-  assert.match(decision.input.note, /Mathematician at Analytical Engines/);
+  assert.deepStrictEqual(decision.input.tags, ['Mathematician', 'Analytical Engines']);
+  assert.ok(!('note' in decision.input), 'no note is sent — enrichment flows through tags');
 });
 
-test('buildConnectionWrite: unmatched WITH email → create; unmatched WITHOUT email → skip', () => {
+test('buildConnectionWrite: unmatched WITH email → create with tags; unmatched WITHOUT email → skip', () => {
   const handleIndex = buildHandleIndex([]); // nobody exists yet
   const create = li.buildConnectionWrite(
     { name: 'Alan Turing', email: 'alan@bletchley.uk', company: 'GCHQ', position: 'Cryptanalyst', connectedOn: '03 Mar 2019' },
@@ -133,7 +147,7 @@ test('buildConnectionWrite: unmatched WITH email → create; unmatched WITHOUT e
   assert.strictEqual(create.op, 'create');
   assert.strictEqual(create.input.name, 'Alan Turing');
   assert.strictEqual(create.input.email, 'alan@bletchley.uk');
-  assert.match(create.input.note, /Cryptanalyst at GCHQ/);
+  assert.deepStrictEqual(create.input.tags, ['Cryptanalyst', 'GCHQ']);
 
   assert.strictEqual(skip.op, 'skip');
   assert.strictEqual(skip.reason, 'no email');
@@ -143,6 +157,12 @@ test('buildConnectionWrite: a nameless row with only an email is skipped (create
   const decision = li.buildConnectionWrite({ name: '', email: 'x@y.io' }, buildHandleIndex([]));
   assert.strictEqual(decision.op, 'skip');
   assert.strictEqual(decision.reason, 'no name');
+});
+
+test('buildConnectionWrite: a connection with no position/company sends no tags', () => {
+  const decision = li.buildConnectionWrite({ name: 'Jo Bloggs', email: 'jo@x.io' }, buildHandleIndex([]));
+  assert.strictEqual(decision.op, 'create');
+  assert.ok(!('tags' in decision.input), 'no tags key when both position and company are empty');
 });
 
 test('connectionFingerprint: stable for the same fields, differs when name/company/email change', () => {
@@ -255,8 +275,9 @@ function makeFakeEnv() {
   const touchpoints = new Set(); // touchpoint ids
   const markers = new Set(); // linkedin fingerprints
   let seq = 0;
+  const writes = []; // { op, input } captured per bridge call
   return {
-    calls: { create: 0, update: 0, touchpointsInserted: 0 },
+    writes,
     appdb: {
       listContactsForSearch: () =>
         [...people.entries()].map(([personId, p]) => ({ personId, name: p.name, values: [p.email].filter(Boolean) })),
@@ -271,6 +292,7 @@ function makeFakeEnv() {
       },
     },
     forwardWrite: async (op, input) => {
+      writes.push({ op, input });
       if (op === 'create') {
         const id = `p-${(seq += 1)}`;
         people.set(id, { name: input.name, email: (input.email || '').toLowerCase() });
@@ -307,6 +329,11 @@ test('runLinkedinImport: creates/enriches contacts + interactions, then re-impor
   assert.strictEqual(first.skippedConnections, 1, 'the emailless connection is skipped');
   assert.strictEqual(first.interactionsAdded, 2, 'both c1 messages attributed to Ada');
   assert.strictEqual(first.enriched, 0);
+
+  // Each create carried the connection's [Position, Company] tags through the bridge.
+  const adaCreate = env.writes.find((w) => w.op === 'create' && w.input.name === 'Ada Lovelace');
+  assert.deepStrictEqual(adaCreate.input.tags, ['Mathematician', 'Analytical Engines']);
+  assert.ok(env.writes.every((w) => !('note' in w.input)), 'no note field is ever sent');
 
   // Re-import the SAME archive → contacts are all marker-skipped, touchpoints dedupe by id → no-op.
   const second = await li.runLinkedinImport({
