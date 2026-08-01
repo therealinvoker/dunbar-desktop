@@ -19,6 +19,19 @@ const CATALOG = [
   { id: 'imessage', label: 'iMessage / SMS', kind: 'db' },
   { id: 'whatsapp', label: 'WhatsApp', kind: 'db' },
   {
+    // Phone calls read the Mac's Call History (incl. Continuity/iPhone-relayed calls). It uses the same
+    // FDA-gated availability treatment as the `db` sources (renderDbRow), but its own `kind` so it is
+    // NOT swept into selectedDbSources() → importFromMac/mergeContacts: calls only enrich/anchor
+    // EXISTING people via touchpoints, never create a person. Its own import branch runs importCallHistory.
+    id: 'callhistory',
+    label: 'Phone calls',
+    kind: 'callhistory',
+    steps:
+      'Reads your Mac’s call history — including calls made or received on your iPhone via Continuity ' +
+      '— to update when you last connected with each contact. Counts a call the same as a text; uses ' +
+      'the same Full Disk Access you grant above, and never stores any call content.',
+  },
+  {
     // Rendered as a click-to-expand accordion (renderCalendarRow), not a plain row. The Desktop
     // sub-option is a real `db` source under the hood — its checkbox keeps id `src-calendar` +
     // data-kind="db" so selectedDbSources()/setActionsEnabled()/the import batch treat it exactly
@@ -96,6 +109,7 @@ const CATALOG = [
 const SOURCE_LOGOS = {
   imessage: { file: 'imessage.svg', color: '#34DA50' },
   whatsapp: { file: 'whatsapp.svg', color: '#25D366' },
+  callhistory: { file: 'phone.svg', color: '#30B94D' },
   calendar: { file: 'googlecalendar.svg', color: '#7C8B6B' },
   contacts: { file: 'contacts.svg', color: '#C0714B' },
   instagram: { file: 'instagram.svg', color: '#E1306C' },
@@ -673,6 +687,7 @@ function renderDbRow(li, checkbox, src) {
   let msg = 'Not installed or synced';
   if (src.id === 'imessage') msg = 'No Messages database found';
   else if (src.id === 'calendar') msg = 'No Calendar data found';
+  else if (src.id === 'callhistory') msg = 'No call history found';
   li.append(badge(msg, 'warn'));
 }
 
@@ -1132,6 +1147,8 @@ function renderSources() {
     if (src.steps) li.append(infoAffordance(src.steps));
 
     if (src.kind === 'archive') renderArchiveRow(li, checkbox, src);
+    // Phone calls reuse the FDA-gated `db` row treatment (auto-check when Ready, availability badges).
+    else if (src.kind === 'callhistory') renderDbRow(li, checkbox, src);
     else if (src.kind === 'contacts') renderContactsRow(li, checkbox, src);
     else if (src.kind === 'spreadsheet') renderSpreadsheetRow(li, checkbox, src);
     else if (src.kind === 'email') renderEmailRow(li, checkbox, src);
@@ -2904,6 +2921,7 @@ async function onImportFromMac() {
   const enabled = selectedDbSources();
   const archives = selectedArchives();
   const wantContacts = isSourceChecked('contacts');
+  const wantCalls = isSourceChecked('callhistory');
   const wantSpreadsheet = isSourceChecked('spreadsheet') && Boolean(pickedSpreadsheet);
   const wantEmail = isSourceChecked('email') && Boolean(stagedEmailCreds);
   const wantLinkedin = isSourceChecked('linkedin') && Boolean(pickedLinkedin);
@@ -2911,6 +2929,7 @@ async function onImportFromMac() {
     enabled.length === 0 &&
     archives.length === 0 &&
     !wantContacts &&
+    !wantCalls &&
     !wantSpreadsheet &&
     !wantEmail &&
     !wantLinkedin
@@ -2933,6 +2952,9 @@ async function onImportFromMac() {
   let added = 0;
   let updated = 0;
   let anyBridge = false;
+  // Phone calls write touchpoints straight to appdb (no CSV/bridge, no people added) — track them
+  // separately so a calls-only import still counts as "did something" and refreshes the app view.
+  let anyTouchpoints = false;
   // Mac-sources people subtotal (from importFromMac). Kept so the completion readout can print a GRAND
   // total that folds LinkedIn-created contacts into it while still labelling the Mac subtotal.
   let macPeople = 0;
@@ -2964,6 +2986,23 @@ async function onImportFromMac() {
         readout.push(`Contacts: ${res.count} from your Mac’s address book`);
       } else {
         readout.push('Contacts: none found — grant Full Disk Access above, then relaunch');
+      }
+      renderImportToast(RUNNING_TITLE, readout);
+    }
+    // 2b. Phone calls — read straight in main and recorded as 'Called' touchpoints anchoring
+    //     last-connected/cadence (same as a text). No CSV/bridge; calls only enrich existing people,
+    //     never create one. FDA-gated, so an empty result usually means access isn't granted.
+    if (wantCalls) {
+      const res = await window.dunbar.importCallHistory();
+      if (res && res.error) {
+        readout.push(`Phone calls: couldn’t read — ${res.error}`);
+      } else if (res && (res.calls || res.matchedHandles || res.interactionsAdded)) {
+        if (res.interactionsAdded > 0) anyTouchpoints = true;
+        readout.push(
+          `Phone calls: ${fmtCount(res.matchedHandles || 0)} 1:1 handles · ${fmtCount(res.interactionsAdded || 0)} interactions`,
+        );
+      } else {
+        readout.push('Phone calls: none matched your contacts — grant Full Disk Access above, then relaunch');
       }
       renderImportToast(RUNNING_TITLE, readout);
     }
@@ -3067,7 +3106,7 @@ async function onImportFromMac() {
       renderImportToast(RUNNING_TITLE, readout);
     }
 
-    if (!anyBridge) {
+    if (!anyBridge && !anyTouchpoints) {
       renderImportToast('Read this Mac, but the app view import bridge wasn’t ready.', readout, {
         kind: 'error',
         done: true,
@@ -3079,6 +3118,12 @@ async function onImportFromMac() {
       revealPostImport();
       if (added || updated) {
         renderImportToast(`Imported ✓ — ${added} added, ${updated} updated. Refreshing…`, readout, {
+          done: true,
+        });
+        reloadAppView();
+      } else if (anyTouchpoints) {
+        // Calls (and no new/updated people): last-connected was anchored, so refresh so it shows.
+        renderImportToast('Imported ✓ — updated when you last connected. Refreshing…', readout, {
           done: true,
         });
         reloadAppView();
