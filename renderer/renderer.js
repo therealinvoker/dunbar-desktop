@@ -786,7 +786,7 @@ function renderArchiveRow(li, checkbox, src) {
     controlsGroup(
       [
         button('Request my data', 'ghost', () => window.dunbar.openExportUrl(src.id)),
-        button('I have the ZIP', 'secondary', () => onPickArchive(src.id)),
+        button('Choose export…', 'secondary', () => onPickArchive(src.id)),
       ],
       badges,
     ),
