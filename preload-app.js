@@ -143,6 +143,22 @@ globalThis.__dunbarLinkedinGeoSearch = function linkedinGeoSearch(placeName) {
   }
 };
 
+// ── Forward-geocode bridge (Where place search) ───────────────────────────────────────────────────
+// The Where map flies to a typed place ("Calgary") by forward-geocoding the query. In this <webview>
+// the app's default browser `fetch` to Nominatim is fragile (no settable User-Agent → throttling, a
+// corp TLS-inspection proxy, CORS), so a place with no local pins often failed to resolve and the map
+// never moved. Route it through MAIN, which uses Node `https` with a compliant User-Agent + the merged
+// system CA set. The app's `forward-geocode.ts` picks this up on the desktop shell (isDesktopShell() &&
+// !!window.__dunbarForwardGeocode) and prefers it over `fetch`. Always resolves (never rejects) — a
+// failure comes back as null, which the app treats exactly like a failed fetch.
+globalThis.__dunbarForwardGeocode = function forwardGeocode(query) {
+  try {
+    return ipcRenderer.invoke('forward-geocode', String(query == null ? '' : query));
+  } catch {
+    return Promise.resolve(null);
+  }
+};
+
 // ── External URL schemes (Text / Call / Email / Maps) ────────────────────────────────────────────
 // The app's "Text" action calls react-native-web's Linking.openURL('sms:…'), which dispatches via
 // `window.open(...)`. Our host embeds the app in a <webview> WITHOUT `allowpopups`, so Chromium drops

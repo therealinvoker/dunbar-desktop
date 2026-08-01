@@ -56,6 +56,7 @@ const phoneBackup = require('./lib/phoneBackup');
 const windowState = require('./lib/windowState');
 const { isMailComposeUrl } = require('./lib/mailCompose');
 const { performRelayFetch } = require('./lib/relayFetch');
+const { forwardGeocode } = require('./lib/forwardGeocode');
 
 /** Where pre-hydrate phone snapshots live: ~/Library/Application Support/Dunbar/backups. */
 function phoneBackupDir() {
@@ -2139,6 +2140,16 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
 // serializable envelope; a transport failure comes back as `status: 0` + `error`, which the app maps
 // to its best-effort null.
 ipcMain.handle('relay-fetch', async (_event, req = {}) => performRelayFetch(req));
+
+// Forward-geocode a Where place-search query ("Calgary") to `{ lat, lng, bounds }` (or null) in the
+// MAIN process. The app view's default browser `fetch` to Nominatim is fragile inside the <webview>
+// (no settable User-Agent → throttling, corp TLS-inspection proxy, CORS); main uses Node `https` with
+// a compliant User-Agent and the merged system CA set (see lib/forwardGeocode.js). The app's
+// `forward-geocode.ts` calls this via `window.__dunbarForwardGeocode(query)` (installed in
+// preload-app.js). Always resolves (never throws) — a failure comes back as null.
+ipcMain.handle('forward-geocode', async (_event, query) =>
+  forwardGeocode(typeof query === 'string' ? query : ''),
+);
 
 // Provider presets (Gmail/iCloud/Outlook) for the Email connect form: host/port/secure only — never
 // any credential. Lets the renderer prefill the form while staying provider-agnostic.
