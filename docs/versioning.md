@@ -1,11 +1,13 @@
 # Versioning: one unified product line
 
-Dunbar ships a **single version number** across mobile and desktop. There is one line, it only
-ever goes up, and every release (mobile *or* desktop) advances it.
+Dunbar ships a **single display version number** across mobile and desktop. There is one line, it
+only ever goes up, and every release (mobile *or* desktop) advances it. The mobile **OTA runtime
+version is decoupled** from this line — it is pinned explicitly and only advances at native mobile
+builds (see [OTA runtime vs desktop auto-update](#ota-runtime-vs-desktop-auto-update-decoupled)).
 
 ## Single source of truth
 
-The product version lives in **`dunbar-app/app.json` → `expo.version`** (currently `1.3.1`).
+The product version lives in **`dunbar-app/app.json` → `expo.version`** (currently `1.4.1`).
 
 - The mobile app owns this number.
 - The desktop `dunbar-desktop/package.json` `version` is **derived** from it automatically.
@@ -37,40 +39,50 @@ increase, so the updater treats it as a normal upgrade.)
 
 ## Cutting a release
 
-To advance the line, **bump `dunbar-app/app.json` `expo.version`** (the single source of truth):
+To advance the line, **bump `dunbar-app/app.json` `expo.version`** (the single source of truth). This
+is safe on **every** release — desktop-only, JS-only mobile, or native mobile — because the mobile OTA
+runtime is pinned separately and no longer moves when `expo.version` moves:
 
-1. Mobile ships that version via OTA update and/or a native build.
+1. Mobile ships that version via OTA update (at the **pinned** `runtimeVersion`) and/or a native build.
 2. Desktop derives its version from `app.json` at build time (via `version:sync`), then publishes to
    R2 with a bumped `latest-mac.yml` so `electron-updater` can pick it up.
 
-No other file should carry an independent version. Keep the number moving forward, never backward.
+No other file should carry an independent **display** version. Keep the number moving forward, never
+backward. The pinned `runtimeVersion` is the one field allowed to diverge from `expo.version` — see below.
 
-## OTA runtime vs desktop auto-update (why we batch bumps to native builds)
+## OTA runtime vs desktop auto-update (decoupled)
 
-Two update mechanisms read the shared version differently, and they conflict *between* native builds:
+Two update mechanisms read versions differently, so we keep them on **separate** fields:
 
-- **Mobile OTA (EAS Update)** matches on **runtime version**, which equals `app.json`'s `expo.version`
-  *at the time of the last NATIVE build*. Bumping `expo.version` changes the OTA runtime and **strands
-  devices on the current native build** — they stop receiving OTAs until a new native build ships at
-  the bumped version.
-- **Desktop auto-update (`electron-updater`)** only notifies existing users when it sees a **strictly
-  increasing** version. So a desktop release that must reach existing users via auto-update needs a bump.
+- **`expo.version` — the unified display version.** Advances on **every** release (desktop or mobile),
+  monotonic (never backward). Desktop derives its `package.json` version from it via `version:sync`, and
+  **desktop auto-update (`electron-updater`)** notifies existing users because it sees a strictly
+  increasing version. The mobile footer also shows this value.
+- **`runtimeVersion` — an explicit pinned string, independent of `expo.version`.** Mobile OTA
+  (EAS Update) matches published updates to installed native builds on this value. It **only advances
+  when a native mobile build ships**, at which point it is set to match the then-current `expo.version`.
+  Between native builds it stays pinned, so OTA keeps flowing continuously to existing installs no matter
+  how many times `expo.version` bumps for desktop releases.
 
-**Policy:** do **not** bump `app.json` just to cut a desktop update mid-cycle — it would break mobile
-OTA delivery to the current native build. Batch version bumps to **major native builds**, when a new
-mobile native build ALSO ships at the bumped version and everything re-aligns.
+**Policy:** bump `expo.version` freely on every release — it no longer strands mobile, because the OTA
+runtime is pinned separately. It is **expected** for `version` and `runtimeVersion` to diverge between
+native builds; that divergence is the whole point (desktop advances, mobile OTA keeps flowing at the
+pinned runtime). Only touch `runtimeVersion` when you ship a new native mobile build.
 
-- **Between native builds:** ship JS-only changes to mobile via OTA at the **current** runtime, and (if
-  needed) to desktop via a fresh DMG at the **same** version — accepting that `electron-updater` won't
-  auto-notify existing desktop users until the next bumped release (new downloads still get the latest
-  DMG). A temporary app/desktop version **mismatch is acceptable** in this window.
-- **At each major native build:** bump `dunbar-app/app.json` `expo.version`, rebuild + resubmit the
-  mobile native app, and cut a matching desktop release (new DMG + R2 upload) — re-syncing versions.
+### How to ship (cheat-sheet)
 
-**Snapshot (2026-07-31):** mobile TestFlight build 34 and the last desktop release are both at `1.3.1`;
-multiple JS-only fixes have since shipped to mobile via OTA at runtime `1.3.1`. The next planned SYNC
-version is `1.3.2`, applied at the next major native build (bump `app.json`, new native mobile build,
-matching desktop `1.3.2` release + R2 upload).
+- **Desktop-only or JS-only mobile release** → bump `dunbar-app/app.json` `expo.version`; leave
+  `runtimeVersion` **pinned**. Ship the mobile change via OTA at the pinned runtime and/or cut a new
+  desktop DMG + R2 upload. Existing phones keep receiving OTA; existing desktops get auto-updated.
+- **Native mobile build** → bump `expo.version` **and** set `runtimeVersion` to match it, then
+  rebuild + resubmit the native app (App Store / Play), and cut a matching desktop release
+  (new DMG + R2 upload). Versions re-align at this point.
+
+**Snapshot (2026-08-01):** `expo.version` = `1.4.1` (unified display version; desktop derives from it),
+pinned `runtimeVersion` = `1.3.1`. The last native mobile build is **TestFlight build 34 @ runtime
+`1.3.1`** (confirmed via `eas build:list` / `eas channel:list` — production channel runtime `1.3.1`).
+Multiple JS-only fixes have shipped to mobile via OTA at runtime `1.3.1`, and desktop has advanced to
+`1.4.1`. The next native mobile build will re-align `runtimeVersion` up to the then-current `expo.version`.
 
 ## Where the version shows up
 
