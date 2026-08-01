@@ -501,6 +501,43 @@ test('appdb: shared-circle tables round-trip inserts against the mirrored DDL', 
   assert.strictEqual(contribution.deleted, 0, 'contribution deleted defaults to 0');
 });
 
+test('appdb: createSchema rewrites legacy contribution ids to the circle-scoped form (Case B), idempotently', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A legacy row keyed `${contributorId}:${localContribId}` (pre-Case-B) and a row already migrated
+  // to `${sharedCircleId}:${contributorId}:${localContribId}`. The one-time SCOPE migration in
+  // createSchema must prefix the legacy row with its circle and leave the already-scoped row alone.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_contributions (id,shared_circle_id,contributor_id,name,updated_at) VALUES " +
+      "('m1:local-1','sc1','m1','Ada Lovelace',0)," +
+      "('sc2:m2:local-2','sc2','m2','Grace Hopper',0)",
+  });
+
+  // createSchema runs on every open/hydrate; re-run it via the full-sync hydrate path.
+  appdb.hydrateFromBytes(appdb.exportBytes());
+
+  const ids = appdb
+    .handle({ op: 'all', sql: 'SELECT id FROM shared_circle_contributions ORDER BY id' })
+    .rows.map((r) => r.id);
+
+  assert.deepStrictEqual(
+    ids,
+    ['sc1:m1:local-1', 'sc2:m2:local-2'],
+    'legacy id gets its circle prefix; already-scoped id is untouched',
+  );
+
+  // Idempotent: hydrating again must not double-prefix (e.g. 'sc1:sc1:m1:local-1').
+  appdb.hydrateFromBytes(appdb.exportBytes());
+  const idsAfterSecondRun = appdb
+    .handle({ op: 'all', sql: 'SELECT id FROM shared_circle_contributions ORDER BY id' })
+    .rows.map((r) => r.id);
+
+  assert.deepStrictEqual(idsAfterSecondRun, ['sc1:m1:local-1', 'sc2:m2:local-2'], 're-running the migration is a no-op');
+});
+
 test('appdb: source_cursors is desktop-local (present in schema, absent from the sync envelope)', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
@@ -644,6 +681,93 @@ test('appdb: contact fingerprint set/list upsert by contact_key + bulk seed', as
   assert.strictEqual(byKey['db#1'], 'cf_bbb', 'single upsert replaces the prior fingerprint');
   assert.strictEqual(byKey['db#2'], 'cf_ccc');
   assert.strictEqual(byKey['db#3'], 'cf_ddd');
+});
+
+test('appdb: linkedin_import_markers is desktop-local (in schema, absent from the sync envelope)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const tables = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
+    .rows.map((r) => r.name);
+  const payload = JSON.parse(appdb.readSnapshotJson());
+
+  assert.ok(tables.includes('linkedin_import_markers'), 'linkedin_import_markers table exists');
+  assert.ok(!('linkedinImportMarkers' in payload), 'linkedin markers are excluded from the sync envelope');
+});
+
+test('appdb: linkedin marker has/add/list is idempotent by fingerprint', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const before = appdb.hasLinkedinMarker('linkedin:abc');
+
+  appdb.addLinkedinMarker('linkedin:abc');
+  appdb.addLinkedinMarker('linkedin:abc'); // INSERT OR IGNORE — no duplicate row
+  appdb.addLinkedinMarker('linkedin:def');
+  appdb.addLinkedinMarker(''); // blank is ignored
+
+  const after = appdb.hasLinkedinMarker('linkedin:abc');
+  const markers = appdb.listLinkedinMarkers().map((r) => r.fingerprint).sort();
+
+  assert.strictEqual(before, false, 'unknown fingerprint is not marked');
+  assert.strictEqual(after, true, 'fingerprint is marked once added');
+  assert.deepStrictEqual(markers, ['linkedin:abc', 'linkedin:def']);
+});
+
+test('appdb: person_tags table exists and its rows ride the sync envelope (v3, camelCase)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const tables = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
+    .rows.map((r) => r.name);
+
+  assert.ok(tables.includes('person_tags'), 'person_tags table exists (mirrors the phone canonical schema)');
+
+  // A location tag (the "lives in <place>" enrichment) must ride the snapshot so it can sync to the phone.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at) " +
+      "VALUES ('p1','Ada Lovelace','AL','inner','weekly','',0,0)",
+  });
+  appdb.addPersonTag('p1', 'Vancouver', 'location');
+
+  const payload = JSON.parse(appdb.readSnapshotJson());
+
+  assert.strictEqual(payload.v, 4, 'snapshot version bumped to v4 (people.linkedin_url added)');
+  assert.strictEqual(appdb.SYNC_SNAPSHOT_VERSION, 4);
+  assert.ok(Array.isArray(payload.personTags), 'personTags is carried in the envelope');
+  const tag = payload.personTags[0];
+  assert.strictEqual(tag.personId, 'p1');
+  assert.strictEqual(tag.tag, 'Vancouver');
+  assert.strictEqual(tag.normalizedKey, 'vancouver');
+  assert.strictEqual(tag.source, 'location');
+});
+
+test('appdb: addPersonTag writes source:location, dedupes case-insensitively, is idempotent by id', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const first = appdb.addPersonTag('p1', 'Vancouver', 'location');
+  // A differently-cased/spaced re-add of the SAME place collapses to the deterministic id → no-op.
+  const dup = appdb.addPersonTag('p1', '  vancouver ', 'location');
+  // A blank tag / blank person is ignored.
+  const blankTag = appdb.addPersonTag('p1', '   ', 'location');
+  const blankPerson = appdb.addPersonTag('', 'Vancouver', 'location');
+
+  assert.strictEqual(first.inserted, true);
+  assert.strictEqual(first.id, 'pt_p1_vancouver', 'deterministic id (mirrors dunbar-app personTagId)');
+  assert.strictEqual(dup.inserted, false, 'case/space-insensitive dedupe by normalized key');
+  assert.strictEqual(blankTag.inserted, false);
+  assert.strictEqual(blankPerson.inserted, false);
+
+  assert.strictEqual(appdb.hasPersonTag('p1', 'VANCOUVER'), true, 'hasPersonTag matches case-insensitively');
+  assert.strictEqual(appdb.hasPersonTag('p1', 'Toronto'), false);
+
+  const tags = appdb.listPersonTags('p1');
+  assert.deepStrictEqual(tags, [{ tag: 'Vancouver', source: 'location' }], 'a single deduped location tag');
 });
 
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {

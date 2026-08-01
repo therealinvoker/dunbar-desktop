@@ -58,12 +58,23 @@ const CATALOG = [
       'date range to All time, then request.',
   },
   {
+    id: 'linkedin',
+    label: 'LinkedIn',
+    kind: 'linkedin',
+    steps:
+      'On LinkedIn: Settings ▸ Data privacy ▸ Get a copy of your data ▸ choose the larger archive ' +
+      '(so Connections, messages and Profile are all included), then Request archive. LinkedIn ' +
+      'emails you a .zip (often within minutes, up to ~24h). Download it, then pick it here — your ' +
+      'connections become contacts and your 1:1 message history fills in when you last talked.',
+  },
+  {
     id: 'spreadsheet',
     label: 'Spreadsheet',
     kind: 'spreadsheet',
     steps:
       'Import a .csv you exported from another app (columns like name, email, phone, birthday, ' +
-      'mailing address, notes). Have an Excel file? Save it as CSV first.',
+      'mailing address, notes). Have an Excel file? Save it as CSV first. ' +
+      'Use “Download template” for a sample with the exact columns.',
   },
   {
     id: 'email',
@@ -89,6 +100,7 @@ const SOURCE_LOGOS = {
   contacts: { file: 'contacts.svg', color: '#C0714B' },
   instagram: { file: 'instagram.svg', color: '#E1306C' },
   facebook: { file: 'facebook.svg', color: '#1877F2' },
+  linkedin: { file: 'linkedin.svg', color: '#0A66C2' },
   spreadsheet: { file: 'googlesheets.svg', color: '#3F8E7D' },
   email: { file: 'gmail.svg', color: '#B5635A' },
 };
@@ -148,11 +160,17 @@ const els = {
   emailPort: document.getElementById('email-port'),
   emailUser: document.getElementById('email-user'),
   emailPass: document.getElementById('email-pass'),
+  emailAspHelp: document.getElementById('email-asp-help'),
+  emailAspSteps: document.getElementById('email-asp-steps'),
+  emailAspLink: document.getElementById('email-asp-link'),
   emailError: document.getElementById('email-error'),
   emailCancel: document.getElementById('email-cancel'),
   emailCancel2: document.getElementById('email-cancel-2'),
-  // Chrome-level toast stack (outside #views, so it survives every overlay open/close).
+  // Chrome-level toast stack (outside #views, so it survives every overlay open/close). `toastRegion`
+  // is the bottom-right stack (sync + Assistant progress + import readout); `toastRegionCenter` is the
+  // centered-popup placement for the same toast component (showToast placement:'center').
   toastRegion: document.getElementById('toast-region'),
+  toastRegionCenter: document.getElementById('toast-region-center'),
   // Assistant view (WS-A chrome shell): the overlay + its prereq rows, selectors, and actions.
   assistantView: document.getElementById('view-assistant'),
   assistantAiDesc: document.getElementById('assistant-req-ai-desc'),
@@ -162,6 +180,10 @@ const els = {
   assistantModelProvider: document.getElementById('assistant-model-provider'),
   assistantReviewMode: document.getElementById('assistant-review-mode'),
   assistantScanScope: document.getElementById('assistant-scan-scope'),
+  // Assistant settings accordion: the heading toggles the reqs + fields body (open by default).
+  assistantSettingsAccordion: document.getElementById('assistant-settings-accordion'),
+  assistantSettingsToggle: document.getElementById('assistant-settings-toggle'),
+  assistantSettingsBody: document.getElementById('assistant-settings-body'),
   assistantDiscover: document.getElementById('assistant-discover'),
   assistantDiscoverHint: document.getElementById('assistant-discover-hint'),
   assistantRequestInfo: document.getElementById('assistant-request-info'),
@@ -259,10 +281,12 @@ function pauseToastTimer(key) {
  *   details?: string[],
  *   dismissAfterMs?: number,
  *   key?: string,
+ *   placement?: 'center',
  *   onClick?: () => void,
  *   onClose?: () => void,
  *   closeLabel?: string,
- * }} message  Composed message (see lib/syncNotify.js `composeSyncMessage`). `details` renders one
+ * }} message  Composed message (see lib/syncNotify.js `composeSyncMessage`). `placement:'center'`
+ *   renders the card in the centered-popup region instead of the bottom-right stack. `details` renders one
  *   line per entry under the body — the seam for additional sync reporting. `onClick` makes the whole
  *   card activatable (click / Enter / Space) → runs the handler then dismisses (used by the Assistant
  *   "ready" toast to jump to review). `onClose` overrides what the ✕ does (e.g. cancel a running job
@@ -270,8 +294,10 @@ function pauseToastTimer(key) {
  * @returns {() => void} dismiss handle
  */
 function showToast(message) {
-  const region = els.toastRegion;
   const msg = message || {};
+  // `placement:'center'` routes to the centered-popup region; everything else uses the bottom-right
+  // stack. Same card/animation/dismiss logic for both — only the fixed container differs.
+  const region = msg.placement === 'center' && els.toastRegionCenter ? els.toastRegionCenter : els.toastRegion;
   const kind = msg.kind === 'error' ? 'error' : 'success';
   const key = msg.key || 'default';
   if (!region) return () => {};
@@ -485,6 +511,12 @@ function reloadAppView() {
 
 // id -> availability info from the last checkSources() probe (DB sources only).
 let availabilityById = {};
+// Signature of the availability/FDA snapshot the source rows were last rendered from. A PASSIVE probe
+// (window focus, reopening Connections) usually returns the SAME snapshot; rebuilding the list anyway
+// (renderSources → replaceChildren) tears down every row node — which lost the FIRST click on a
+// freshly-refocused "Choose export…" button (LinkedIn/archive rows), forcing a second click. Guarding
+// the rebuild on this signature keeps the button (and its listener) alive so one click opens the chooser.
+let lastSourceRenderSignature = null;
 // App-wide Full Disk Access state. FDA is a single macOS (TCC) permission for this process, NOT
 // per-source, and it's decided in main by probing DEFINITIVELY TCC-gated paths (Safari / Messages /
 // the TCC store) — never an app source DB. That matters because WhatsApp's group container reads
@@ -517,6 +549,11 @@ const pickedArchives = {};
 // The CSV the user picked for the Spreadsheet row, folded into the batch on "Import to Dunbar":
 // { csv } once chosen, else null. Kept in module state so it survives a renderSources() re-render.
 let pickedSpreadsheet = null;
+// The LinkedIn export the user staged for the batch (path lives in main, like pickedArchives). This
+// renderer-side handle holds only the light validation summary { connections, hasMessages } so the
+// row can show a count + auto-check its checkbox; the actual import runs in the "Import to Dunbar"
+// batch (mirrors the Facebook/Instagram archive rows). null until an export is chosen.
+let pickedLinkedin = null;
 // User selection for the checkbox-only sources that carry no availability probe. Persisted across
 // re-renders (focus re-probe rebuilds the rows) so a manual check isn't lost: Contacts (opt-in) and
 // Spreadsheet (auto-selected the moment a file is chosen).
@@ -759,7 +796,7 @@ function renderArchiveRow(li, checkbox, src) {
   const badges = [
     // A parsed archive only lands in `pickedArchives` when count > 0 (empty archives are rejected in
     // onPickArchive), so a picked archive is always a success → green 'ok' badge (sage token).
-    picked ? badge(`${picked.count} people from archive`, 'ok') : badge('no archive yet'),
+    picked ? badge(`${picked.count} people from export`, 'ok') : badge('no export yet'),
   ];
   // Meta's DEFAULT export is HTML; it imports but is parsed best-effort. Nudge toward JSON.
   if (picked && picked.format === 'html') {
@@ -769,7 +806,7 @@ function renderArchiveRow(li, checkbox, src) {
     controlsGroup(
       [
         button('Request my data', 'ghost', () => window.dunbar.openExportUrl(src.id)),
-        button('I have the ZIP', 'secondary', () => onPickArchive(src.id)),
+        button('Choose export…', 'secondary', () => onPickArchive(src.id)),
       ],
       badges,
     ),
@@ -824,7 +861,10 @@ function renderSpreadsheetRow(li, checkbox, src) {
   checkbox.checked = Boolean(pickedSpreadsheet) && spreadsheetSelected;
   li.append(
     controlsGroup(
-      [button('Choose a CSV…', 'secondary', onPickSpreadsheet)],
+      [
+        button('Download template', 'ghost', () => window.dunbar.openExportUrl('spreadsheet-template')),
+        button('Choose a CSV…', 'secondary', onPickSpreadsheet),
+      ],
       [pickedSpreadsheet ? badge('CSV chosen ✓', 'ok') : badge('no file chosen')],
     ),
   );
@@ -847,6 +887,72 @@ function renderEmailRow(li, checkbox, src) {
       [stagedEmailCreds ? badge(`Connected: ${stagedEmailCreds.user}`, 'ok') : badge('not connected')],
     ),
   );
+}
+
+/**
+ * LinkedIn row — the user's downloaded LinkedIn data EXPORT (.zip or a bare Connections.csv). Follows
+ * the SAME pattern as the Facebook/Instagram archive rows (renderArchiveRow): the checkbox is disabled
+ * until a file is STAGED via "Choose export…", then auto-checked, and the actual import runs as part
+ * of the batched "Import to Dunbar" action (not on pick). Not FDA-gated — it's a user-picked file.
+ * The staged export's light summary lives in `pickedLinkedin` so it survives a renderSources()
+ * re-render (its path is held in main, like pickedArchives).
+ */
+function renderLinkedinRow(li, checkbox, src) {
+  li.classList.add('archive');
+  const picked = pickedLinkedin;
+  checkbox.disabled = !picked; // can't include until a valid export is staged
+  checkbox.checked = Boolean(picked);
+
+  const badges = [
+    picked
+      ? badge(`${picked.connections} connections${picked.hasMessages ? ' + messages' : ''} from export`, 'ok')
+      : badge('no export yet'),
+  ];
+  li.append(
+    controlsGroup(
+      [
+        button('Request my data', 'ghost', () => window.dunbar.openExportUrl('linkedin')),
+        button('Choose export…', 'secondary', () => onPickLinkedin()),
+      ],
+      badges,
+    ),
+  );
+}
+
+// Pick a LinkedIn export the user downloaded. Like the archive "I have the ZIP" affordance, this only
+// STAGES the file (main remembers the path + validates it); the import itself is folded into the
+// "Import to Dunbar" batch when the row's checkbox is checked. Choosing a file auto-selects the row.
+async function onPickLinkedin() {
+  els.status.textContent = 'Choosing your LinkedIn export…';
+  try {
+    const res = await window.dunbar.pickLinkedin();
+    if (!res || res.canceled) {
+      els.status.textContent = '';
+      return;
+    }
+    if (res.error) {
+      els.status.textContent = `Couldn’t read that LinkedIn export: ${res.error}`;
+      return;
+    }
+    if (res.empty) {
+      els.status.textContent =
+        'No Connections.csv or messages.csv found in that file. Choose the larger LinkedIn archive.';
+      return;
+    }
+    pickedLinkedin = { connections: res.connections, hasMessages: res.hasMessages };
+    // Surface the "ready" confirmation as the centered popup toast (not just the inline status line),
+    // shown once per successful pick.
+    els.status.textContent = '';
+    showToast({
+      key: 'linkedin-staged',
+      placement: 'center',
+      title: 'LinkedIn export ready — it’ll import when you press Import.',
+    });
+    renderSources();
+    setActionsEnabled();
+  } catch (err) {
+    els.status.textContent = `Couldn’t read that LinkedIn export: ${err && err.message ? err.message : err}`;
+  }
 }
 
 /**
@@ -997,21 +1103,13 @@ function renderSources() {
 
     // Instruction copy (when a source has any) is revealed from an inline info popover so the row
     // stays a single line — see infoAffordance. Sits right after the label, before the controls.
-    // The Spreadsheet row also gets a "Download the template" link inside that popover so users can
-    // grab the expected columns/format; it opens the SAME hosted CSV the mobile app links to, in the
-    // default browser via the external-open IPC ('spreadsheet-template') — never in the Electron window.
-    if (src.steps) {
-      const link =
-        src.kind === 'spreadsheet'
-          ? { label: 'Download the template', onClick: () => window.dunbar.openExportUrl('spreadsheet-template') }
-          : undefined;
-      li.append(infoAffordance(src.steps, link));
-    }
+    if (src.steps) li.append(infoAffordance(src.steps));
 
     if (src.kind === 'archive') renderArchiveRow(li, checkbox, src);
     else if (src.kind === 'contacts') renderContactsRow(li, checkbox, src);
     else if (src.kind === 'spreadsheet') renderSpreadsheetRow(li, checkbox, src);
     else if (src.kind === 'email') renderEmailRow(li, checkbox, src);
+    else if (src.kind === 'linkedin') renderLinkedinRow(li, checkbox, src);
     else renderDbRow(li, checkbox, src);
 
     els.sourceList.append(li);
@@ -1092,6 +1190,33 @@ async function onPickSpreadsheet() {
 // the renderer (session-only) and auto-selects the Email row; the actual headers-only fetch happens
 // in main when the user presses "Import to Dunbar". The password is never persisted or logged.
 
+// Per-provider "how to create an app-specific password" help shown in the Connect-email form.
+// Links open in the default browser via the open-export-url IPC (never the Electron window).
+const EMAIL_ASP_HELP = {
+  gmail: {
+    steps:
+      'Gmail requires 2-Step Verification. Turn it on, then create a 16-character app password ' +
+      'at Google Account ▸ Security ▸ App passwords and paste it above.',
+    linkLabel: 'Open Google app passwords',
+    linkKey: 'asp-gmail',
+  },
+  icloud: {
+    steps:
+      'With two-factor authentication on, sign in at account.apple.com ▸ Sign-In and Security ▸ ' +
+      'App-Specific Passwords ▸ Generate, then paste that password above (not your Apple ID password).',
+    linkLabel: 'Open Apple app-specific passwords',
+    linkKey: 'asp-icloud',
+  },
+  outlook: {
+    steps:
+      'If your account uses two-step verification, create an app password at account.microsoft.com ▸ ' +
+      'Security ▸ Advanced security options ▸ App passwords. (Work/school 365 accounts may have this ' +
+      'disabled by an admin.)',
+    linkLabel: 'Open Microsoft app passwords',
+    linkKey: 'asp-outlook',
+  },
+};
+
 /** Populate the provider dropdown from main's presets (host/port/secure only — no credentials). */
 async function ensureEmailPresets() {
   if (emailPresets) return emailPresets;
@@ -1123,6 +1248,19 @@ function applyEmailPreset() {
   }
 }
 
+/** Show provider-specific app-password steps + link (hidden for Custom / unknown providers). */
+function updateEmailAspHelp() {
+  const help = EMAIL_ASP_HELP[els.emailProvider.value];
+  if (!help) {
+    els.emailAspHelp.hidden = true;
+    return;
+  }
+  els.emailAspSteps.textContent = help.steps;
+  els.emailAspLink.textContent = help.linkLabel;
+  els.emailAspLink.hidden = false;
+  els.emailAspHelp.hidden = false;
+}
+
 async function openEmailForm() {
   await ensureEmailPresets();
   els.emailError.hidden = true;
@@ -1133,6 +1271,7 @@ async function openEmailForm() {
     els.emailUser.value = stagedEmailCreds.user || '';
   }
   els.emailPass.value = '';
+  updateEmailAspHelp();
   els.emailConnect.hidden = false;
   els.emailUser.focus();
 }
@@ -1198,7 +1337,17 @@ async function refreshAvailability() {
   }
   await refreshFda();
   renderFdaSection();
-  renderSources();
+  // Only rebuild the source rows when the availability/FDA snapshot actually changed. This keeps a
+  // no-op passive refresh (e.g. the window-focus probe that fires when the user returns from "Request
+  // my data" in the browser) from destroying the row the user is about to click — the race that made
+  // the LinkedIn/archive "Choose export…" button need two clicks. A genuine change (FDA newly granted,
+  // a source becoming readable) still re-renders. Direct pick handlers call renderSources() themselves,
+  // so a newly-staged export still shows immediately.
+  const signature = JSON.stringify({ fda: fdaGranted, sources: availabilityById });
+  if (signature !== lastSourceRenderSignature) {
+    lastSourceRenderSignature = signature;
+    renderSources();
+  }
   const anyReady = setActionsEnabled();
   if (!anyReady) {
     els.status.textContent = 'No readable sources yet — connect a source or pick an archive.';
@@ -1786,6 +1935,43 @@ function updateAssistantProgressToast(snap) {
     ensureAssistantPauseButton(created.el);
     updateAssistantPauseButton(created.el, st);
     if (st !== 'paused') ingestAssistantTeaser(created.el, snap.teaser);
+  }
+}
+
+// The accordion's open/closed state persists across navigation + app restarts. The desktop chrome runs
+// in the stable Electron chrome origin (not the ephemeral app <webview>), so localStorage is durable
+// here. Pressing "Discover relationships" collapses it (and persists that), and it stays collapsed
+// until the user re-expands via the gear toggle (which persists open again).
+const ASSISTANT_SETTINGS_OPEN_KEY = 'dunbar.assistantSettingsOpen';
+
+/** The persisted open state: true/false, or null when nothing has been stored yet (first run). */
+function storedAssistantSettingsOpen() {
+  try {
+    const raw = window.localStorage.getItem(ASSISTANT_SETTINGS_OPEN_KEY);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // Private mode / disabled storage → behave as "no stored value" (default expanded).
+  }
+  return null;
+}
+
+/**
+ * Expand/collapse the Assistant settings accordion. The "Let Dunbar fill in the gaps" heading + intro
+ * copy stay visible as the card's summary; only the requirement rows + selector fields (the body) fold
+ * away. Keeps aria-expanded and the body's `hidden` attribute in step so keyboard + screen-reader users
+ * see the same state as the gear affordance, and PERSISTS the choice (localStorage) so it survives
+ * navigation + restart. Collapse fires on the user's gear toggle AND when a Discover run STARTS; it
+ * deliberately does NOT auto-collapse/expand on a run completing, failing, or cancelling.
+ */
+function setAssistantSettingsOpen(open) {
+  if (els.assistantSettingsAccordion) els.assistantSettingsAccordion.classList.toggle('open', open);
+  if (els.assistantSettingsToggle) els.assistantSettingsToggle.setAttribute('aria-expanded', String(open));
+  if (els.assistantSettingsBody) els.assistantSettingsBody.hidden = !open;
+  try {
+    window.localStorage.setItem(ASSISTANT_SETTINGS_OPEN_KEY, String(open));
+  } catch {
+    // Persistence is best-effort; the in-DOM state above is still correct for this session.
   }
 }
 
@@ -2491,6 +2677,11 @@ async function applyAssistantContact(contact, findingInputs, createCheckbox, nam
 /** Kick off a background Discover run with the persisted provider/mode + selected scope. */
 async function startAssistantDiscover() {
   ensureAssistantProgressSub();
+  // Pressing "Discover relationships" (run START) collapses the settings accordion so the progress +
+  // results take focus, and persists that so it stays collapsed across navigation/restart until the
+  // user re-expands via the gear. This is the ONLY automatic collapse — completion/failure/cancel never
+  // touch it.
+  setAssistantSettingsOpen(false);
   assistantToastArmed = true; // this session started the run → allow one completion toast
   const scope = els.assistantScanScope ? els.assistantScanScope.value : '2y';
   if (els.assistantResults) els.assistantResults.hidden = false;
@@ -2514,28 +2705,40 @@ async function startAssistantDiscover() {
   }
 }
 
-/** Append a single free-text line to the counts list (shared by Mac sources + Contacts/Spreadsheet). */
-function appendCountLine(text) {
-  const li = document.createElement('li');
-  li.textContent = text;
-  els.counts.append(li);
+const IMPORT_TOAST_KEY = 'import';
+
+// Render the import progress/results in the SAME bottom-right toast the Assistant uses: one multi-line,
+// themed card in the 'import' slot, updated as each source finishes (title = headline, `lines` = the
+// per-source readout). While the run is in progress the card persists (dismissAfterMs:0); the terminal
+// call passes done:true so it falls back to the normal auto-dismiss (success retires on its own, an
+// error stays until dismissed). This replaces the old inline `#status` + `.counts` readout block.
+function renderImportToast(title, lines, { kind = 'success', done = false } = {}) {
+  showToast({
+    key: IMPORT_TOAST_KEY,
+    kind,
+    title,
+    details: lines.filter(Boolean),
+    dismissAfterMs: done ? undefined : 0,
+  });
 }
 
-// Append the per-source count lines for a Mac import (DB + archive sources) plus its people/rows
-// total. Does NOT clear the list — the caller clears once so Contacts/Spreadsheet lines can follow.
-function appendMacCounts(result) {
+// Build the per-source count lines for a Mac import (DB + archive sources) plus its people/rows total.
+// Returns strings so the caller can accumulate them into the shared import-readout toast.
+function macCountLines(result) {
   const labelFor = (id) => (CATALOG.find((s) => s.id === id) || {}).label || id;
+  const lines = [];
   for (const s of result.perSource) {
     if (s.fromArchive) {
       const note = s.format === 'html' ? ' (HTML export — JSON is more reliable)' : '';
-      appendCountLine(`${labelFor(s.id)}: ${s.count} people from archive${note}`);
+      lines.push(`${labelFor(s.id)}: ${s.count} people from archive${note}`);
     } else if (s.available) {
-      appendCountLine(`${labelFor(s.id)}: ${s.count} 1:1 handles`);
+      lines.push(`${labelFor(s.id)}: ${s.count} 1:1 handles`);
     } else {
-      appendCountLine(`${labelFor(s.id)}: unavailable, skipped`);
+      lines.push(`${labelFor(s.id)}: unavailable, skipped`);
     }
   }
-  appendCountLine(`→ ${result.people} people (${result.rows} rows) from Mac sources.`);
+  lines.push(`→ ${result.people} people (${result.rows} rows) from Mac sources.`);
+  return lines;
 }
 
 // Show the scannable QR only. The QR image (result.qrDataUrl) still ENCODES the full
@@ -2667,12 +2870,14 @@ async function onImportFromMac() {
   const wantContacts = isSourceChecked('contacts');
   const wantSpreadsheet = isSourceChecked('spreadsheet') && Boolean(pickedSpreadsheet);
   const wantEmail = isSourceChecked('email') && Boolean(stagedEmailCreds);
+  const wantLinkedin = isSourceChecked('linkedin') && Boolean(pickedLinkedin);
   if (
     enabled.length === 0 &&
     archives.length === 0 &&
     !wantContacts &&
     !wantSpreadsheet &&
-    !wantEmail
+    !wantEmail &&
+    !wantLinkedin
   ) {
     els.status.textContent = 'Select at least one source, connect email, pick an archive or choose a CSV.';
     return;
@@ -2682,8 +2887,13 @@ async function onImportFromMac() {
     return;
   }
   els.importMac.disabled = true;
-  els.status.textContent = 'Reading this Mac and importing into Dunbar…';
+  // The readout now lives in the bottom-right (Assistant-style) toast, not the inline #status/.counts
+  // block — clear the inline surfaces and drive a single multi-line toast that updates per source.
+  els.status.textContent = '';
   els.counts.replaceChildren();
+  const RUNNING_TITLE = 'Reading this Mac and importing into Dunbar…';
+  const readout = [];
+  renderImportToast(RUNNING_TITLE, readout);
   let added = 0;
   let updated = 0;
   let anyBridge = false;
@@ -2691,7 +2901,8 @@ async function onImportFromMac() {
     // 1. DB + archive sources — read + merged by the host into one CSV, then imported.
     if (enabled.length > 0 || archives.length > 0) {
       const result = await window.dunbar.importFromMac({ enabled, archives });
-      appendMacCounts(result);
+      readout.push(...macCountLines(result));
+      renderImportToast(RUNNING_TITLE, readout);
       const imported = await importCsvIntoApp(result.csv);
       if (imported) {
         anyBridge = true;
@@ -2710,10 +2921,11 @@ async function onImportFromMac() {
           added += imported.added || 0;
           updated += imported.updated || 0;
         }
-        appendCountLine(`Contacts: ${res.count} from your Mac’s address book`);
+        readout.push(`Contacts: ${res.count} from your Mac’s address book`);
       } else {
-        appendCountLine('Contacts: none found — grant Full Disk Access above, then relaunch');
+        readout.push('Contacts: none found — grant Full Disk Access above, then relaunch');
       }
+      renderImportToast(RUNNING_TITLE, readout);
     }
     // 3. Spreadsheet — the CSV the user staged earlier via "Choose a CSV…".
     if (wantSpreadsheet) {
@@ -2723,14 +2935,15 @@ async function onImportFromMac() {
         added += imported.added || 0;
         updated += imported.updated || 0;
       }
-      appendCountLine('Spreadsheet: imported the chosen CSV');
+      readout.push('Spreadsheet: imported the chosen CSV');
+      renderImportToast(RUNNING_TITLE, readout);
     }
     // 4. Email (IMAP, headers-only) — main connects with the staged session creds, aggregates
     //    correspondents, and returns CSV text for the same import bridge. Creds never persist.
     if (wantEmail) {
       const res = await window.dunbar.importEmail(stagedEmailCreds);
       if (res && res.error) {
-        appendCountLine(`Email: couldn’t connect — ${res.error}`);
+        readout.push(`Email: couldn’t connect — ${res.error}`);
       } else if (res && res.count) {
         const imported = await importCsvIntoApp(res.csv);
         if (imported) {
@@ -2738,28 +2951,68 @@ async function onImportFromMac() {
           added += imported.added || 0;
           updated += imported.updated || 0;
         }
-        appendCountLine(`Email: ${res.count} correspondents from your inbox + sent mail`);
+        readout.push(`Email: ${res.count} correspondents from your inbox + sent mail`);
       } else {
-        appendCountLine('Email: no correspondents found in the lookback window');
+        readout.push('Email: no correspondents found in the lookback window');
       }
+      renderImportToast(RUNNING_TITLE, readout);
+    }
+    // 5. LinkedIn — the staged export (.zip / Connections.csv). Unlike the CSV sources it writes
+    //    THROUGH the app-view write bridge (connections → contacts, folding role/employer into tags)
+    //    and straight to appdb (1:1 message history → interaction touchpoints) in main; created maps
+    //    to "added", enriched (tagged) to "updated". Idempotent — a re-run of the same export is a
+    //    no-op. Runs main's `linkedin-import` on the staged file (no dialog).
+    if (wantLinkedin) {
+      const res = await window.dunbar.linkedinImport();
+      if (res && res.error) {
+        readout.push(`LinkedIn: couldn’t import — ${res.error}`);
+      } else if (res && !res.canceled) {
+        anyBridge = true;
+        added += res.created || 0;
+        updated += res.enriched || 0;
+        // Distinct LinkedIn total line so THIS readout represents the export alongside the Mac sources.
+        // LinkedIn is an off-Mac source, so it gets its OWN "N connections + M messages" line rather
+        // than being folded into the "→ … from Mac sources." subtotal (which stays scoped to the Mac).
+        // Shows even on an idempotent re-run (created/enriched 0) so the export is always represented.
+        const linkedinConnections = res.connections || 0;
+        const linkedinMessages = res.messages || 0;
+        readout.push(
+          `LinkedIn export: ${linkedinConnections} connections${linkedinMessages ? ` + ${linkedinMessages} messages` : ''}`,
+        );
+        readout.push(
+          `→ ${res.created} added, ${res.enriched} tagged, ${res.skippedConnections} skipped`,
+        );
+        readout.push(
+          `→ ${res.interactionsAdded} interactions recorded, ${res.messagesUnmatched} unmatched`,
+        );
+      }
+      renderImportToast(RUNNING_TITLE, readout);
     }
 
     if (!anyBridge) {
-      els.status.textContent = 'Read this Mac, but the app view import bridge wasn’t ready.';
+      renderImportToast('Read this Mac, but the app view import bridge wasn’t ready.', readout, {
+        kind: 'error',
+        done: true,
+      });
     } else {
       // Data has now been imported into Dunbar → reveal the "Continue" → Circles button. Only reached
       // on a completed import (the catch below skips this). Device-to-device sync lives in its own
       // Sync devices overlay now, so no QR is built here.
       revealPostImport();
       if (added || updated) {
-        els.status.textContent = `Imported ✓ — ${added} added, ${updated} updated. Refreshing…`;
+        renderImportToast(`Imported ✓ — ${added} added, ${updated} updated. Refreshing…`, readout, {
+          done: true,
+        });
         reloadAppView();
       } else {
-        els.status.textContent = 'Imported ✓ — no new people (already up to date).';
+        renderImportToast('Imported ✓ — no new people (already up to date).', readout, { done: true });
       }
     }
   } catch (err) {
-    els.status.textContent = `Import failed: ${err && err.message ? err.message : err}`;
+    renderImportToast(`Import failed: ${err && err.message ? err.message : err}`, readout, {
+      kind: 'error',
+      done: true,
+    });
   } finally {
     els.importMac.disabled = false;
   }
@@ -2850,7 +3103,14 @@ els.sourceList.addEventListener('change', (e) => {
 });
 
 // Email connect modal wiring: provider preset prefill, submit (stage creds), and cancel/close.
-els.emailProvider.addEventListener('change', applyEmailPreset);
+els.emailProvider.addEventListener('change', () => {
+  applyEmailPreset();
+  updateEmailAspHelp();
+});
+els.emailAspLink.addEventListener('click', () => {
+  const help = EMAIL_ASP_HELP[els.emailProvider.value];
+  if (help) window.dunbar.openExportUrl(help.linkKey);
+});
 els.emailForm.addEventListener('submit', onEmailSubmit);
 els.emailCancel.addEventListener('click', closeEmailForm);
 els.emailCancel2.addEventListener('click', closeEmailForm);
@@ -3189,6 +3449,11 @@ renderSectionFromCache();
     setAppViewOccluded(true);
     openChromeView = 'assistant';
     highlightActive();
+    // Restore the persisted accordion state (memory across navigation + restart): default EXPANDED on
+    // first run (no stored value) so setup is visible, otherwise honor the user's last choice — e.g. it
+    // stays collapsed after pressing Discover until the user re-expands via the gear.
+    const storedOpen = storedAssistantSettingsOpen();
+    setAssistantSettingsOpen(storedOpen === null ? true : storedOpen);
     // Probe Apple Intelligence + Full Disk Access and toggle Discover accordingly.
     refreshAssistantPrereqs();
     // Rehydrate any in-flight/completed Discover job so leaving the view and returning shows live
@@ -3213,6 +3478,17 @@ renderSectionFromCache();
 
   // Load + persist the selector scaffolding once (provider / review mode / scan scope).
   initAssistantSelectors();
+
+  // Assistant settings accordion: the heading button folds the reqs + fields body away, leaving the
+  // "Let Dunbar fill in the gaps" summary + static gear visible. This user toggle is the ONLY thing
+  // that collapses/expands it. Open state is driven off the body's `hidden` attr so aria-expanded and
+  // the body stay in lockstep.
+  if (els.assistantSettingsToggle) {
+    els.assistantSettingsToggle.addEventListener('click', () => {
+      const isOpen = els.assistantSettingsBody ? !els.assistantSettingsBody.hidden : true;
+      setAssistantSettingsOpen(!isOpen);
+    });
+  }
 
   // Discover (WS-E): start the background scan/extract/guard job in main and show progress + review.
   // Disabled until both prereqs are met (refreshAssistantPrereqs toggles it) and while a job runs.

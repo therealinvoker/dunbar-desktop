@@ -20,6 +20,7 @@ brand-guideline compliance before shipping.
 | `facebook.svg`       | Facebook        | Facebook            |
 | `gmail.svg`          | Gmail           | Email               |
 | `x.svg`              | X (Twitter)     | X (mobile only)     |
+| `linkedin.svg`       | LinkedIn        | LinkedIn            |
 | `googlecalendar.svg` | Google Calendar | Calendar            |
 | `googlesheets.svg`   | Google Sheets   | Spreadsheet         |
 

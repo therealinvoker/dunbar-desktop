@@ -1,0 +1,62 @@
+<!--
+  Representative (trimmed) LinkedIn first-degree people-search results page, saved as a fixture so
+  lib/linkedinGeoScrape.scrapeResultCards can be unit-tested against real-shaped markup WITHOUT a live
+  browser. Structure mirrors LinkedIn's faceted people search: each result is an
+  <li class="reusable-search__result-container"> wrapping an entity-result block whose name lives in a
+  nested <span aria-hidden="true"> (with a sibling visually-hidden "View <name>'s profile" a11y span),
+  a primary subtitle (headline) and a secondary subtitle (location). If LinkedIn's markup drifts, update
+  BOTH this fixture and lib/linkedinGeoScrape.SELECTORS together.
+-->
+<html>
+  <body>
+    <ul class="reusable-search__entity-result-list">
+      <li class="reusable-search__result-container">
+        <div class="entity-result__item">
+          <span class="entity-result__title-text">
+            <a class="app-aware-link" href="https://www.linkedin.com/in/ada-lovelace?miniProfileUrn=urn%3Ali%3Afsd_profile%3A123&amp;trk=search-srp-result">
+              <span aria-hidden="true">Ada Lovelace</span>
+              <span class="visually-hidden">View Ada Lovelace&#39;s profile</span>
+            </a>
+          </span>
+          <div class="entity-result__primary-subtitle">Mathematician at Analytical Engines</div>
+          <div class="entity-result__secondary-subtitle">Vancouver, British Columbia, Canada</div>
+        </div>
+      </li>
+
+      <li class="reusable-search__result-container">
+        <div class="entity-result__item">
+          <span class="entity-result__title-text">
+            <a class="app-aware-link" href="https://www.linkedin.com/in/grace-hopper?trk=search-srp-result">
+              <span aria-hidden="true">Grace Hopper</span>
+              <span class="visually-hidden">View Grace Hopper&#39;s profile</span>
+            </a>
+          </span>
+          <div class="entity-result__primary-subtitle">Rear Admiral &amp; Computer Scientist</div>
+          <div class="entity-result__secondary-subtitle">Greater Vancouver Metropolitan Area</div>
+        </div>
+      </li>
+
+      <li class="reusable-search__result-container">
+        <div class="entity-result__item">
+          <span class="entity-result__title-text">
+            <a class="app-aware-link" href="/in/alan-turing">
+              <span aria-hidden="true">Alan Turing</span>
+              <span class="visually-hidden">View Alan Turing&#39;s profile</span>
+            </a>
+          </span>
+          <div class="entity-result__primary-subtitle">Cryptanalyst</div>
+          <div class="entity-result__secondary-subtitle">Vancouver, BC</div>
+        </div>
+      </li>
+
+      <!-- A promoted / non-person container carrying the SAME result-container class but NO /in/ profile
+           anchor. scrapeResultCards must SKIP it (return only real people), never throw. -->
+      <li class="reusable-search__result-container">
+        <div class="search-marvel-srp__promo">
+          <a class="app-aware-link" href="https://www.linkedin.com/premium/products">Try Premium</a>
+          <div class="entity-result__primary-subtitle">Upgrade to see more</div>
+        </div>
+      </li>
+    </ul>
+  </body>
+</html>

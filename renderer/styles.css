@@ -18,6 +18,11 @@
    WINDOW_FROST_ALPHA (0.9) so the overlays and the main canvas frost to the same degree. */
 :root {
   --window-frost-pct: 90%; /* overlay panel/header backgrounds (via color-mix) */
+  /* OPTION-B TRANSPARENCY SPIKE: single source of truth for the overlaid left rail's width. The
+     rail (.sidenav) is an absolute overlay over the full-bleed webview; in-app views that would
+     otherwise sit under it (the Assistant chrome page) inset their content by this so nothing hides
+     behind the rail. Mirrors dunbar-app's DESKTOP_RAIL_WIDTH (188). */
+  --desktop-rail-width: 188px;
 }
 
 /* The `hidden` attribute is our single source of truth for show/hide across the chrome (renderer.js
@@ -52,8 +57,26 @@ body {
 /* ── Unified shell: one window, LEFT sidebar nav + the app view filling the region to its right ── */
 
 .sidenav {
-  flex: 0 0 auto;
-  width: 188px;
+  /* OPTION-B TRANSPARENCY SPIKE (reversible): the rail is an OVERLAY pinned over the full-bleed
+     webview region (#views is now position:absolute inset:0 below), instead of a flex column that
+     reserves 188px to the LEFT of the board. This lets the app <webview> paint the circles board
+     UNDER the leftmost 188px so the rail's translucent backdrop-filter can (potentially) sample the
+     guest board pixels behind it. To revert: restore `flex: 0 0 auto` (drop position/inset/z-index)
+     here and the flex-row `#views` rule below.
+
+     z-index: the rail is persistent nav that must stay VISIBLE + clickable across the in-app pages
+     AND the full-page chrome sub-views reached from Settings (Connect & Sync, Sync devices — both
+     `.overlay` at z-index:100). So the rail sits ABOVE those (120) — a rail click closes any open
+     overlay (see renderer.js navtab handler) — while staying BELOW genuine top layers: the
+     request-info app-drawer fronting (#view-app z-index:150, an Assistant flow, left as-is) and the
+     toast region (z-index:400). Those overlays inset their content past the rail (see .overlay-panel /
+     .email-modal padding-left) so nothing hides beneath it. */
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 120;
+  width: var(--desktop-rail-width);
   display: flex;
   flex-direction: column;
   gap: var(--space-lg);
@@ -152,8 +175,12 @@ body {
 }
 
 #views {
-  position: relative;
-  flex: 1 1 auto;
+  /* OPTION-B TRANSPARENCY SPIKE (reversible): span the FULL window (x=0 to the right edge) instead
+     of flexing into the region to the RIGHT of the rail. The app <webview> inside now paints edge to
+     edge — including the leftmost 188px UNDER the .sidenav overlay above. To revert: restore
+     `position: relative; flex: 1 1 auto;` and drop the absolute inset. */
+  position: absolute;
+  inset: 0;
   min-width: 0;
   min-height: 0;
 }
@@ -297,6 +324,12 @@ body {
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
   -webkit-app-region: no-drag;
+  /* OPTION-B FIX: Connect & Sync / Sync devices are full-page sub-views reached from Settings, layered
+     over the full-bleed webview with the rail overlaid on their LEFT edge. The rail now paints ABOVE
+     them (z-index:120), so inset the panel's header + body past the rail so its title/✕ close/content
+     aren't hidden beneath it (box-sizing:border-box is global, so width:100% still fits). The frosted
+     panel background still fills the full width; the rail composites over its left strip. */
+  padding-left: var(--desktop-rail-width);
 }
 
 .overlay-header {
@@ -981,6 +1014,11 @@ body {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.45);
+  /* OPTION-B FIX: this modal is nested inside #connect-overlay, so it can't out-stack the rail
+     (z-index:120) — and per the rail-stays-visible requirement it shouldn't. Inset its centered card
+     + scrim past the rail so the card centers in the region right of the rail and the rail composites
+     over the (undimmed) left strip instead of the card hiding under it. */
+  padding-left: var(--desktop-rail-width);
 }
 
 .email-modal[hidden] {
@@ -1128,6 +1166,17 @@ body {
   /* The (usually empty) stack must never swallow clicks meant for the app view; toasts opt back in. */
   pointer-events: none;
   -webkit-app-region: no-drag;
+}
+
+/* Centered popup placement — same toast card, anchored to the middle of the window (not the
+   bottom-right stack), used for a brief confirmation that should read as a popup. */
+.toast-region--center {
+  right: auto;
+  bottom: auto;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  align-items: center;
 }
 
 .toast {
@@ -1361,7 +1410,14 @@ body {
 #view-assistant.assistant-view {
   position: absolute;
   inset: 0;
-  z-index: 100;
+  /* OPTION-B FIX: the Assistant is an in-app PAGE (you leave it via the sidenav), so it must sit
+     BELOW the rail (z-index:50) exactly like #view-app — NOT above it. At the old z-index:100 this
+     absolutely-positioned, full-bleed page painted (and captured clicks) OVER the rail's left 188px,
+     so the rail vanished and its nav tabs were unreachable — the only way out of the Assistant. It
+     still needs to layer over the always-mounted #view-app (z-index:auto/0), so keep it positive but
+     under the rail. Request-info fronting still lifts #view-app to z-index:150 to paint the app
+     drawer over this page; the Connect/Sync overlays (100) and modals (200+) also still layer above. */
+  z-index: 10;
   display: flex;
   flex-direction: column;
   background: transparent;
@@ -1391,6 +1447,12 @@ body {
   max-width: none;
   margin: 0;
   padding: var(--space-lg) var(--space-xl) var(--space-xxxl);
+  /* OPTION-B FIX: the rail now overlays this page's left edge (see #view-assistant z-index above), so
+     inset the scrolling content past the rail (rail width + the normal page gutter) — the eyebrow,
+     "Assistant" title, and every panel clear the rail instead of hiding beneath it, matching how the
+     other views now clear the rail. The transparent .app-titlebar drag strip above stays full-bleed
+     (the rail is also a drag region, so its overlap is harmless). */
+  padding-left: calc(var(--desktop-rail-width) + var(--space-xl));
   /* Readable page surface = the SAME subtle window-frost the app <webview> paints (dunbar-app
      windowFrostBg — --window-frost-pct 90% of --c-bg over the vibrancy). So the Assistant content
      reads as the identical frosted material the Circles canvas does, over the same vibrancy the top
@@ -1450,6 +1512,40 @@ body {
   line-height: 36px;
   letter-spacing: -0.3px;
   color: var(--c-ink);
+}
+
+/* ── Assistant settings accordion ───────────────────────────────────────────────────────────────
+   The Assistant settings card is a click-to-expand disclosure: the "Let Dunbar fill in the gaps"
+   heading + intro copy stay visible as the summary, and the requirement rows + selector fields fold
+   into the body. A full-width transparent header button carries a STATIC gear icon (a settings cue —
+   deliberately NOT a chevron, so it never rotates or tracks open/closed). Scoped to the panel so it
+   matches the surrounding card — no extra hard borders. */
+.assistant-settings-heading {
+  margin: 0 0 var(--space-md);
+}
+
+.assistant-settings-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+
+/* Gear pushed to the right edge — a static settings affordance (no rotation / open-state transform).
+   ~2× the header text so it reads clearly as a settings cue; line-height:1 + the toggle's
+   align-items:center keep it vertically centered without inflating the row. */
+.assistant-settings-gear {
+  margin-left: auto;
+  color: var(--c-muted);
+  font-size: 30px;
+  line-height: 1;
 }
 
 /* The requirement rows share ONE card with the settings fields, so close the group with a divider
