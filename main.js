@@ -1840,6 +1840,13 @@ const SPREADSHEET_TEMPLATE_URL = 'https://thedunbar.app/spreadsheet-template.csv
 // button, in the default browser — never the Electron window). Mirrors the Meta DYI deep links.
 const LINKEDIN_DYI_URL = 'https://www.linkedin.com/mypreferences/d/download-my-data';
 
+// App-specific-password help pages per email provider (opened from the Connect-email form).
+const EMAIL_ASP_URLS = {
+  'asp-gmail': 'https://myaccount.google.com/apppasswords',
+  'asp-icloud': 'https://account.apple.com/account/manage',
+  'asp-outlook': 'https://account.microsoft.com/security',
+};
+
 // Open a platform's "Download Your Information" page — or the Dunbar CSV template — in the default
 // browser. Reused by the Spreadsheet row's "Download the template" link via the 'spreadsheet-template'
 // key, so external opening always goes through shell.openExternal (never the Electron window).
@@ -1849,7 +1856,7 @@ ipcMain.handle('open-export-url', async (_event, platform) => {
       ? SPREADSHEET_TEMPLATE_URL
       : platform === 'linkedin'
         ? LINKEDIN_DYI_URL
-        : helper.META_DYI_URLS[platform];
+        : EMAIL_ASP_URLS[platform] || helper.META_DYI_URLS[platform];
   if (!url) return false;
   try {
     await shell.openExternal(url);

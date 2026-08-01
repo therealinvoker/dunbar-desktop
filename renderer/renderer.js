@@ -160,6 +160,9 @@ const els = {
   emailPort: document.getElementById('email-port'),
   emailUser: document.getElementById('email-user'),
   emailPass: document.getElementById('email-pass'),
+  emailAspHelp: document.getElementById('email-asp-help'),
+  emailAspSteps: document.getElementById('email-asp-steps'),
+  emailAspLink: document.getElementById('email-asp-link'),
   emailError: document.getElementById('email-error'),
   emailCancel: document.getElementById('email-cancel'),
   emailCancel2: document.getElementById('email-cancel-2'),
@@ -1163,6 +1166,33 @@ async function onPickSpreadsheet() {
 // the renderer (session-only) and auto-selects the Email row; the actual headers-only fetch happens
 // in main when the user presses "Import to Dunbar". The password is never persisted or logged.
 
+// Per-provider "how to create an app-specific password" help shown in the Connect-email form.
+// Links open in the default browser via the open-export-url IPC (never the Electron window).
+const EMAIL_ASP_HELP = {
+  gmail: {
+    steps:
+      'Gmail requires 2-Step Verification. Turn it on, then create a 16-character app password ' +
+      'at Google Account ▸ Security ▸ App passwords and paste it above.',
+    linkLabel: 'Open Google app passwords',
+    linkKey: 'asp-gmail',
+  },
+  icloud: {
+    steps:
+      'With two-factor authentication on, sign in at account.apple.com ▸ Sign-In and Security ▸ ' +
+      'App-Specific Passwords ▸ Generate, then paste that password above (not your Apple ID password).',
+    linkLabel: 'Open Apple app-specific passwords',
+    linkKey: 'asp-icloud',
+  },
+  outlook: {
+    steps:
+      'If your account uses two-step verification, create an app password at account.microsoft.com ▸ ' +
+      'Security ▸ Advanced security options ▸ App passwords. (Work/school 365 accounts may have this ' +
+      'disabled by an admin.)',
+    linkLabel: 'Open Microsoft app passwords',
+    linkKey: 'asp-outlook',
+  },
+};
+
 /** Populate the provider dropdown from main's presets (host/port/secure only — no credentials). */
 async function ensureEmailPresets() {
   if (emailPresets) return emailPresets;
@@ -1194,6 +1224,19 @@ function applyEmailPreset() {
   }
 }
 
+/** Show provider-specific app-password steps + link (hidden for Custom / unknown providers). */
+function updateEmailAspHelp() {
+  const help = EMAIL_ASP_HELP[els.emailProvider.value];
+  if (!help) {
+    els.emailAspHelp.hidden = true;
+    return;
+  }
+  els.emailAspSteps.textContent = help.steps;
+  els.emailAspLink.textContent = help.linkLabel;
+  els.emailAspLink.hidden = false;
+  els.emailAspHelp.hidden = false;
+}
+
 async function openEmailForm() {
   await ensureEmailPresets();
   els.emailError.hidden = true;
@@ -1204,6 +1247,7 @@ async function openEmailForm() {
     els.emailUser.value = stagedEmailCreds.user || '';
   }
   els.emailPass.value = '';
+  updateEmailAspHelp();
   els.emailConnect.hidden = false;
   els.emailUser.focus();
 }
@@ -2944,7 +2988,14 @@ els.sourceList.addEventListener('change', (e) => {
 });
 
 // Email connect modal wiring: provider preset prefill, submit (stage creds), and cancel/close.
-els.emailProvider.addEventListener('change', applyEmailPreset);
+els.emailProvider.addEventListener('change', () => {
+  applyEmailPreset();
+  updateEmailAspHelp();
+});
+els.emailAspLink.addEventListener('click', () => {
+  const help = EMAIL_ASP_HELP[els.emailProvider.value];
+  if (help) window.dunbar.openExportUrl(help.linkKey);
+});
 els.emailForm.addEventListener('submit', onEmailSubmit);
 els.emailCancel.addEventListener('click', closeEmailForm);
 els.emailCancel2.addEventListener('click', closeEmailForm);
