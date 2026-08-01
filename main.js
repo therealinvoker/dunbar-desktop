@@ -44,7 +44,8 @@ const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
 const mdns = require('./lib/mdnsAdvertise');
 const { initDesktopNudges } = require('./lib/notifications');
-const { initSelfUpdatePoll } = require('./lib/selfUpdatePoll');
+const { initSelfUpdatePoll, buildHandleIndex, resolvePersonId } = require('./lib/selfUpdatePoll');
+const callHistory = require('./lib/callHistory');
 const linkedinImport = require('./lib/linkedinImport');
 const linkedinGeoScrape = require('./lib/linkedinGeoScrape');
 const syncNotify = require('./lib/syncNotify');
@@ -2087,6 +2088,30 @@ ipcMain.handle('open-export-url', async (_event, platform) => {
 ipcMain.handle('import-contacts', async () => {
   const { csv, count } = helper.buildContactsCsv();
   return { csv, count };
+});
+
+// Desktop-direct PHONE-CALL import: read the Mac's Call History read-only (incl. Continuity/iPhone-
+// relayed cellular calls, which land in this DB) and turn each call into a deterministic 'Called'
+// touchpoint that anchors last-connected/cadence EXACTLY like a text — written straight to appdb (no
+// CSV/mergeContacts, no bridge), so calls only ENRICH existing people and NEVER create one. Idempotent
+// by the deterministic id (INSERT OR IGNORE), so re-running — or the incremental self-update poll
+// mining the same calls later — never double-counts. FDA-gated like Messages; a missing/unreadable DB
+// degrades to count:0. Reuses the poll's phone→person handle index so numbers match people the same way.
+// Returns { calls, matchedHandles, interactionsAdded } | { error }.
+ipcMain.handle('import-call-history', async () => {
+  try {
+    const calls = callHistory.scanCalls({ since: helper.sinceDate() });
+    const index = buildHandleIndex(appdb.listContactsForSearch());
+    const summary = await callHistory.importCalls({
+      appdb,
+      runExclusive,
+      resolvePersonId: (handle) => resolvePersonId(handle, index),
+      calls,
+    });
+    return summary;
+  } catch (err) {
+    return { error: err && err.message ? err.message : String(err) };
+  }
 });
 
 // Query-time message CONTENT search, scoped to the user's own contacts (incl. group chats). The

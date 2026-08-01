@@ -328,6 +328,20 @@ test('checkContactsSource flags an existing-but-unreadable AddressBook as needin
   assert.equal(info.driverError, null);
 });
 
+test('checkCallHistorySource reports Phone calls unavailable (no FDA hint) when the DB is absent', () => {
+  // No Call History store on disk → not an FDA problem, just nothing to read. Uses a bare temp dir (no
+  // better-sqlite3 fixture) so it doesn't depend on the native driver ABI.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-callcheck-'));
+  const info = helper.checkCallHistorySource({ callHistoryDb: path.join(tmp, 'nope.storedata') });
+
+  assert.equal(info.id, 'callhistory');
+  assert.equal(info.label, 'Phone calls');
+  assert.equal(info.available, false);
+  assert.equal(info.exists, false);
+  assert.equal(info.needsFullDiskAccess, false);
+  assert.equal(info.driverError, null);
+});
+
 test('lockedSources reports every local source as needing FDA WITHOUT touching any app data', () => {
   // The pre-grant snapshot main.js returns until Full Disk Access is granted. It must NOT read a
   // single source DB (that would fire the macOS "App Data" prompt), so it takes no paths/opts and
@@ -335,10 +349,10 @@ test('lockedSources reports every local source as needing FDA WITHOUT touching a
   const rows = helper.lockedSources();
   const byId = Object.fromEntries(rows.map((s) => [s.id, s]));
 
-  // Same source set the granted-path checkSources() returns (DB sources + Contacts).
+  // Same source set the granted-path checkSources() returns (DB sources + Contacts + Phone calls).
   assert.deepEqual(
     rows.map((s) => s.id).sort(),
-    ['calendar', 'contacts', 'imessage', 'whatsapp'],
+    ['calendar', 'callhistory', 'contacts', 'imessage', 'whatsapp'],
   );
   for (const s of rows) {
     assert.equal(s.available, false);
@@ -350,6 +364,7 @@ test('lockedSources reports every local source as needing FDA WITHOUT touching a
   // Human labels are preserved so the locked rows read the same as the probed ones.
   assert.equal(byId.imessage.label, 'iMessage / SMS');
   assert.equal(byId.contacts.label, 'Contacts');
+  assert.equal(byId.callhistory.label, 'Phone calls');
 });
 
 test('checkSources flags a missing WhatsApp DB as unavailable, not FDA', () => {

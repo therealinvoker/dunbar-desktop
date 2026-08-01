@@ -163,6 +163,13 @@ contextBridge.exposeInMainWorld('dunbar', {
   importContacts: () => ipcRenderer.invoke('import-contacts'),
 
   /**
+   * Read this Mac's Call History (incl. Continuity/iPhone calls) and record each call as a 'Called'
+   * touchpoint anchoring last-connected/cadence, straight to appdb (never creates a person)
+   * → { calls, matchedHandles, interactionsAdded } | { error }. Never rejects.
+   */
+  importCallHistory: () => ipcRenderer.invoke('import-call-history'),
+
+  /**
    * STAGE a LinkedIn data EXPORT for the batch import: opens a file dialog for the `.zip` (or a bare
    * Connections.csv), validates it, remembers the path in main, and returns a light summary
    * → { canceled? } | { empty:true } | { connections, hasMessages } | { error }. Does NOT import yet.

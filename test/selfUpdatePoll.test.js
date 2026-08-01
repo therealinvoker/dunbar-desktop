@@ -27,8 +27,11 @@ const {
   macSecondsToMs,
   makeReaders,
   createPollRunner,
+  SOURCE_BUILDERS,
+  ACTIVE_SOURCES,
 } = require('../lib/selfUpdatePoll');
 const { touchpointIdFor } = require('../lib/touchpointId');
+const { CALLHISTORY_ID_NAMESPACE, CALLHISTORY_SOURCE } = require('../lib/callHistory');
 
 // ── SQL builders ──────────────────────────────────────────────────────────────────────────────────
 
@@ -102,6 +105,33 @@ test('deriveTouchpoints: falls back to ROWID when a row has no guid', () => {
   const { touchpoints } = deriveTouchpoints({ source: 'whatsapp', rows, handleIndex });
 
   assert.strictEqual(touchpoints[0].id, touchpointIdFor('whatsapp', '20'));
+});
+
+test('callhistory is an actively-mined, rowid-cursored source that emits Called/phone touchpoints', () => {
+  assert.ok(ACTIVE_SOURCES.includes('callhistory'), 'phone calls are mined incrementally like messages');
+  const cfg = SOURCE_BUILDERS.callhistory;
+  assert.strictEqual(cfg.kind, 'Called');
+  assert.strictEqual(cfg.channel, 'phone');
+
+  // Its incremental query cursors on Z_PK, oldest-first, and skips null addresses.
+  const sql = cfg.incremental(15, 200);
+  assert.match(sql, /Z_PK > 15/);
+  assert.match(sql, /ORDER BY Z_PK ASC/);
+  assert.match(sql, /LIMIT 200/);
+
+  // A raw ZCALLRECORD row normalizes into the poll's uniform shape (address→handle, unique_id→guid).
+  const row = cfg.normalizeRow({ rowid: 15, unique_id: 'uuid-15', address: '+15551234567', mac_seconds: 631_152_000, originated: 1 });
+  assert.deepStrictEqual(row, { rowid: 15, guid: 'uuid-15', handle: '+15551234567', macSeconds: 631_152_000, isFromMe: 1 });
+
+  // deriveTouchpoints applies the source's kind/channel/stored-source + the callhistory id namespace,
+  // so a poll-mined call collapses to the SAME id as the standalone backfill import.
+  const handleIndex = buildHandleIndex([{ personId: 'p1', values: ['+15551234567'] }]);
+  const { touchpoints } = deriveTouchpoints({ source: 'callhistory', rows: [row], handleIndex });
+  assert.strictEqual(touchpoints.length, 1);
+  assert.strictEqual(touchpoints[0].kind, 'Called');
+  assert.strictEqual(touchpoints[0].channel, 'phone');
+  assert.strictEqual(touchpoints[0].source, CALLHISTORY_SOURCE);
+  assert.strictEqual(touchpoints[0].id, touchpointIdFor(CALLHISTORY_ID_NAMESPACE, 'uuid-15'));
 });
 
 test('macSecondsToMs: converts Mac seconds-since-2001 to epoch ms; rejects junk', () => {
