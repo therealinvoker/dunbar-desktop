@@ -736,8 +736,8 @@ test('appdb: person_tags table exists and its rows ride the sync envelope (v3, c
 
   const payload = JSON.parse(appdb.readSnapshotJson());
 
-  assert.strictEqual(payload.v, 3, 'snapshot version bumped to v3 (personTags added)');
-  assert.strictEqual(appdb.SYNC_SNAPSHOT_VERSION, 3);
+  assert.strictEqual(payload.v, 4, 'snapshot version bumped to v4 (people.linkedin_url added)');
+  assert.strictEqual(appdb.SYNC_SNAPSHOT_VERSION, 4);
   assert.ok(Array.isArray(payload.personTags), 'personTags is carried in the envelope');
   const tag = payload.personTags[0];
   assert.strictEqual(tag.personId, 'p1');

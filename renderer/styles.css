@@ -1168,6 +1168,17 @@ body {
   -webkit-app-region: no-drag;
 }
 
+/* Centered popup placement — same toast card, anchored to the middle of the window (not the
+   bottom-right stack), used for a brief confirmation that should read as a popup. */
+.toast-region--center {
+  right: auto;
+  bottom: auto;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  align-items: center;
+}
+
 .toast {
   pointer-events: auto;
   display: flex;
@@ -1527,11 +1538,13 @@ body {
   color: inherit;
 }
 
-/* Gear pushed to the right edge — a static settings affordance (no rotation / open-state transform). */
+/* Gear pushed to the right edge — a static settings affordance (no rotation / open-state transform).
+   ~2× the header text so it reads clearly as a settings cue; line-height:1 + the toggle's
+   align-items:center keep it vertically centered without inflating the row. */
 .assistant-settings-gear {
   margin-left: auto;
   color: var(--c-muted);
-  font-size: 15px;
+  font-size: 30px;
   line-height: 1;
 }
 
