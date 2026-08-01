@@ -776,7 +776,7 @@ function renderArchiveRow(li, checkbox, src) {
   const badges = [
     // A parsed archive only lands in `pickedArchives` when count > 0 (empty archives are rejected in
     // onPickArchive), so a picked archive is always a success → green 'ok' badge (sage token).
-    picked ? badge(`${picked.count} people from archive`, 'ok') : badge('no archive yet'),
+    picked ? badge(`${picked.count} people from export`, 'ok') : badge('no export yet'),
   ];
   // Meta's DEFAULT export is HTML; it imports but is parsed best-effort. Nudge toward JSON.
   if (picked && picked.format === 'html') {
