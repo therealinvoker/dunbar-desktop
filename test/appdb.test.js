@@ -715,6 +715,61 @@ test('appdb: linkedin marker has/add/list is idempotent by fingerprint', async (
   assert.deepStrictEqual(markers, ['linkedin:abc', 'linkedin:def']);
 });
 
+test('appdb: person_tags table exists and its rows ride the sync envelope (v3, camelCase)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const tables = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" })
+    .rows.map((r) => r.name);
+
+  assert.ok(tables.includes('person_tags'), 'person_tags table exists (mirrors the phone canonical schema)');
+
+  // A location tag (the "lives in <place>" enrichment) must ride the snapshot so it can sync to the phone.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at) " +
+      "VALUES ('p1','Ada Lovelace','AL','inner','weekly','',0,0)",
+  });
+  appdb.addPersonTag('p1', 'Vancouver', 'location');
+
+  const payload = JSON.parse(appdb.readSnapshotJson());
+
+  assert.strictEqual(payload.v, 3, 'snapshot version bumped to v3 (personTags added)');
+  assert.strictEqual(appdb.SYNC_SNAPSHOT_VERSION, 3);
+  assert.ok(Array.isArray(payload.personTags), 'personTags is carried in the envelope');
+  const tag = payload.personTags[0];
+  assert.strictEqual(tag.personId, 'p1');
+  assert.strictEqual(tag.tag, 'Vancouver');
+  assert.strictEqual(tag.normalizedKey, 'vancouver');
+  assert.strictEqual(tag.source, 'location');
+});
+
+test('appdb: addPersonTag writes source:location, dedupes case-insensitively, is idempotent by id', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const first = appdb.addPersonTag('p1', 'Vancouver', 'location');
+  // A differently-cased/spaced re-add of the SAME place collapses to the deterministic id → no-op.
+  const dup = appdb.addPersonTag('p1', '  vancouver ', 'location');
+  // A blank tag / blank person is ignored.
+  const blankTag = appdb.addPersonTag('p1', '   ', 'location');
+  const blankPerson = appdb.addPersonTag('', 'Vancouver', 'location');
+
+  assert.strictEqual(first.inserted, true);
+  assert.strictEqual(first.id, 'pt_p1_vancouver', 'deterministic id (mirrors dunbar-app personTagId)');
+  assert.strictEqual(dup.inserted, false, 'case/space-insensitive dedupe by normalized key');
+  assert.strictEqual(blankTag.inserted, false);
+  assert.strictEqual(blankPerson.inserted, false);
+
+  assert.strictEqual(appdb.hasPersonTag('p1', 'VANCOUVER'), true, 'hasPersonTag matches case-insensitively');
+  assert.strictEqual(appdb.hasPersonTag('p1', 'Toronto'), false);
+
+  const tags = appdb.listPersonTags('p1');
+  assert.deepStrictEqual(tags, [{ tag: 'Vancouver', source: 'location' }], 'a single deduped location tag');
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);

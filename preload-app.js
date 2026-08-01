@@ -117,6 +117,32 @@ globalThis.__dunbarRelayFetch = function relayFetch(url, init) {
   }
 };
 
+// ── LinkedIn geo-search bridge ("Friends who live in <place>") ────────────────────────────────────
+// The app-view's rail button drives the DESKTOP LinkedIn geo-search + enrichment (Phase 3). Async
+// (ipcRenderer.invoke, NOT sendSync) because a search navigates + scrapes and must never block the
+// sql.js IPC channel. Main owns the isolated persist:linkedin surface, the scrape, the name-match and
+// the `source:'location'` tag write; these are the app-view→main channels that were missing. Both
+// always resolve (never reject) so the UI can degrade gracefully — a transport failure comes back as
+// { ok:false, error } / { error }. STRICTLY user-initiated: the app calls these behind a button only.
+globalThis.__dunbarLinkedinAuthOpen = function linkedinAuthOpen() {
+  // Open (and show) the isolated LinkedIn login surface so the user can sign in ONCE; the session then
+  // persists across launches. Resolves { ok, authenticated? } or { ok:false, error }.
+  try {
+    return ipcRenderer.invoke('linkedin-geo-auth-open');
+  } catch (err) {
+    return Promise.resolve({ ok: false, error: String(err) });
+  }
+};
+globalThis.__dunbarLinkedinGeoSearch = function linkedinGeoSearch(placeName) {
+  // Run ONE geo search for `placeName`; resolves the summary
+  // { searched, geoUrn, scraped, matched, enriched, skipped, plan, needsAuth } — or { error }.
+  try {
+    return ipcRenderer.invoke('linkedin-geo-search', { placeName: String(placeName == null ? '' : placeName) });
+  } catch (err) {
+    return Promise.resolve({ error: String(err) });
+  }
+};
+
 // ── External URL schemes (Text / Call / Email / Maps) ────────────────────────────────────────────
 // The app's "Text" action calls react-native-web's Linking.openURL('sms:…'), which dispatches via
 // `window.open(...)`. Our host embeds the app in a <webview> WITHOUT `allowpopups`, so Chromium drops

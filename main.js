@@ -46,6 +46,7 @@ const mdns = require('./lib/mdnsAdvertise');
 const { initDesktopNudges } = require('./lib/notifications');
 const { initSelfUpdatePoll } = require('./lib/selfUpdatePoll');
 const linkedinImport = require('./lib/linkedinImport');
+const linkedinGeoScrape = require('./lib/linkedinGeoScrape');
 const syncNotify = require('./lib/syncNotify');
 const mcpServer = require('./lib/mcpServer');
 const mcpClientConfig = require('./lib/mcpClientConfig');
@@ -449,6 +450,16 @@ const pickedArchives = {};
 // pickedArchives) so the filesystem path never leaks into the page; the batched `linkedin-import`
 // reads from here. Null until `linkedin-pick` stages a valid file.
 let pickedLinkedin = null;
+// The ISOLATED LinkedIn login/search surface for the geo-search ("Friends who live in <place>")
+// feature. A dedicated hidden-by-default BrowserWindow on the `persist:linkedin` partition so the
+// LinkedIn SESSION COOKIES persist across launches WITHOUT Dunbar ever storing credentials — we rely
+// only on that webview session. Created lazily on the first auth-open / search, reused thereafter,
+// and shown only when the user must sign in or solve a CAPTCHA. Kept in main so no session/URL leaks
+// into the page. Null until first use / after it's closed.
+let linkedinGeoWindow = null;
+// Guards the geo-search handler so only ONE user-initiated search runs at a time (never re-entrant,
+// never background). A second click while a search is in flight is rejected with a clear message.
+let linkedinGeoSearchInFlight = false;
 
 /**
  * The stable, reusable Sync-devices session token. Persisted at `userData/sync-session-token` so the
@@ -1425,6 +1436,11 @@ app.on('before-quit', () => {
   if (assistant) {
     try { assistant.cancel(); } catch { /* best-effort */ }
   }
+  // Close the isolated LinkedIn geo-search surface (its persist:linkedin cookies survive on disk).
+  if (linkedinGeoWindow) {
+    try { if (!linkedinGeoWindow.isDestroyed()) linkedinGeoWindow.destroy(); } catch { /* best-effort */ }
+    linkedinGeoWindow = null;
+  }
   appdb.flush();
 });
 
@@ -1828,6 +1844,185 @@ ipcMain.handle('linkedin-import', async () => {
     return { ...summary, canceled: false };
   } catch (err) {
     return { error: err && err.message ? err.message : String(err) };
+  }
+});
+
+// ── LinkedIn GEO-SEARCH ("Friends who live in <place>") — Phase 3 desktop half ────────────────────
+// STRICTLY USER-INITIATED: these two handlers only ever run behind an explicit rail-button click.
+// There is NO background/automatic/batch mode, ONE search runs at a time, page count is capped, and
+// navigations are human-scale-throttled inside lib/linkedinGeoScrape. We rely ONLY on the persist:linkedin
+// webview SESSION COOKIES (no credential storage), and every failure degrades to "couldn't read results"
+// rather than crashing the app. See the ToS/robustness header in lib/linkedinGeoScrape.js.
+
+/**
+ * Create (or return the existing) ISOLATED LinkedIn surface — a BrowserWindow on the `persist:linkedin`
+ * partition so its session cookies survive across launches without Dunbar storing any credentials.
+ * Hidden by default; shown only when the user must sign in or solve a CAPTCHA. Reused across searches.
+ */
+function ensureLinkedinGeoWindow({ show = false } = {}) {
+  if (linkedinGeoWindow && !linkedinGeoWindow.isDestroyed()) {
+    if (show && !linkedinGeoWindow.isVisible()) linkedinGeoWindow.show();
+    return linkedinGeoWindow;
+  }
+  linkedinGeoWindow = new BrowserWindow({
+    width: 1000,
+    height: 840,
+    show,
+    title: 'Sign in to LinkedIn',
+    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+    webPreferences: {
+      // Dedicated persistent session (cookies only) — the whole no-credential-storage posture.
+      partition: 'persist:linkedin',
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  linkedinGeoWindow.on('closed', () => {
+    linkedinGeoWindow = null;
+  });
+  return linkedinGeoWindow;
+}
+
+/** True when a URL is on a linkedin.com origin (so in-page fetch/scrape uses the session cookies). */
+function isLinkedinUrl(url) {
+  return /^https?:\/\/([a-z0-9-]+\.)*linkedin\.com([/?#]|$)/i.test(String(url || ''));
+}
+
+/** Load `url` into `contents` and resolve when it settles (or a short timeout elapses); reject on a main-frame load failure. */
+function loadUrlAndWait(contents, url, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const finish = (fn, arg) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      contents.removeListener('did-stop-loading', onStop);
+      contents.removeListener('did-fail-load', onFail);
+      fn(arg);
+    };
+    const onStop = () => finish(resolve);
+    const onFail = (_e, code, desc, _failedUrl, isMainFrame) => {
+      // Ignore sub-frame failures + the benign "aborted" that fires on client-side redirects.
+      if (!isMainFrame || code === -3) return;
+      finish(reject, new Error(`load failed (${code}) ${desc || ''}`.trim()));
+    };
+    // Never hang the search forever — resolve on timeout and let the scraper read whatever loaded.
+    const timer = setTimeout(() => finish(resolve), timeoutMs);
+    contents.on('did-stop-loading', onStop);
+    contents.on('did-fail-load', onFail);
+    contents.loadURL(url).catch((err) => finish(reject, err instanceof Error ? err : new Error(String(err))));
+  });
+}
+
+/**
+ * Best-effort authenticated GET→JSON from INSIDE the LinkedIn page context (so it carries the session
+ * cookies + the CSRF token). Used only for typeahead geo-URN resolution; any failure returns null and
+ * lib/linkedinGeoScrape falls back to its curated city map. Requires the window to already be on a
+ * linkedin.com origin (same-origin fetch); otherwise returns null.
+ */
+async function linkedinFetchJson(win, url) {
+  if (!win || win.isDestroyed()) return null;
+  const contents = win.webContents;
+  if (!isLinkedinUrl(contents.getURL())) return null;
+  const script = `(async () => {
+    try {
+      const m = document.cookie.match(/JSESSIONID="?([^";]+)"?/);
+      const res = await fetch(${JSON.stringify(url)}, {
+        headers: { 'csrf-token': m ? m[1] : '', 'accept': 'application/json', 'x-restli-protocol-version': '2.0.0' },
+        credentials: 'include',
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (e) { return null; }
+  })()`;
+  try {
+    return await contents.executeJavaScript(script, true);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Navigate the isolated window to `url` and return the page HTML for lib/linkedinGeoScrape to parse.
+ * If LinkedIn presents a login / checkpoint / auth-wall, SHOW the window (so the user can sign in or
+ * solve the CAPTCHA), flag `state.needsAuth`, and throw so the orchestrator stops this search cleanly.
+ */
+async function scrapeLinkedinPage(win, url, state) {
+  if (!win || win.isDestroyed()) throw new Error('LinkedIn window is not available');
+  const contents = win.webContents;
+  await loadUrlAndWait(contents, url);
+  const landed = contents.getURL();
+  if (/\/(login|checkpoint|authwall)|uas\/login/i.test(landed)) {
+    if (state) state.needsAuth = true;
+    if (!win.isVisible()) win.show();
+    win.focus();
+    throw new Error('LinkedIn needs sign-in or verification — the LinkedIn window has been opened so you can continue, then run the search again.');
+  }
+  const html = await contents.executeJavaScript(
+    'document.documentElement ? document.documentElement.outerHTML : ""',
+  );
+  return typeof html === 'string' ? html : '';
+}
+
+// Open (and show) the isolated persist:linkedin surface so the user can sign in ONCE; the session then
+// persists across launches and is reused for every subsequent search. Resolves as soon as the login
+// page is loaded — it does NOT block waiting for the user to finish authenticating.
+ipcMain.handle('linkedin-geo-auth-open', async () => {
+  try {
+    const win = ensureLinkedinGeoWindow({ show: true });
+    win.show();
+    win.focus();
+    await loadUrlAndWait(win.webContents, 'https://www.linkedin.com/login');
+    return { ok: true, authenticated: isLinkedinUrl(win.webContents.getURL()) };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+// Run ONE user-initiated geo search: resolve the place → geoUrn, load the first-degree geo-filtered
+// people-search page(s) in the persist:linkedin surface, scrape the result cards, match them by NAME
+// against the user's existing friends, and enrich confident matches with a `source:'location'` tag.
+// Returns lib/linkedinGeoScrape's summary { searched, geoUrn, scraped, matched, enriched, skipped, plan }
+// (+ needsAuth when a login/CAPTCHA interrupted it). Never throws — failures come back as { error }.
+ipcMain.handle('linkedin-geo-search', async (_event, args) => {
+  const placeName = args && typeof args.placeName === 'string' ? args.placeName : '';
+  if (!placeName.trim()) return { error: 'Enter a place to search for.' };
+  // ONE search at a time — reject a concurrent click rather than firing overlapping scrapes.
+  if (linkedinGeoSearchInFlight) {
+    return { error: 'A LinkedIn search is already running — let it finish before starting another.' };
+  }
+  linkedinGeoSearchInFlight = true;
+  const state = { needsAuth: false };
+  try {
+    const win = ensureLinkedinGeoWindow({ show: false });
+    // Make sure we're on a linkedin.com origin first (so typeahead + scrape use the session cookies).
+    if (!isLinkedinUrl(win.webContents.getURL())) {
+      try {
+        await loadUrlAndWait(win.webContents, 'https://www.linkedin.com/feed/');
+      } catch {
+        // A feed-load hiccup isn't fatal — resolution falls back to the curated map + scrape retries.
+      }
+    }
+    const summary = await linkedinGeoScrape.runGeoEnrichment({
+      placeName,
+      existingFriends: appdb.listContactsForSearch(),
+      scrapePage: (url) => scrapeLinkedinPage(win, url, state),
+      appdb,
+      runExclusive,
+      // Reserved: the app-view write bridge hardcodes source='linkedin' and cannot yet carry a
+      // source='location' tag, so runGeoEnrichment writes the location tag directly via appdb. Passed
+      // for interface parity + a future app-side follow-up (see the integration-gap note).
+      forwardWrite: (op, input) => mcpWriteBridge.forwardWrite(op, input),
+      // Best-effort authenticated typeahead resolution (curated city map is the fallback).
+      fetchJson: (url) => linkedinFetchJson(win, url),
+      log: (msg) => console.log(msg),
+    });
+    return { ...summary, needsAuth: state.needsAuth, canceled: false };
+  } catch (err) {
+    return { error: err && err.message ? err.message : String(err), needsAuth: state.needsAuth };
+  } finally {
+    linkedinGeoSearchInFlight = false;
   }
 });
 
