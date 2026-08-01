@@ -73,7 +73,8 @@ const CATALOG = [
     kind: 'spreadsheet',
     steps:
       'Import a .csv you exported from another app (columns like name, email, phone, birthday, ' +
-      'mailing address, notes). Have an Excel file? Save it as CSV first.',
+      'mailing address, notes). Have an Excel file? Save it as CSV first. ' +
+      'Use “Download template” for a sample with the exact columns.',
   },
   {
     id: 'email',
@@ -840,7 +841,10 @@ function renderSpreadsheetRow(li, checkbox, src) {
   checkbox.checked = Boolean(pickedSpreadsheet) && spreadsheetSelected;
   li.append(
     controlsGroup(
-      [button('Choose a CSV…', 'secondary', onPickSpreadsheet)],
+      [
+        button('Download template', 'ghost', () => window.dunbar.openExportUrl('spreadsheet-template')),
+        button('Choose a CSV…', 'secondary', onPickSpreadsheet),
+      ],
       [pickedSpreadsheet ? badge('CSV chosen ✓', 'ok') : badge('no file chosen')],
     ),
   );
@@ -1072,16 +1076,7 @@ function renderSources() {
 
     // Instruction copy (when a source has any) is revealed from an inline info popover so the row
     // stays a single line — see infoAffordance. Sits right after the label, before the controls.
-    // The Spreadsheet row also gets a "Download the template" link inside that popover so users can
-    // grab the expected columns/format; it opens the SAME hosted CSV the mobile app links to, in the
-    // default browser via the external-open IPC ('spreadsheet-template') — never in the Electron window.
-    if (src.steps) {
-      const link =
-        src.kind === 'spreadsheet'
-          ? { label: 'Download the template', onClick: () => window.dunbar.openExportUrl('spreadsheet-template') }
-          : undefined;
-      li.append(infoAffordance(src.steps, link));
-    }
+    if (src.steps) li.append(infoAffordance(src.steps));
 
     if (src.kind === 'archive') renderArchiveRow(li, checkbox, src);
     else if (src.kind === 'contacts') renderContactsRow(li, checkbox, src);
