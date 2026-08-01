@@ -1836,11 +1836,20 @@ ipcMain.handle('linkedin-import', async () => {
 // SPREADSHEET_TEMPLATE_URL) so desktop and mobile hand users the SAME template.
 const SPREADSHEET_TEMPLATE_URL = 'https://thedunbar.app/spreadsheet-template.csv';
 
+// LinkedIn's "Get a copy of your data" export page (opened by the LinkedIn row's "Request my data"
+// button, in the default browser — never the Electron window). Mirrors the Meta DYI deep links.
+const LINKEDIN_DYI_URL = 'https://www.linkedin.com/mypreferences/d/download-my-data';
+
 // Open a platform's "Download Your Information" page — or the Dunbar CSV template — in the default
 // browser. Reused by the Spreadsheet row's "Download the template" link via the 'spreadsheet-template'
 // key, so external opening always goes through shell.openExternal (never the Electron window).
 ipcMain.handle('open-export-url', async (_event, platform) => {
-  const url = platform === 'spreadsheet-template' ? SPREADSHEET_TEMPLATE_URL : helper.META_DYI_URLS[platform];
+  const url =
+    platform === 'spreadsheet-template'
+      ? SPREADSHEET_TEMPLATE_URL
+      : platform === 'linkedin'
+        ? LINKEDIN_DYI_URL
+        : helper.META_DYI_URLS[platform];
   if (!url) return false;
   try {
     await shell.openExternal(url);

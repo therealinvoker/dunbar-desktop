@@ -884,7 +884,15 @@ function renderLinkedinRow(li, checkbox, src) {
       ? badge(`${picked.connections} connections${picked.hasMessages ? ' + messages' : ''} from export`, 'ok')
       : badge('no export yet'),
   ];
-  li.append(controlsGroup([button('Choose export…', 'secondary', onPickLinkedin)], badges));
+  li.append(
+    controlsGroup(
+      [
+        button('Request my data', 'ghost', () => window.dunbar.openExportUrl('linkedin')),
+        button('Choose export…', 'secondary', onPickLinkedin),
+      ],
+      badges,
+    ),
+  );
 }
 
 // Pick a LinkedIn export the user downloaded. Like the archive "I have the ZIP" affordance, this only
