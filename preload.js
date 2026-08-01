@@ -177,6 +177,18 @@ contextBridge.exposeInMainWorld('dunbar', {
    */
   linkedinImport: () => ipcRenderer.invoke('linkedin-import'),
 
+  /**
+   * Subscribe to LinkedIn import progress while `linkedinImport()` runs. Fires the pure
+   * `{ phase:'connections'|'messages', processed, total, created, enriched, interactionsAdded }`
+   * shape (throttled). The renderer renders it as a live line + bar in the import toast. Returns an
+   * unsubscribe function.
+   */
+  onLinkedinProgress: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('linkedin-import-progress', listener);
+    return () => ipcRenderer.removeListener('linkedin-import-progress', listener);
+  },
+
   /** IMAP provider presets (host/port/secure only, no credentials) → { gmail, icloud, outlook }. */
   emailPresets: () => ipcRenderer.invoke('email-presets'),
 

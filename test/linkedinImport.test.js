@@ -133,27 +133,15 @@ test('buildConnectionWrite: matched-by-email → fill-empty update carrying [Pos
   assert.ok(!('note' in decision.input), 'no note is sent — enrichment flows through tags');
 });
 
-/** Build a messaged-cohort set (Phase 5 create gate) from name keys + normalized urls. */
-function messagedOf(names = [], urls = []) {
-  const nameMatchKey = require('dunbar-app/src/utils').nameMatchKey;
-  return {
-    nameKeys: new Set(names.map((n) => nameMatchKey(n))),
-    urls: new Set(urls.map((u) => li.normalizeLinkedinUrl(u))),
-  };
-}
-
-test('buildConnectionWrite: unmatched WITH email + messaged → create with tags; unmatched WITHOUT email → skip', () => {
+test('buildConnectionWrite: unmatched WITH email + name → create with tags; unmatched WITHOUT email → skip', () => {
   const handleIndex = buildHandleIndex([]); // nobody exists yet
-  const messaged = messagedOf(['Alan Turing']);
   const create = li.buildConnectionWrite(
     { name: 'Alan Turing', email: 'alan@bletchley.uk', company: 'GCHQ', position: 'Cryptanalyst', connectedOn: '03 Mar 2019' },
     handleIndex,
-    { messaged },
   );
   const skip = li.buildConnectionWrite(
     { name: 'Grace Hopper', email: '', company: 'US Navy', position: 'Rear Admiral', connectedOn: '01 Jan 2020' },
     handleIndex,
-    { messaged },
   );
 
   assert.strictEqual(create.op, 'create');
@@ -165,14 +153,16 @@ test('buildConnectionWrite: unmatched WITH email + messaged → create with tags
   assert.strictEqual(skip.reason, 'no email');
 });
 
-test('buildConnectionWrite: emailed but NOT messaged → skip (Phase 5 constrained create cohort)', () => {
+test('buildConnectionWrite: emailed-but-never-messaged connection is now CREATED (email-v2 policy dropped the messaged gate)', () => {
+  // Under the OLD policy an unmatched, emailed connection the owner had never messaged was skipped
+  // ('not messaged'). The broadened rule creates any unmatched connection with an email + a name.
   const decision = li.buildConnectionWrite(
     { name: 'Alan Turing', email: 'alan@bletchley.uk' },
     buildHandleIndex([]),
-    { messaged: messagedOf([]) }, // nobody was messaged
   );
-  assert.strictEqual(decision.op, 'skip');
-  assert.strictEqual(decision.reason, 'not messaged');
+  assert.strictEqual(decision.op, 'create');
+  assert.strictEqual(decision.input.name, 'Alan Turing');
+  assert.strictEqual(decision.input.email, 'alan@bletchley.uk');
 });
 
 test('buildConnectionWrite: TIER 2 — normalized profile-URL matches an existing person → enrich (never create)', () => {
@@ -224,17 +214,13 @@ test('buildConnectionWrite: TIER 3 — unique name (incl. nickname) enriches; am
 });
 
 test('buildConnectionWrite: a nameless row with only an email is skipped (createFriend needs a name)', () => {
-  const decision = li.buildConnectionWrite({ name: '', email: 'x@y.io' }, buildHandleIndex([]), {
-    messaged: messagedOf([]),
-  });
+  const decision = li.buildConnectionWrite({ name: '', email: 'x@y.io' }, buildHandleIndex([]));
   assert.strictEqual(decision.op, 'skip');
   assert.strictEqual(decision.reason, 'no name');
 });
 
 test('buildConnectionWrite: a connection with no position/company sends no tags', () => {
-  const decision = li.buildConnectionWrite({ name: 'Jo Bloggs', email: 'jo@x.io' }, buildHandleIndex([]), {
-    messaged: messagedOf(['Jo Bloggs']),
-  });
+  const decision = li.buildConnectionWrite({ name: 'Jo Bloggs', email: 'jo@x.io' }, buildHandleIndex([]));
   assert.strictEqual(decision.op, 'create');
   assert.ok(!('tags' in decision.input), 'no tags key when both position and company are empty');
 });
@@ -270,6 +256,31 @@ test('connectionFingerprint: stable for the same fields, differs when name/compa
   // Adding a NEW url signal re-fingerprints so a previously-skipped row is re-evaluated.
   assert.notStrictEqual(li.connectionFingerprint(base), li.connectionFingerprint(urlAdded));
   assert.match(li.connectionFingerprint(base), /^linkedin:[0-9a-f]{40}$/);
+});
+
+/**
+ * The fingerprint the importer produced BEFORE the create-policy token was folded in (name + company +
+ * email + normalized url, NUL-joined). Used to prove the 'email-v2' token now changes every row's
+ * fingerprint — so markers written under the old policy no longer suppress a row on re-import.
+ */
+function legacyFingerprint(row) {
+  const crypto = require('node:crypto');
+  const { normalizeEmail, nameMatchKey } = require('dunbar-app/src/utils');
+  const r = row || {};
+  const key = [
+    nameMatchKey(r.name),
+    String(r.company || '').trim().toLowerCase(),
+    r.email ? normalizeEmail(r.email) : '',
+    li.normalizeLinkedinUrl(r.url),
+  ].join('\u0000');
+  return `linkedin:${crypto.createHash('sha1').update(key, 'utf8').digest('hex')}`;
+}
+
+test('connectionFingerprint: the create-policy token changes every fingerprint (invalidates old markers)', () => {
+  const row = { name: 'Ada Lovelace', company: 'Analytical Engines', email: 'ada@x.io' };
+  // Same fields, but the current fingerprint now bakes in the 'email-v2' policy token → it MUST differ
+  // from the pre-token (legacy) fingerprint, so a marker stored under the old policy can't match it.
+  assert.notStrictEqual(li.connectionFingerprint(row), legacyFingerprint(row));
 });
 
 // ── message derivation (Part B) ────────────────────────────────────────────────────────────────
@@ -457,11 +468,10 @@ test('runLinkedinImport: creates/enriches contacts + interactions, then re-impor
     runExclusive: env.runExclusive,
   });
 
-  // Phase 5 constrained cohort: only (connected AND messaged AND has email) is created. Ada was
-  // messaged (c1) and has an email → create. Alan has an email but was NOT messaged → skip. Grace has
-  // no email → skip. So exactly ONE create.
-  assert.strictEqual(first.created, 1, 'only the messaged, email-bearing connection (Ada) is created');
-  assert.strictEqual(first.skippedConnections, 2, 'Alan (not messaged) + Grace (no email) are skipped');
+  // 'email-v2' policy: any unmatched connection with an email + a name is created — the messaged gate
+  // is gone. Ada + Alan both have emails → created. Grace has no email → skipped. So TWO creates.
+  assert.strictEqual(first.created, 2, 'both email-bearing connections (Ada + Alan) are created');
+  assert.strictEqual(first.skippedConnections, 1, 'only Grace (no email) is skipped');
   assert.strictEqual(first.interactionsAdded, 2, 'both c1 messages attributed to Ada');
   assert.strictEqual(first.enriched, 0);
 
@@ -483,6 +493,77 @@ test('runLinkedinImport: creates/enriches contacts + interactions, then re-impor
   assert.strictEqual(second.enriched, 0);
   assert.strictEqual(second.interactionsAdded, 0, 're-import adds no interactions (deterministic ids)');
   assert.strictEqual(second.skippedConnections, 3, 'all connections are marker no-ops on re-import');
+});
+
+test('runLinkedinImport: a row marker-skipped under the OLD policy is re-evaluated (created) under email-v2', async () => {
+  // Simulate a prior import under the OLD policy: Alan (emailed, never messaged) was skipped and his
+  // OLD-scheme fingerprint was marked. Because the marker predates the 'email-v2' policy token, the
+  // NEW fingerprint differs → the row is re-evaluated and, under the broadened rule, created.
+  const env = makeFakeEnv();
+  const alan = {
+    firstName: 'Alan',
+    lastName: 'Turing',
+    name: 'Alan Turing',
+    url: '',
+    email: 'alan@bletchley.uk',
+    company: 'Bletchley Park',
+    position: 'Cryptanalyst',
+    connectedOn: '03 Mar 2019',
+  };
+  env.appdb.addLinkedinMarker(legacyFingerprint(alan));
+
+  const archive = {
+    connectionsText: [
+      'First Name,Last Name,URL,Email Address,Company,Position,Connected On',
+      'Alan,Turing,,alan@bletchley.uk,Bletchley Park,Cryptanalyst,03 Mar 2019',
+    ].join('\n'),
+    profileText: 'First Name,Last Name\nGrace,Hopper',
+    messagesText: '',
+  };
+
+  const res = await li.runLinkedinImport({
+    archive,
+    appdb: env.appdb,
+    forwardWrite: env.forwardWrite,
+    runExclusive: env.runExclusive,
+  });
+
+  assert.strictEqual(res.created, 1, 'the old marker no longer suppresses the row — it is created');
+  assert.strictEqual(res.skippedConnections, 0);
+});
+
+test('runLinkedinImport: emits throttled progress for the connections + messages phases', async () => {
+  const archive = {
+    connectionsText: CONNECTIONS_CSV,
+    profileText: 'First Name,Last Name\nGrace,Hopper',
+    messagesText: [
+      'CONVERSATION ID,CONVERSATION TITLE,FROM,SENDER PROFILE URL,TO,RECIPIENT PROFILE URLS,DATE,SUBJECT,CONTENT,FOLDER',
+      'c1,,Grace Hopper,,Ada Lovelace,,2020-01-01 10:00:00 UTC,,hi,INBOX',
+    ].join('\n'),
+  };
+  const env = makeFakeEnv();
+  const ticks = [];
+
+  const summary = await li.runLinkedinImport({
+    archive,
+    appdb: env.appdb,
+    forwardWrite: env.forwardWrite,
+    runExclusive: env.runExclusive,
+    onProgress: (p) => ticks.push(p),
+  });
+
+  const phases = new Set(ticks.map((t) => t.phase));
+
+  assert.ok(phases.has('connections'), 'a connections-phase tick was emitted');
+  assert.ok(phases.has('messages'), 'a messages-phase tick was emitted');
+  // Every tick carries the running tallies and a total scoped to its phase.
+  assert.ok(ticks.every((t) => typeof t.processed === 'number' && typeof t.total === 'number'));
+  // The final connections boundary reports the full total with the completed create tally folded in.
+  const connectionTicks = ticks.filter((t) => t.phase === 'connections');
+  const lastConnection = connectionTicks[connectionTicks.length - 1];
+  assert.strictEqual(lastConnection.processed, archive.connectionsText ? summary.connections : 0);
+  assert.strictEqual(lastConnection.total, summary.connections);
+  assert.strictEqual(lastConnection.created, summary.created);
 });
 
 test('runLinkedinImport: enriches an existing person by profile URL (no email) and never creates them', async () => {

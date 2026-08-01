@@ -1826,7 +1826,21 @@ ipcMain.handle('linkedin-pick', async () => {
 //     with deterministic ids (never storing the message body), batched under the writeQueue mutex.
 // Returns a SUMMARY { created, enriched, skippedConnections, interactionsAdded, messagesUnmatched }
 // (plus connections/messages totals). Never throws — a parse/read failure comes back as { error }.
-ipcMain.handle('linkedin-import', async () => {
+// Push a throttled LinkedIn import-progress tick to the renderer so the bottom-right import toast can
+// show a live "LinkedIn: importing… X / Y" bar below the Mac-source lines. Best-effort: a
+// missing/destroyed sender is a silent no-op (the completed summary drives the final readout). Payload
+// is the pure { phase, processed, total, created, enriched, interactionsAdded } shape from
+// runLinkedinImport's onProgress.
+function pushLinkedinProgress(sender, progress) {
+  try {
+    if (!sender || sender.isDestroyed()) return;
+    sender.send('linkedin-import-progress', progress);
+  } catch (err) {
+    console.warn(`[linkedin] progress dispatch failed: ${err && err.message ? err.message : String(err)}`);
+  }
+}
+
+ipcMain.handle('linkedin-import', async (event) => {
   if (!pickedLinkedin) return { canceled: true };
   try {
     const archive = linkedinImport.loadArchive(pickedLinkedin);
@@ -1840,6 +1854,10 @@ ipcMain.handle('linkedin-import', async () => {
       // the writeQueue mutex — the orchestrator must NOT re-wrap it in runExclusive).
       forwardWrite: (op, input) => mcpWriteBridge.forwardWrite(op, input),
       runExclusive,
+      // Forward throttled progress to the renderer so the import toast can show a live LinkedIn bar
+      // (mirrors pushSyncProgress / the assistant-progress channel). Best-effort — a dead sender is a
+      // silent no-op; the returned summary is the source of truth for the completed readout.
+      onProgress: (p) => pushLinkedinProgress(event.sender, p),
       log: (msg) => console.log(msg),
     });
     return { ...summary, canceled: false };
