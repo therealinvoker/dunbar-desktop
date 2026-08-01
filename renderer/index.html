@@ -372,12 +372,35 @@
               <p class="assistant-eyebrow">Dunbar</p>
               <h1 class="assistant-display" id="assistant-page-title">Assistant</h1>
             </header>
-              <section class="panel">
-                <!-- Explainer copy is aligned with the mobile assistant intro (dunbar-app
-                     src/lib/assistant-intro.ts → ASSISTANT_INTRO_TITLE "Let Dunbar’s assistant fill
-                     in the gaps"): the shared "fill in the gaps" framing, kept desktop-specific with
-                     the on-device/local + birthdays/family wording so both platforms read the same. -->
-                <h2>Let Dunbar fill in the gaps, on your Mac</h2>
+              <!-- Assistant settings: ONE card combining the intro copy, the prereq requirements, and
+                   the selector fields — now a click-to-expand ACCORDION. The "Let Dunbar fill in the
+                   gaps" heading + intro copy stay visible as the card's summary (explainer aligned with
+                   the mobile assistant intro, dunbar-app src/lib/assistant-intro.ts → "Let Dunbar's
+                   assistant fill in the gaps"); the requirement rows (Apple Intelligence, Full Disk
+                   Access — populated by refreshAssistantPrereqs(), each row's controls built with the
+                   shared badge()/button() helpers) and the selector fields collapse into the body.
+                   The heading is a real <button> (aria-expanded/aria-controls) so it is keyboard- and
+                   screen-reader-accessible. A static gear icon marks it as settings (it does NOT rotate
+                   or otherwise track open/closed). Default EXPANDED on open (setAssistantSettingsOpen(true)
+                   in openAssistant) so first-time users can complete setup; it collapses/expands ONLY on
+                   the user's toggle click/keypress — never automatically on a Discover run.
+                   Selector scaffolding (WS-A) + live provider logic (WS-D): selections persist to the
+                   synced `settings` table (survive relaunch + sync to the phone). The Model selector
+                   is live — Apple FM (default), a one-click-downloadable local MLX model, and a
+                   bring-your-own local OpenAI-compatible endpoint. -->
+              <section class="panel assistant-settings-accordion open" id="assistant-settings-accordion">
+                <h2 class="assistant-settings-heading">
+                  <button
+                    type="button"
+                    id="assistant-settings-toggle"
+                    class="assistant-settings-toggle"
+                    aria-expanded="true"
+                    aria-controls="assistant-settings-body"
+                  >
+                    <span class="assistant-settings-title">Let Dunbar fill in the gaps, on your Mac</span>
+                    <span class="assistant-settings-gear" aria-hidden="true">⚙</span>
+                  </button>
+                </h2>
                 <p class="panel-intro">
                   The Assistant reads your local Messages and WhatsApp <strong>on this Mac</strong>
                   using Apple’s on-device intelligence — nothing is uploaded and no message text ever
@@ -385,20 +408,7 @@
                   birthdays, and the names of partners, kids and family, so Dunbar can remind you
                   about the people who matter to the people you care about.
                 </p>
-              </section>
-
-              <!-- Assistant settings: ONE card combining the prereq requirements with the selector
-                   fields. The two requirement rows (Apple Intelligence, Full Disk Access) are
-                   populated by refreshAssistantPrereqs() — each row's controls (a status badge + an
-                   optional fix button) are built with the shared badge()/button() helpers, mirroring
-                   the Connect panel's FDA affordance — and are self-labeling, so they sit directly
-                   under the single heading, above the settings fields.
-                   Selector scaffolding (WS-A) + live provider logic (WS-D): selections persist to the
-                   synced `settings` table (survive relaunch + sync to the phone). The Model selector
-                   is live — Apple FM (default), a one-click-downloadable local MLX model, and a
-                   bring-your-own local OpenAI-compatible endpoint. -->
-              <section class="panel">
-                <h2>Assistant settings</h2>
+                <div id="assistant-settings-body" class="assistant-settings-body">
                 <ul class="assistant-reqs">
                   <li class="assistant-req" id="assistant-req-ai">
                     <div class="assistant-req-text">
@@ -484,6 +494,7 @@
                     <option value="all">All messages</option>
                   </select>
                   <span class="assistant-field-hint">A wider window finds more, but takes longer to scan.</span>
+                </div>
                 </div>
                 </div>
               </section>

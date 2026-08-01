@@ -177,6 +177,10 @@ const els = {
   assistantModelProvider: document.getElementById('assistant-model-provider'),
   assistantReviewMode: document.getElementById('assistant-review-mode'),
   assistantScanScope: document.getElementById('assistant-scan-scope'),
+  // Assistant settings accordion: the heading toggles the reqs + fields body (open by default).
+  assistantSettingsAccordion: document.getElementById('assistant-settings-accordion'),
+  assistantSettingsToggle: document.getElementById('assistant-settings-toggle'),
+  assistantSettingsBody: document.getElementById('assistant-settings-body'),
   assistantDiscover: document.getElementById('assistant-discover'),
   assistantDiscoverHint: document.getElementById('assistant-discover-hint'),
   assistantRequestInfo: document.getElementById('assistant-request-info'),
@@ -1905,6 +1909,20 @@ function updateAssistantProgressToast(snap) {
 }
 
 /**
+ * Expand/collapse the Assistant settings accordion. The "Let Dunbar fill in the gaps" heading + intro
+ * copy stay visible as the card's summary; only the requirement rows + selector fields (the body) fold
+ * away. Keeps aria-expanded and the body's `hidden` attribute in step so keyboard + screen-reader users
+ * see the same state as the gear affordance. Driven ONLY by the user (the heading toggle button /
+ * keyboard); default is EXPANDED (set on open) so first-time setup is visible. It deliberately does NOT
+ * auto-collapse on a Discover run completing, failing, or cancelling.
+ */
+function setAssistantSettingsOpen(open) {
+  if (els.assistantSettingsAccordion) els.assistantSettingsAccordion.classList.toggle('open', open);
+  if (els.assistantSettingsToggle) els.assistantSettingsToggle.setAttribute('aria-expanded', String(open));
+  if (els.assistantSettingsBody) els.assistantSettingsBody.hidden = !open;
+}
+
+/**
  * Master paint for the job snapshot: toggles the idle explainer vs the progress bar vs the review
  * list, and keeps the Discover button in step. Called from the progress subscription AND on view open
  * (rehydrate). Tolerates a null/partial snapshot.
@@ -3334,6 +3352,9 @@ renderSectionFromCache();
     setAppViewOccluded(true);
     openChromeView = 'assistant';
     highlightActive();
+    // Settings start EXPANDED on open so first-time users can complete setup; a completed Discover run
+    // collapses it again (renderAssistantJob) to let the results take focus.
+    setAssistantSettingsOpen(true);
     // Probe Apple Intelligence + Full Disk Access and toggle Discover accordingly.
     refreshAssistantPrereqs();
     // Rehydrate any in-flight/completed Discover job so leaving the view and returning shows live
@@ -3358,6 +3379,17 @@ renderSectionFromCache();
 
   // Load + persist the selector scaffolding once (provider / review mode / scan scope).
   initAssistantSelectors();
+
+  // Assistant settings accordion: the heading button folds the reqs + fields body away, leaving the
+  // "Let Dunbar fill in the gaps" summary + static gear visible. This user toggle is the ONLY thing
+  // that collapses/expands it. Open state is driven off the body's `hidden` attr so aria-expanded and
+  // the body stay in lockstep.
+  if (els.assistantSettingsToggle) {
+    els.assistantSettingsToggle.addEventListener('click', () => {
+      const isOpen = els.assistantSettingsBody ? !els.assistantSettingsBody.hidden : true;
+      setAssistantSettingsOpen(!isOpen);
+    });
+  }
 
   // Discover (WS-E): start the background scan/extract/guard job in main and show progress + review.
   // Disabled until both prereqs are met (refreshAssistantPrereqs toggles it) and while a job runs.

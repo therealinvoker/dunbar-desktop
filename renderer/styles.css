@@ -1503,6 +1503,38 @@ body {
   color: var(--c-ink);
 }
 
+/* ── Assistant settings accordion ───────────────────────────────────────────────────────────────
+   The Assistant settings card is a click-to-expand disclosure: the "Let Dunbar fill in the gaps"
+   heading + intro copy stay visible as the summary, and the requirement rows + selector fields fold
+   into the body. A full-width transparent header button carries a STATIC gear icon (a settings cue —
+   deliberately NOT a chevron, so it never rotates or tracks open/closed). Scoped to the panel so it
+   matches the surrounding card — no extra hard borders. */
+.assistant-settings-heading {
+  margin: 0 0 var(--space-md);
+}
+
+.assistant-settings-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+
+/* Gear pushed to the right edge — a static settings affordance (no rotation / open-state transform). */
+.assistant-settings-gear {
+  margin-left: auto;
+  color: var(--c-muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
 /* The requirement rows share ONE card with the settings fields, so close the group with a divider
    and some breathing room before the first .assistant-field below. */
 .assistant-reqs {
