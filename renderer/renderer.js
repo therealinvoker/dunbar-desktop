@@ -171,6 +171,7 @@ const els = {
   // centered-popup placement for the same toast component (showToast placement:'center').
   toastRegion: document.getElementById('toast-region'),
   toastRegionCenter: document.getElementById('toast-region-center'),
+  toastRegionBottomCenter: document.getElementById('toast-region-bottom-center'),
   // Assistant view (WS-A chrome shell): the overlay + its prereq rows, selectors, and actions.
   assistantView: document.getElementById('view-assistant'),
   assistantAiDesc: document.getElementById('assistant-req-ai-desc'),
@@ -281,12 +282,13 @@ function pauseToastTimer(key) {
  *   details?: string[],
  *   dismissAfterMs?: number,
  *   key?: string,
- *   placement?: 'center',
+ *   placement?: 'center'|'bottom-center',
  *   onClick?: () => void,
  *   onClose?: () => void,
  *   closeLabel?: string,
  * }} message  Composed message (see lib/syncNotify.js `composeSyncMessage`). `placement:'center'`
- *   renders the card in the centered-popup region instead of the bottom-right stack. `details` renders one
+ *   renders the card in the centered-popup region; `placement:'bottom-center'` renders it centered along
+ *   the window's bottom edge; anything else uses the bottom-right stack. `details` renders one
  *   line per entry under the body — the seam for additional sync reporting. `onClick` makes the whole
  *   card activatable (click / Enter / Space) → runs the handler then dismisses (used by the Assistant
  *   "ready" toast to jump to review). `onClose` overrides what the ✕ does (e.g. cancel a running job
@@ -295,9 +297,12 @@ function pauseToastTimer(key) {
  */
 function showToast(message) {
   const msg = message || {};
-  // `placement:'center'` routes to the centered-popup region; everything else uses the bottom-right
-  // stack. Same card/animation/dismiss logic for both — only the fixed container differs.
-  const region = msg.placement === 'center' && els.toastRegionCenter ? els.toastRegionCenter : els.toastRegion;
+  // Route by placement — all three regions render the SAME card/animation/dismiss logic; only the
+  // fixed container anchor differs. `center` = middle popup; `bottom-center` = centered bottom strip;
+  // default = bottom-right stack.
+  let region = els.toastRegion;
+  if (msg.placement === 'center' && els.toastRegionCenter) region = els.toastRegionCenter;
+  else if (msg.placement === 'bottom-center' && els.toastRegionBottomCenter) region = els.toastRegionBottomCenter;
   const kind = msg.kind === 'error' ? 'error' : 'success';
   const key = msg.key || 'default';
   if (!region) return () => {};
@@ -345,6 +350,26 @@ function showToast(message) {
       list.append(li);
     });
     content.append(list);
+  }
+
+  // Secondary progress bar (e.g. the LinkedIn import running below the Mac-source readout lines).
+  // Reuses the shared `.toast-progress` styling; its label is caller-supplied text (not the sync
+  // percent copy). Distinct from `progressBar` below, which owns the whole card for phone-sync.
+  if (msg.subProgress) {
+    const label = document.createElement('p');
+    label.className = 'toast-body';
+    content.append(label);
+    const track = document.createElement('div');
+    track.className = 'toast-progress toast-progress-track';
+    track.setAttribute('role', 'progressbar');
+    track.setAttribute('aria-label', msg.subProgress.label || 'Import progress');
+    track.setAttribute('aria-valuemin', '0');
+    track.setAttribute('aria-valuemax', '100');
+    const fill = document.createElement('div');
+    fill.className = 'toast-progress-fill';
+    track.append(fill);
+    content.append(track);
+    applyProgressBar(track, fill, label, msg.subProgress.progress, () => msg.subProgress.label || '');
   }
 
   // Progress variant: a determinate/indeterminate bar under the title, updated IN PLACE on later ticks
@@ -940,12 +965,13 @@ async function onPickLinkedin() {
       return;
     }
     pickedLinkedin = { connections: res.connections, hasMessages: res.hasMessages };
-    // Surface the "ready" confirmation as the centered popup toast (not just the inline status line),
-    // shown once per successful pick.
+    // Surface the "ready" confirmation as the bottom-centered white toast strip (reusing the shared
+    // toast component's bottom-center placement) rather than the middle-of-screen popup, shown once
+    // per successful pick.
     els.status.textContent = '';
     showToast({
       key: 'linkedin-staged',
-      placement: 'center',
+      placement: 'bottom-center',
       title: 'LinkedIn export ready — it’ll import when you press Import.',
     });
     renderSources();
@@ -2707,18 +2733,28 @@ async function startAssistantDiscover() {
 
 const IMPORT_TOAST_KEY = 'import';
 
+/** Thousands-grouped integer for readout copy (e.g. 10001 → "10,001"). */
+function fmtCount(n) {
+  return Number(n || 0).toLocaleString();
+}
+
 // Render the import progress/results in the SAME bottom-right toast the Assistant uses: one multi-line,
 // themed card in the 'import' slot, updated as each source finishes (title = headline, `lines` = the
 // per-source readout). While the run is in progress the card persists (dismissAfterMs:0); the terminal
 // call passes done:true so it falls back to the normal auto-dismiss (success retires on its own, an
 // error stays until dismissed). This replaces the old inline `#status` + `.counts` readout block.
-function renderImportToast(title, lines, { kind = 'success', done = false } = {}) {
+//
+// `subProgress` (optional) renders a determinate/indeterminate progress bar + label UNDER the readout
+// lines, reusing the shared `.toast-progress` styling — used to show the LinkedIn import running below
+// the Mac-source lines. Shape: `{ label, progress:{ percent?, indeterminate? } }` (null = no bar).
+function renderImportToast(title, lines, { kind = 'success', done = false, subProgress = null } = {}) {
   showToast({
     key: IMPORT_TOAST_KEY,
     kind,
     title,
     details: lines.filter(Boolean),
     dismissAfterMs: done ? undefined : 0,
+    subProgress,
   });
 }
 
@@ -2897,10 +2933,14 @@ async function onImportFromMac() {
   let added = 0;
   let updated = 0;
   let anyBridge = false;
+  // Mac-sources people subtotal (from importFromMac). Kept so the completion readout can print a GRAND
+  // total that folds LinkedIn-created contacts into it while still labelling the Mac subtotal.
+  let macPeople = 0;
   try {
     // 1. DB + archive sources — read + merged by the host into one CSV, then imported.
     if (enabled.length > 0 || archives.length > 0) {
       const result = await window.dunbar.importFromMac({ enabled, archives });
+      macPeople = result.people || 0;
       readout.push(...macCountLines(result));
       renderImportToast(RUNNING_TITLE, readout);
       const imported = await importCsvIntoApp(result.csv);
@@ -2961,30 +3001,68 @@ async function onImportFromMac() {
     //    THROUGH the app-view write bridge (connections → contacts, folding role/employer into tags)
     //    and straight to appdb (1:1 message history → interaction touchpoints) in main; created maps
     //    to "added", enriched (tagged) to "updated". Idempotent — a re-run of the same export is a
-    //    no-op. Runs main's `linkedin-import` on the staged file (no dialog).
+    //    no-op. Runs main's `linkedin-import` on the staged file (no dialog). While it runs, a live
+    //    progress bar/line shows BELOW the Mac-source lines (main streams `linkedin-import-progress`).
     if (wantLinkedin) {
-      const res = await window.dunbar.linkedinImport();
+      // Running totals for the source-scale copy — connections are known from the staged pick up front;
+      // the message total lands on the first messages-phase tick. Both refine as ticks arrive.
+      let connTotal = (pickedLinkedin && pickedLinkedin.connections) || 0;
+      let msgTotal = 0;
+      const scaleText = () =>
+        `${fmtCount(connTotal)} connections${msgTotal ? ` + ${fmtCount(msgTotal)} messages` : ''} from export`;
+      const renderLinkedinProgress = (tick) => {
+        const phase = tick && tick.phase === 'messages' ? 'messages' : 'connections';
+        if (tick) {
+          if (tick.phase === 'connections') connTotal = tick.total || connTotal;
+          if (tick.phase === 'messages') msgTotal = tick.total || msgTotal;
+        }
+        const processed = tick ? tick.processed || 0 : 0;
+        const total = tick ? tick.total || 0 : 0;
+        const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : null;
+        const noun = phase === 'messages' ? 'messages' : 'connections';
+        const label = `LinkedIn: importing ${noun}… ${fmtCount(processed)} / ${fmtCount(total)} — ${scaleText()}`;
+        renderImportToast(RUNNING_TITLE, readout, {
+          subProgress: { label, progress: { percent, indeterminate: percent === null } },
+        });
+      };
+      // Seed an indeterminate bar immediately so LinkedIn is represented the moment its import starts.
+      renderLinkedinProgress(null);
+      const offLinkedinProgress =
+        typeof window.dunbar.onLinkedinProgress === 'function'
+          ? window.dunbar.onLinkedinProgress((tick) => renderLinkedinProgress(tick))
+          : null;
+      let res;
+      try {
+        res = await window.dunbar.linkedinImport();
+      } finally {
+        if (typeof offLinkedinProgress === 'function') offLinkedinProgress();
+      }
       if (res && res.error) {
         readout.push(`LinkedIn: couldn’t import — ${res.error}`);
       } else if (res && !res.canceled) {
         anyBridge = true;
         added += res.created || 0;
         updated += res.enriched || 0;
-        // Distinct LinkedIn total line so THIS readout represents the export alongside the Mac sources.
-        // LinkedIn is an off-Mac source, so it gets its OWN "N connections + M messages" line rather
-        // than being folded into the "→ … from Mac sources." subtotal (which stays scoped to the Mac).
-        // Shows even on an idempotent re-run (created/enriched 0) so the export is always represented.
-        const linkedinConnections = res.connections || 0;
-        const linkedinMessages = res.messages || 0;
+        // LinkedIn summary — surfaces created AND enriched (previously enriched was invisible) plus the
+        // interaction count, in the shape the readout calls for. Shown even on an idempotent re-run
+        // (created/enriched 0) so the export is always represented alongside the Mac sources.
+        const created = res.created || 0;
+        const enriched = res.enriched || 0;
+        const interactions = res.interactionsAdded || 0;
         readout.push(
-          `LinkedIn export: ${linkedinConnections} connections${linkedinMessages ? ` + ${linkedinMessages} messages` : ''}`,
+          `LinkedIn: ${fmtCount(res.connections || 0)} connections (${fmtCount(created)} created · ${fmtCount(enriched)} enriched) · ${fmtCount(interactions)} interactions`,
         );
         readout.push(
-          `→ ${res.created} added, ${res.enriched} tagged, ${res.skippedConnections} skipped`,
+          `→ ${fmtCount(res.skippedConnections || 0)} skipped · ${fmtCount(res.messagesUnmatched || 0)} messages unmatched`,
         );
-        readout.push(
-          `→ ${res.interactionsAdded} interactions recorded, ${res.messagesUnmatched} unmatched`,
-        );
+        // Fold LinkedIn creations into a GRAND people total so the tally reflects them too, while the
+        // Mac subtotal ("→ … from Mac sources.") stays scoped to the Mac. Only shown when LinkedIn
+        // actually created people this run.
+        if (created > 0) {
+          readout.push(
+            `→ ${fmtCount(macPeople + created)} people total (${fmtCount(macPeople)} from Mac + ${fmtCount(created)} from LinkedIn).`,
+          );
+        }
       }
       renderImportToast(RUNNING_TITLE, readout);
     }

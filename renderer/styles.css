@@ -1179,6 +1179,16 @@ body {
   align-items: center;
 }
 
+/* Bottom-centered placement — same toast card, anchored centered along the window's bottom edge (not
+   the middle popup, not the bottom-right stack). A calm confirmation strip. */
+.toast-region--bottom-center {
+  right: auto;
+  left: 50%;
+  bottom: var(--space-lg);
+  transform: translateX(-50%);
+  align-items: center;
+}
+
 .toast {
   pointer-events: auto;
   display: flex;

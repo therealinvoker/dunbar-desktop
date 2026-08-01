@@ -597,10 +597,23 @@
 
     <!-- Centered popup variant of the same toast component (showToast placement:'center'). Same card
          styling/behavior; anchored to the middle of the window instead of the bottom-right stack, for a
-         brief confirmation that should read as a popup (e.g. the LinkedIn "export ready" notice). -->
+         brief confirmation that should read as a popup. -->
     <div
       id="toast-region-center"
       class="toast-region toast-region--center"
+      role="region"
+      aria-label="Alerts"
+      aria-live="polite"
+      aria-relevant="additions"
+    ></div>
+
+    <!-- Bottom-centered variant of the SAME toast component (showToast placement:'bottom-center').
+         Same white card/animation/dismiss as every other toast — only the fixed anchor differs: it sits
+         centered along the bottom edge of the window, reading as a calm confirmation strip rather than
+         the middle-of-screen popup. Used by the LinkedIn "export ready" notice. -->
+    <div
+      id="toast-region-bottom-center"
+      class="toast-region toast-region--bottom-center"
       role="region"
       aria-label="Alerts"
       aria-live="polite"
