@@ -371,7 +371,9 @@ function showToast(message) {
   // percent copy). Distinct from `progressBar` below, which owns the whole card for phone-sync.
   if (msg.subProgress) {
     const label = document.createElement('p');
-    label.className = 'toast-body';
+    // `toast-subprogress-label` pins this line to the SAME font-size/color as the `.toast-details`
+    // tally lines above it (iMessage/WhatsApp/Calendar/…) — plain `.toast-body` renders a size larger.
+    label.className = 'toast-body toast-subprogress-label';
     content.append(label);
     const track = document.createElement('div');
     track.className = 'toast-progress toast-progress-track';
@@ -2750,9 +2752,66 @@ async function startAssistantDiscover() {
 
 const IMPORT_TOAST_KEY = 'import';
 
+// True while a LinkedIn import is actually running in main. Set by onImportFromMac around its LinkedIn
+// step; read by renderImportToast so the toast's ✕ becomes a confirm-then-cancel affordance ONLY while
+// there's a live import to abort (otherwise ✕ dismisses normally). See confirmCancelLinkedinImport.
+let linkedinImportRunning = false;
+
 /** Thousands-grouped integer for readout copy (e.g. 10001 → "10,001"). */
 function fmtCount(n) {
   return Number(n || 0).toLocaleString();
+}
+
+// Update the import toast's LinkedIn sub-progress line + bar IN PLACE (mutate the existing nodes) so a
+// rapid stream of progress ticks never tears down + re-creates the toast (which replays the enter
+// animation → the visible flash the old renderImportToast-per-tick path caused). Returns false when
+// the card has no sub-progress region yet (the first tick), so the caller creates it once via
+// renderImportToast. Idempotent + cheap: safe to call on every tick.
+function updateImportProgress(label, progress) {
+  const existing = liveToasts.get(IMPORT_TOAST_KEY);
+  if (!existing || !existing.el) return false;
+  const track = existing.el.querySelector('.toast-progress-track');
+  const fill = existing.el.querySelector('.toast-progress-fill');
+  const labelEl = existing.el.querySelector('.toast-subprogress-label');
+  if (!track || !fill || !labelEl) return false;
+  applyProgressBar(track, fill, labelEl, progress, () => label);
+  return true;
+}
+
+// The ✕-on-a-running-import handler: show a minimal inline confirm INSIDE the import toast ("Cancel
+// LinkedIn import?" · Cancel / Confirm) rather than dismissing outright. Confirm calls main's cancel
+// bridge (linkedinImportCancel), which flips the cooperative abort flag; the running import then
+// resolves with { canceled:true } and onImportFromMac renders the terminal "canceled" state. Cancel
+// just removes the confirm and leaves the import running. Matches the toast's existing styling.
+function confirmCancelLinkedinImport() {
+  const entry = liveToasts.get(IMPORT_TOAST_KEY);
+  if (!entry || !entry.el) return;
+  const content = entry.el.querySelector('.toast-content');
+  if (!content || content.querySelector('.toast-confirm')) return; // already asking
+  // Hold the (already persistent) card open while the user decides.
+  pauseToastTimer(IMPORT_TOAST_KEY);
+
+  const confirm = document.createElement('div');
+  confirm.className = 'toast-confirm';
+  const question = document.createElement('p');
+  question.className = 'toast-confirm-question';
+  question.textContent = 'Cancel LinkedIn import?';
+  const actions = document.createElement('div');
+  actions.className = 'toast-confirm-actions';
+
+  const keep = button('Cancel', 'ghost', () => confirm.remove());
+  const abort = button('Confirm', 'danger', () => {
+    confirm.remove();
+    if (typeof window.dunbar.linkedinImportCancel === 'function') {
+      window.dunbar.linkedinImportCancel().catch(() => {});
+    }
+  });
+
+  actions.append(keep, abort);
+  confirm.append(question, actions);
+  content.append(confirm);
+  // Land focus on the safe (non-destructive) choice.
+  keep.focus();
 }
 
 // Render the import progress/results in the SAME bottom-right toast the Assistant uses: one multi-line,
@@ -2772,6 +2831,10 @@ function renderImportToast(title, lines, { kind = 'success', done = false, subPr
     details: lines.filter(Boolean),
     dismissAfterMs: done ? undefined : 0,
     subProgress,
+    // While a LinkedIn import is live, the ✕ confirms-then-cancels the run instead of merely dismissing
+    // the toast; once it's done (or none is running), ✕ falls back to the normal dismiss.
+    onClose: linkedinImportRunning ? confirmCancelLinkedinImport : undefined,
+    closeLabel: linkedinImportRunning ? 'Cancel LinkedIn import' : undefined,
   });
 }
 
@@ -2958,6 +3021,10 @@ async function onImportFromMac() {
   // Mac-sources people subtotal (from importFromMac). Kept so the completion readout can print a GRAND
   // total that folds LinkedIn-created contacts into it while still labelling the Mac subtotal.
   let macPeople = 0;
+  // LinkedIn cancel state — set when the user confirms the toast's ✕ mid-import. The completion block
+  // then renders a terminal "LinkedIn import canceled — {X} imported" toast instead of the usual ✓.
+  let linkedinCanceled = false;
+  let linkedinCanceledImported = 0;
   try {
     // 1. DB + archive sources — read + merged by the host into one CSV, then imported.
     if (enabled.length > 0 || archives.length > 0) {
@@ -3043,12 +3110,10 @@ async function onImportFromMac() {
     //    no-op. Runs main's `linkedin-import` on the staged file (no dialog). While it runs, a live
     //    progress bar/line shows BELOW the Mac-source lines (main streams `linkedin-import-progress`).
     if (wantLinkedin) {
-      // Running totals for the source-scale copy — connections are known from the staged pick up front;
-      // the message total lands on the first messages-phase tick. Both refine as ticks arrive.
+      // Connections are known from the staged pick up front; the message total lands on the first
+      // messages-phase tick. Both refine as ticks arrive.
       let connTotal = (pickedLinkedin && pickedLinkedin.connections) || 0;
       let msgTotal = 0;
-      const scaleText = () =>
-        `${fmtCount(connTotal)} connections${msgTotal ? ` + ${fmtCount(msgTotal)} messages` : ''} from export`;
       const renderLinkedinProgress = (tick) => {
         const phase = tick && tick.phase === 'messages' ? 'messages' : 'connections';
         if (tick) {
@@ -3059,12 +3124,21 @@ async function onImportFromMac() {
         const total = tick ? tick.total || 0 : 0;
         const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : null;
         const noun = phase === 'messages' ? 'messages' : 'connections';
-        const label = `LinkedIn: importing ${noun}… ${fmtCount(processed)} / ${fmtCount(total)} — ${scaleText()}`;
-        renderImportToast(RUNNING_TITLE, readout, {
-          subProgress: { label, progress: { percent, indeterminate: percent === null } },
-        });
+        // The REAL imported count so far = created + enriched (from the runner's live tallies), NOT the
+        // export total. A run REVIEWS every connection but only imports the subset that create/enrich —
+        // "reviewing N / total … — X imported" (mirrors lib/linkedinImport.formatImportProgressLine).
+        const importedSoFar = tick ? (tick.created || 0) + (tick.enriched || 0) : 0;
+        const label = `LinkedIn: reviewing ${fmtCount(processed)} / ${fmtCount(total)} ${noun} — ${fmtCount(importedSoFar)} imported`;
+        const progress = { percent, indeterminate: percent === null };
+        // Mutate the existing toast in place on every tick so the card never remounts (no flash). Only
+        // the first tick (no sub-progress region yet) falls back to a full render to create the bar.
+        if (!updateImportProgress(label, progress)) {
+          renderImportToast(RUNNING_TITLE, readout, { subProgress: { label, progress } });
+        }
       };
-      // Seed an indeterminate bar immediately so LinkedIn is represented the moment its import starts.
+      // Mark the import live so the toast's ✕ becomes confirm-then-cancel, then seed an indeterminate
+      // bar immediately so LinkedIn is represented the moment its import starts.
+      linkedinImportRunning = true;
       renderLinkedinProgress(null);
       const offLinkedinProgress =
         typeof window.dunbar.onLinkedinProgress === 'function'
@@ -3075,10 +3149,23 @@ async function onImportFromMac() {
         res = await window.dunbar.linkedinImport();
       } finally {
         if (typeof offLinkedinProgress === 'function') offLinkedinProgress();
+        // The run is over (completed or canceled) — the ✕ reverts to a normal dismiss.
+        linkedinImportRunning = false;
       }
       if (res && res.error) {
         readout.push(`LinkedIn: couldn’t import — ${res.error}`);
-      } else if (res && !res.canceled) {
+      } else if (res && res.canceled) {
+        // Canceled mid-run: already-imported people are intact. Fold the partial created/enriched into
+        // the batch totals and record the terminal copy for the completion block below.
+        const created = res.created || 0;
+        const enriched = res.enriched || 0;
+        linkedinCanceledImported = created + enriched;
+        added += created;
+        updated += enriched;
+        if (created || enriched || res.interactionsAdded) anyBridge = true;
+        linkedinCanceled = true;
+        readout.push(`LinkedIn import canceled — ${fmtCount(linkedinCanceledImported)} imported`);
+      } else if (res) {
         anyBridge = true;
         added += res.created || 0;
         updated += res.enriched || 0;
@@ -3116,7 +3203,14 @@ async function onImportFromMac() {
       // on a completed import (the catch below skips this). Device-to-device sync lives in its own
       // Sync devices overlay now, so no QR is built here.
       revealPostImport();
-      if (added || updated) {
+      if (linkedinCanceled) {
+        // Terminal canceled state — dismissable (done:true). Refresh only if the partial run actually
+        // landed people so the imported subset shows.
+        renderImportToast(`LinkedIn import canceled — ${fmtCount(linkedinCanceledImported)} imported`, readout, {
+          done: true,
+        });
+        if (added || updated || anyTouchpoints) reloadAppView();
+      } else if (added || updated) {
         renderImportToast(`Imported ✓ — ${added} added, ${updated} updated. Refreshing…`, readout, {
           done: true,
         });

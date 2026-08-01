@@ -592,3 +592,91 @@ test('runLinkedinImport: enriches an existing person by profile URL (no email) a
   assert.strictEqual(update.input.id, 'p-ada');
   assert.deepStrictEqual(update.input.tags, ['Mathematician', 'Analytical Engines']);
 });
+
+test('runLinkedinImport: shouldAbort stops the connections loop cleanly, leaving imports intact', async () => {
+  const archive = {
+    connectionsText: CONNECTIONS_CSV,
+    profileText: 'First Name,Last Name\nGrace,Hopper',
+    messagesText: [
+      'CONVERSATION ID,CONVERSATION TITLE,FROM,SENDER PROFILE URL,TO,RECIPIENT PROFILE URLS,DATE,SUBJECT,CONTENT,FOLDER',
+      'c1,,Grace Hopper,,Ada Lovelace,,2020-01-01 10:00:00 UTC,,hi,INBOX',
+    ].join('\n'),
+  };
+  const env = makeFakeEnv();
+  // Abort BEFORE the second connection: the probe reads false on its first call (row 1 processes) then
+  // true thereafter (the loop stops before row 2).
+  let probeCalls = 0;
+
+  const res = await li.runLinkedinImport({
+    archive,
+    appdb: env.appdb,
+    forwardWrite: env.forwardWrite,
+    runExclusive: env.runExclusive,
+    // eslint-disable-next-line no-plusplus
+    shouldAbort: () => probeCalls++ >= 1,
+  });
+
+  assert.strictEqual(res.canceled, true, 'the summary reports the run was canceled');
+  assert.strictEqual(res.created, 1, 'only the first connection (Ada) was created before the abort');
+  // The message pass never ran (aborted during connections), so no interactions were added.
+  assert.strictEqual(res.interactionsAdded, 0, 'the aborted run never started the message pass');
+  // Already-imported people are intact: exactly one bridge write happened (Ada), the rest were skipped.
+  assert.strictEqual(env.writes.length, 1, 'the run stopped writing after the abort — Ada only');
+  assert.strictEqual(env.writes[0].input.name, 'Ada Lovelace');
+});
+
+test('runLinkedinImport: a full run reports canceled:false', async () => {
+  const env = makeFakeEnv();
+  const res = await li.runLinkedinImport({
+    archive: { connectionsText: CONNECTIONS_CSV, profileText: 'First Name,Last Name\nGrace,Hopper', messagesText: '' },
+    appdb: env.appdb,
+    forwardWrite: env.forwardWrite,
+    runExclusive: env.runExclusive,
+  });
+
+  assert.strictEqual(res.canceled, false, 'an un-aborted run is never marked canceled');
+});
+
+test('runLinkedinImport: logs successful created + enriched outcomes (name only), plus skips', async () => {
+  // Seed an existing person carrying Grace's profile URL so the emailless Grace connection ENRICHES
+  // (→ a "[linkedin] enriched" log), Ada + Alan CREATE (→ "[linkedin] created" logs). No email + no
+  // match would skip (→ "[linkedin] skip"); here Grace now enriches instead, so add a nameless row to
+  // exercise the skip log too.
+  const env = makeFakeEnv([{ personId: 'p-grace', name: 'Grace Hopper', linkedinUrl: 'linkedin.com/in/grace' }]);
+  const archive = {
+    connectionsText: [
+      'First Name,Last Name,URL,Email Address,Company,Position,Connected On',
+      'Ada,Lovelace,https://www.linkedin.com/in/ada,ada@analytical.io,Analytical Engines,Mathematician,15 Jun 2021',
+      'Grace,Hopper,https://www.linkedin.com/in/grace,,US Navy,Rear Admiral,01 Jan 2020',
+      ',,,,,,', // nameless + emailless → skipped
+    ].join('\n'),
+    profileText: 'First Name,Last Name\nOwner,Person',
+    messagesText: '',
+  };
+  const logs = [];
+
+  const res = await li.runLinkedinImport({
+    archive,
+    appdb: env.appdb,
+    forwardWrite: env.forwardWrite,
+    runExclusive: env.runExclusive,
+    log: (msg) => logs.push(msg),
+  });
+
+  assert.strictEqual(res.created, 1, 'Ada (email, unmatched) is created');
+  assert.strictEqual(res.enriched, 1, 'Grace (URL-matched, no email) is enriched');
+  assert.ok(logs.includes('[linkedin] created Ada Lovelace'), 'a created success is logged by name');
+  assert.ok(logs.includes('[linkedin] enriched Grace Hopper'), 'an enriched success is logged by name');
+  assert.ok(logs.some((m) => m.startsWith('[linkedin] skip connection')), 'skip logs are still emitted');
+});
+
+test('formatImportProgressLine: "reviewing N / total {noun} — X imported" with grouped counts', () => {
+  const connections = li.formatImportProgressLine({ phase: 'connections', processed: 2200, total: 10001, imported: 640 });
+  const messages = li.formatImportProgressLine({ phase: 'messages', processed: 50, total: 120, imported: 12 });
+  const seed = li.formatImportProgressLine({});
+
+  assert.strictEqual(connections, 'LinkedIn: reviewing 2,200 / 10,001 connections — 640 imported');
+  assert.strictEqual(messages, 'LinkedIn: reviewing 50 / 120 messages — 12 imported');
+  // Nullish/absent fields default to 0 and the connections noun, so a seed tick still reads cleanly.
+  assert.strictEqual(seed, 'LinkedIn: reviewing 0 / 0 connections — 0 imported');
+});

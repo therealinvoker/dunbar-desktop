@@ -1841,8 +1841,17 @@ function pushLinkedinProgress(sender, progress) {
   }
 }
 
+// The IN-FLIGHT LinkedIn import's cancel handle, or null when none is running. Only one import runs at
+// a time (it's the batch's LinkedIn step), so a single mutable flag is enough: `linkedin-import-cancel`
+// flips `canceled` and the runner's `shouldAbort` probe reads it between connections. The handle is a
+// small object (not a bare boolean) so the cancel handler and the running import share the same
+// reference across `await` points; it's cleared in `finally` once the run resolves.
+let activeLinkedinImport = null;
+
 ipcMain.handle('linkedin-import', async (event) => {
   if (!pickedLinkedin) return { canceled: true };
+  const run = { canceled: false };
+  activeLinkedinImport = run;
   try {
     const archive = linkedinImport.loadArchive(pickedLinkedin);
     if (!archive.connectionsText && !archive.messagesText) {
@@ -1859,12 +1868,31 @@ ipcMain.handle('linkedin-import', async (event) => {
       // (mirrors pushSyncProgress / the assistant-progress channel). Best-effort — a dead sender is a
       // silent no-op; the returned summary is the source of truth for the completed readout.
       onProgress: (p) => pushLinkedinProgress(event.sender, p),
+      // Cooperative cancel: the runner probes this between connections + before the message pass. Set
+      // by the `linkedin-import-cancel` handler below when the user confirms the toast's ✕.
+      shouldAbort: () => run.canceled,
       log: (msg) => console.log(msg),
     });
-    return { ...summary, canceled: false };
+    // The summary already carries `canceled` (true iff the abort probe stopped the loop); don't
+    // clobber it — a full run reports canceled:false, an aborted one canceled:true with the partial
+    // (already-durable) created/enriched tallies.
+    return { ...summary };
   } catch (err) {
     return { error: err && err.message ? err.message : String(err) };
+  } finally {
+    if (activeLinkedinImport === run) activeLinkedinImport = null;
   }
+});
+
+// Cancel the IN-FLIGHT LinkedIn import (from the import toast's ✕ confirm). Flips the shared abort flag
+// so the running `runLinkedinImport` stops cleanly at its next between-connections checkpoint, leaving
+// already-imported people intact. A no-op ({ ok:false }) when no import is running.
+ipcMain.handle('linkedin-import-cancel', () => {
+  if (activeLinkedinImport) {
+    activeLinkedinImport.canceled = true;
+    return { ok: true };
+  }
+  return { ok: false };
 });
 
 // ── LinkedIn GEO-SEARCH ("Friends who live in <place>") — Phase 3 desktop half ────────────────────

@@ -185,6 +185,15 @@ contextBridge.exposeInMainWorld('dunbar', {
   linkedinImport: () => ipcRenderer.invoke('linkedin-import'),
 
   /**
+   * Cancel the IN-FLIGHT LinkedIn import (from the import toast's ✕ confirm). Flips main's cooperative
+   * abort flag so the running import stops cleanly at its next between-connections checkpoint, leaving
+   * already-imported people intact → { ok:true } while a run is active, { ok:false } otherwise. The
+   * `linkedinImport()` promise then resolves with `canceled:true` and the partial created/enriched
+   * counts. Never rejects.
+   */
+  linkedinImportCancel: () => ipcRenderer.invoke('linkedin-import-cancel'),
+
+  /**
    * Subscribe to LinkedIn import progress while `linkedinImport()` runs. Fires the pure
    * `{ phase:'connections'|'messages', processed, total, created, enriched, interactionsAdded }`
    * shape (throttled). The renderer renders it as a live line + bar in the import toast. Returns an

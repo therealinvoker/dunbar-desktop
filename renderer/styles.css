@@ -1377,6 +1377,44 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* The LinkedIn import sub-progress line sits with the `.toast-details` tally lines, so it must read at
+   the SAME size/color as them (base `.toast-body` is a size larger and darker). */
+.toast-subprogress-label {
+  font-size: 12px;
+  color: var(--c-muted);
+}
+
+/* Inline confirm shown inside the import toast when the user clicks ✕ during a live LinkedIn import
+   ("Cancel LinkedIn import?" · Cancel / Confirm). Sits under the readout, separated by a hairline. */
+.toast-confirm {
+  margin-top: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--c-border);
+}
+
+.toast-confirm-question {
+  margin: 0 0 var(--space-xs);
+  font-size: 12px;
+  color: var(--c-ink);
+}
+
+.toast-confirm-actions {
+  display: flex;
+  gap: var(--space-sm);
+}
+
+/* Destructive action button (the confirm's "Confirm" that aborts the import). */
+.btn.danger {
+  background: var(--c-danger-wash);
+  border: 1px solid var(--c-danger);
+  color: var(--c-danger);
+}
+
+.btn.danger:hover {
+  background: var(--c-danger);
+  color: var(--c-surface);
+}
+
 .toast-close {
   flex: 0 0 auto;
   width: 24px;
