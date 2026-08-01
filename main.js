@@ -445,6 +445,10 @@ let reusableSyncToken = null;
 // platform -> absolute path of the last Meta DYI archive the user picked. Held in main (not the
 // renderer) so filesystem paths never leak into the page; the sync reads from here.
 const pickedArchives = {};
+// Absolute path of the LinkedIn export the user staged for the batch import. Held in main (like
+// pickedArchives) so the filesystem path never leaks into the page; the batched `linkedin-import`
+// reads from here. Null until `linkedin-pick` stages a valid file.
+let pickedLinkedin = null;
 
 /**
  * The stable, reusable Sync-devices session token. Persisted at `userData/sync-session-token` so the
@@ -1768,17 +1772,14 @@ ipcMain.handle('pick-archive', async (_event, platform) => {
   return { canceled: false, count: contacts.length, path: archivePath, format };
 });
 
-// LinkedIn import (via the user's own data EXPORT — see lib/linkedinImport.js). Open a file dialog for
-// the downloaded `.zip` (or a bare Connections.csv), parse it locally, and run the full import:
-//   • Part A — CONNECTIONS become contacts through the SAME app-view write bridge friends use
-//     (mcpWriteBridge.forwardWrite → __dunbarCreateFriend / __dunbarUpdateFriend), idempotent by a
-//     per-connection fingerprint marker in appdb so a re-import doesn't duplicate/re-append.
-//   • Part B — the full MESSAGE history becomes 1:1 INTERACTION touchpoints written straight to appdb
-//     with deterministic ids (never storing the message body), batched under the writeQueue mutex.
-// Returns a SUMMARY { created, enriched, skippedConnections, interactionsAdded, messagesUnmatched }
-// (plus connections/messages totals) for the renderer to display. Never throws — a parse/read failure
-// comes back as { error } so the UI can surface a clean message.
-ipcMain.handle('linkedin-import', async () => {
+// LinkedIn import (via the user's own data EXPORT — see lib/linkedinImport.js). Mirrors the Meta
+// archive rows: `linkedin-pick` STAGES the chosen `.zip` (or a bare Connections.csv) — validating it
+// and returning a light count — and the batched "Import to Dunbar" run then calls `linkedin-import`,
+// which imports the STAGED path (no second dialog).
+//
+// Pick + validate the export now so the UI can show a count and enable its checkbox before syncing.
+// The chosen path is remembered in `pickedLinkedin` (in main, so it never leaks into the page).
+ipcMain.handle('linkedin-pick', async () => {
   const picked = await dialog.showOpenDialog(mainWindow, {
     title: 'Choose your LinkedIn data export',
     properties: ['openFile'],
@@ -1788,6 +1789,30 @@ ipcMain.handle('linkedin-import', async () => {
   const archivePath = picked.filePaths[0];
   try {
     const archive = linkedinImport.loadArchive(archivePath);
+    if (!archive.connectionsText && !archive.messagesText) {
+      // Keep any previously-good pick; report the empty result so the UI can warn.
+      return { canceled: false, empty: true };
+    }
+    const connections = linkedinImport.parseConnectionsCsv(archive.connectionsText || '').length;
+    pickedLinkedin = archivePath;
+    return { canceled: false, connections, hasMessages: Boolean(archive.messagesText) };
+  } catch (err) {
+    return { error: err && err.message ? err.message : String(err) };
+  }
+});
+
+// Run the LinkedIn import over the STAGED export (from `linkedin-pick`), as part of the batch:
+//   • Part A — CONNECTIONS become contacts through the SAME app-view write bridge friends use
+//     (mcpWriteBridge.forwardWrite → __dunbarCreateFriend / __dunbarUpdateFriend), folding
+//     role/employer into `tags`, idempotent by a per-connection fingerprint marker in appdb.
+//   • Part B — the full MESSAGE history becomes 1:1 INTERACTION touchpoints written straight to appdb
+//     with deterministic ids (never storing the message body), batched under the writeQueue mutex.
+// Returns a SUMMARY { created, enriched, skippedConnections, interactionsAdded, messagesUnmatched }
+// (plus connections/messages totals). Never throws — a parse/read failure comes back as { error }.
+ipcMain.handle('linkedin-import', async () => {
+  if (!pickedLinkedin) return { canceled: true };
+  try {
+    const archive = linkedinImport.loadArchive(pickedLinkedin);
     if (!archive.connectionsText && !archive.messagesText) {
       return { error: 'No Connections.csv or messages.csv found in that file. Choose the larger LinkedIn archive.' };
     }

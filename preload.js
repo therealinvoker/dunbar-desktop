@@ -163,9 +163,16 @@ contextBridge.exposeInMainWorld('dunbar', {
   importContacts: () => ipcRenderer.invoke('import-contacts'),
 
   /**
-   * Import a LinkedIn data EXPORT: opens a file dialog for the `.zip` (or a bare Connections.csv),
-   * parses it locally, creates/enriches contacts via the write bridge and records the 1:1 message
-   * history as interaction touchpoints → { created, enriched, skippedConnections, interactionsAdded,
+   * STAGE a LinkedIn data EXPORT for the batch import: opens a file dialog for the `.zip` (or a bare
+   * Connections.csv), validates it, remembers the path in main, and returns a light summary
+   * → { canceled? } | { empty:true } | { connections, hasMessages } | { error }. Does NOT import yet.
+   */
+  pickLinkedin: () => ipcRenderer.invoke('linkedin-pick'),
+
+  /**
+   * Import the STAGED LinkedIn export (from pickLinkedin), run as part of the "Import to Dunbar"
+   * batch: creates/enriches (tags) contacts via the write bridge and records the 1:1 message history
+   * as interaction touchpoints → { created, enriched, skippedConnections, interactionsAdded,
    * messagesUnmatched, connections, messages } | { canceled:true } | { error }. Never rejects.
    */
   linkedinImport: () => ipcRenderer.invoke('linkedin-import'),

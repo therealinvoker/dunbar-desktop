@@ -528,6 +528,11 @@ const pickedArchives = {};
 // The CSV the user picked for the Spreadsheet row, folded into the batch on "Import to Dunbar":
 // { csv } once chosen, else null. Kept in module state so it survives a renderSources() re-render.
 let pickedSpreadsheet = null;
+// The LinkedIn export the user staged for the batch (path lives in main, like pickedArchives). This
+// renderer-side handle holds only the light validation summary { connections, hasMessages } so the
+// row can show a count + auto-check its checkbox; the actual import runs in the "Import to Dunbar"
+// batch (mirrors the Facebook/Instagram archive rows). null until an export is chosen.
+let pickedLinkedin = null;
 // User selection for the checkbox-only sources that carry no availability probe. Persisted across
 // re-renders (focus re-probe rebuilds the rows) so a manual check isn't lost: Contacts (opt-in) and
 // Spreadsheet (auto-selected the moment a file is chosen).
@@ -861,68 +866,53 @@ function renderEmailRow(li, checkbox, src) {
 }
 
 /**
- * LinkedIn row — imports the user's downloaded LinkedIn data EXPORT (.zip or a bare Connections.csv).
- * Unlike the batch sources it is SELF-CONTAINED: picking the file runs the whole import immediately
- * (connections → contacts through the write bridge; the 1:1 message history → interaction touchpoints)
- * and shows a result summary, so it is NOT folded into the "Import to Dunbar" batch. The row's own
- * checkbox is therefore hidden/disabled (it never counts toward the batch). Not FDA-gated — it's a
- * user-picked file. The last import's summary is remembered in `linkedinLastSummary` so it survives a
- * renderSources() re-render.
+ * LinkedIn row — the user's downloaded LinkedIn data EXPORT (.zip or a bare Connections.csv). Follows
+ * the SAME pattern as the Facebook/Instagram archive rows (renderArchiveRow): the checkbox is disabled
+ * until a file is STAGED via "Choose export…", then auto-checked, and the actual import runs as part
+ * of the batched "Import to Dunbar" action (not on pick). Not FDA-gated — it's a user-picked file.
+ * The staged export's light summary lives in `pickedLinkedin` so it survives a renderSources()
+ * re-render (its path is held in main, like pickedArchives).
  */
 function renderLinkedinRow(li, checkbox, src) {
   li.classList.add('archive');
-  // The LinkedIn import is action-driven (its own button), not part of the batch checkbox model.
-  checkbox.checked = false;
-  checkbox.disabled = true;
-  checkbox.hidden = true;
+  const picked = pickedLinkedin;
+  checkbox.disabled = !picked; // can't include until a valid export is staged
+  checkbox.checked = Boolean(picked);
 
-  const s = linkedinLastSummary;
   const badges = [
-    s
-      ? badge(`${s.created} added, ${s.enriched} tagged, ${s.interactionsAdded} interactions`, 'ok')
-      : badge('no import yet'),
+    picked
+      ? badge(`${picked.connections} connections${picked.hasMessages ? ' + messages' : ''} from export`, 'ok')
+      : badge('no export yet'),
   ];
-  li.append(controlsGroup([button('Choose export…', 'secondary', onImportLinkedin)], badges));
+  li.append(controlsGroup([button('Choose export…', 'secondary', onPickLinkedin)], badges));
 }
 
-// Remembered summary of the LAST LinkedIn import so the row's badge survives a renderSources re-render.
-let linkedinLastSummary = null;
-
-/**
- * Import a LinkedIn data export: pick the .zip (or Connections.csv), parse + write in main, then show
- * a summary and reload the app view so Circles/Today reflect the new contacts + interactions. The
- * write bridge lives in the embedded app view, so it must be loaded first.
- */
-async function onImportLinkedin() {
-  if (!appWebview || !appWebviewReady) {
-    els.status.textContent = 'The app view is still loading — try again in a moment.';
-    return;
-  }
-  els.status.textContent = 'Reading your LinkedIn export and importing into Dunbar…';
+// Pick a LinkedIn export the user downloaded. Like the archive "I have the ZIP" affordance, this only
+// STAGES the file (main remembers the path + validates it); the import itself is folded into the
+// "Import to Dunbar" batch when the row's checkbox is checked. Choosing a file auto-selects the row.
+async function onPickLinkedin() {
+  els.status.textContent = 'Choosing your LinkedIn export…';
   try {
-    const res = await window.dunbar.linkedinImport();
+    const res = await window.dunbar.pickLinkedin();
     if (!res || res.canceled) {
       els.status.textContent = '';
       return;
     }
     if (res.error) {
-      els.status.textContent = `Couldn’t import that LinkedIn export: ${res.error}`;
+      els.status.textContent = `Couldn’t read that LinkedIn export: ${res.error}`;
       return;
     }
-    linkedinLastSummary = res;
-    els.counts.replaceChildren();
-    appendCountLine(`LinkedIn connections: ${res.created} added, ${res.enriched} tagged, ${res.skippedConnections} skipped`);
-    appendCountLine(`LinkedIn messages: ${res.interactionsAdded} interactions recorded, ${res.messagesUnmatched} unmatched`);
-    revealPostImport();
-    if (res.created || res.enriched || res.interactionsAdded) {
-      els.status.textContent = `LinkedIn imported ✓ — ${res.created} added, ${res.enriched} tagged, ${res.interactionsAdded} interactions. Refreshing…`;
-      reloadAppView();
-    } else {
-      els.status.textContent = 'LinkedIn imported ✓ — nothing new (already up to date).';
+    if (res.empty) {
+      els.status.textContent =
+        'No Connections.csv or messages.csv found in that file. Choose the larger LinkedIn archive.';
+      return;
     }
+    pickedLinkedin = { connections: res.connections, hasMessages: res.hasMessages };
+    els.status.textContent = 'LinkedIn export ready — it’ll import when you press Import.';
     renderSources();
+    setActionsEnabled();
   } catch (err) {
-    els.status.textContent = `Couldn’t import that LinkedIn export: ${err && err.message ? err.message : err}`;
+    els.status.textContent = `Couldn’t read that LinkedIn export: ${err && err.message ? err.message : err}`;
   }
 }
 
@@ -2745,12 +2735,14 @@ async function onImportFromMac() {
   const wantContacts = isSourceChecked('contacts');
   const wantSpreadsheet = isSourceChecked('spreadsheet') && Boolean(pickedSpreadsheet);
   const wantEmail = isSourceChecked('email') && Boolean(stagedEmailCreds);
+  const wantLinkedin = isSourceChecked('linkedin') && Boolean(pickedLinkedin);
   if (
     enabled.length === 0 &&
     archives.length === 0 &&
     !wantContacts &&
     !wantSpreadsheet &&
-    !wantEmail
+    !wantEmail &&
+    !wantLinkedin
   ) {
     els.status.textContent = 'Select at least one source, connect email, pick an archive or choose a CSV.';
     return;
@@ -2819,6 +2811,27 @@ async function onImportFromMac() {
         appendCountLine(`Email: ${res.count} correspondents from your inbox + sent mail`);
       } else {
         appendCountLine('Email: no correspondents found in the lookback window');
+      }
+    }
+    // 5. LinkedIn — the staged export (.zip / Connections.csv). Unlike the CSV sources it writes
+    //    THROUGH the app-view write bridge (connections → contacts, folding role/employer into tags)
+    //    and straight to appdb (1:1 message history → interaction touchpoints) in main; created maps
+    //    to "added", enriched (tagged) to "updated". Idempotent — a re-run of the same export is a
+    //    no-op. Runs main's `linkedin-import` on the staged file (no dialog).
+    if (wantLinkedin) {
+      const res = await window.dunbar.linkedinImport();
+      if (res && res.error) {
+        appendCountLine(`LinkedIn: couldn’t import — ${res.error}`);
+      } else if (res && !res.canceled) {
+        anyBridge = true;
+        added += res.created || 0;
+        updated += res.enriched || 0;
+        appendCountLine(
+          `LinkedIn connections: ${res.created} added, ${res.enriched} tagged, ${res.skippedConnections} skipped`,
+        );
+        appendCountLine(
+          `LinkedIn messages: ${res.interactionsAdded} interactions recorded, ${res.messagesUnmatched} unmatched`,
+        );
       }
     }
 
