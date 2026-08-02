@@ -19,6 +19,11 @@ const path = require('node:path');
 const helper = require('../lib/helper');
 const { ContactResolver } = require('dunbar-app/src/contacts');
 const makeFixture = require('../../dunbar-helper/test/makeFixture');
+// When better-sqlite3 is built for Electron's ABI (the local `npm start` state), loading its native
+// addon under the system node used by `npm test` throws NODE_MODULE_VERSION mismatch. The tests
+// below open real SQLite fixtures/sources, so they are gated on the addon actually loading: skipped
+// with a clear reason locally, run FULLY in CI (or after `npm run test:native`).
+const { skipReason } = require('./helpers/nativeSqlite');
 
 function buildFixtures() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar_desktop_test_'));
@@ -66,7 +71,7 @@ function mockEmailClientFactory() {
   };
 }
 
-test('checkSources reports both Phase-1 sources available against fixtures', () => {
+test('checkSources reports both Phase-1 sources available against fixtures', { skip: skipReason }, () => {
   const { chatDb, whatsappDb } = buildFixtures();
   const byId = Object.fromEntries(
     helper.checkSources({ chatDb, whatsappDb }).map((s) => [s.id, s]),
@@ -79,7 +84,7 @@ test('checkSources reports both Phase-1 sources available against fixtures', () 
   assert.equal(byId.imessage.driverError, null);
 });
 
-test('checkSources reports Calendar available (green Ready) against a readable Calendar fixture', () => {
+test('checkSources reports Calendar available (green Ready) against a readable Calendar fixture', { skip: skipReason }, () => {
   const { chatDb, whatsappDb, calendarDb } = buildFixtures();
   const byId = Object.fromEntries(
     helper.checkSources({ chatDb, whatsappDb, calendarDb }).map((s) => [s.id, s]),
@@ -92,7 +97,7 @@ test('checkSources reports Calendar available (green Ready) against a readable C
   assert.equal(byId.calendar.driverError, null);
 });
 
-test('runSync folds Calendar into the same merge/CSV as the other DB sources', async () => {
+test('runSync folds Calendar into the same merge/CSV as the other DB sources', { skip: skipReason }, async () => {
   const { chatDb, whatsappDb, calendarDb, abDb } = buildFixtures();
   const resolver = new ContactResolver([abDb]); // has "Alice Anderson" (alice@icloud.com)
 
@@ -158,7 +163,7 @@ test('isNativeModuleError distinguishes a wrong-ABI addon load from data/permiss
   assert.equal(fdaCodedError, false);
 });
 
-test('checkSources does not flag a genuinely absent DB as a driver error', () => {
+test('checkSources does not flag a genuinely absent DB as a driver error', { skip: skipReason }, () => {
   const { chatDb, tmp } = buildFixtures();
   const byId = Object.fromEntries(
     helper
@@ -171,7 +176,7 @@ test('checkSources does not flag a genuinely absent DB as a driver error', () =>
   assert.equal(byId.whatsapp.driverError, null); // absent ≠ broken driver
 });
 
-test('parseArchive parses a Meta DYI zip into name-keyed contacts (reused helper parser)', async () => {
+test('parseArchive parses a Meta DYI zip into name-keyed contacts (reused helper parser)', { skip: skipReason }, async () => {
   const { tmp } = buildFixtures();
   const igZip = makeFixture.writeArchiveZip(
     path.join(tmp, 'instagram.zip'),
@@ -191,7 +196,7 @@ test('parseArchive parses a Meta DYI zip into name-keyed contacts (reused helper
   );
 });
 
-test('parseArchive flags a Meta HTML (default) export as format=html but still parses it', async () => {
+test('parseArchive flags a Meta HTML (default) export as format=html but still parses it', { skip: skipReason }, async () => {
   const { tmp } = buildFixtures();
   const igHtmlZip = makeFixture.writeArchiveZip(
     path.join(tmp, 'instagram_html.zip'),
@@ -206,7 +211,7 @@ test('parseArchive flags a Meta HTML (default) export as format=html but still p
   assert.ok('José Muñoz' in byName);
 });
 
-test('runSync folds a Meta archive into the SAME merge and CSV as the DB sources', async () => {
+test('runSync folds a Meta archive into the SAME merge and CSV as the DB sources', { skip: skipReason }, async () => {
   const { tmp, chatDb, whatsappDb, abDb } = buildFixtures();
   const resolver = new ContactResolver([abDb]); // has "Alice Anderson"
   const igZip = makeFixture.writeArchiveZip(
@@ -241,7 +246,7 @@ test('runSync folds a Meta archive into the SAME merge and CSV as the DB sources
   }
 });
 
-test('parseArchive parses a Facebook DYI zip via the meta-archive parser (the Facebook row path)', async () => {
+test('parseArchive parses a Facebook DYI zip via the meta-archive parser (the Facebook row path)', { skip: skipReason }, async () => {
   const { tmp } = buildFixtures();
   const fbZip = makeFixture.writeArchiveZip(
     path.join(tmp, 'facebook.zip'),
@@ -258,7 +263,7 @@ test('parseArchive parses a Facebook DYI zip via the meta-archive parser (the Fa
   assert.ok('Renée Léon' in byName); // friends.json, mojibake repaired
 });
 
-test('buildContactsCsv emits the local AddressBook as a name/phone/email/photo CSV', () => {
+test('buildContactsCsv emits the local AddressBook as a name/phone/email/photo CSV', { skip: skipReason }, () => {
   const { abDb } = buildFixtures();
 
   const { csv, count } = helper.buildContactsCsv({ dbPaths: [abDb] });
@@ -288,7 +293,7 @@ test('buildContactsCsv returns a header-only CSV (count 0) when no AddressBook i
   assert.equal(csv, 'name,phone,email,source,photo,contact_id,mailing_address\r\n');
 });
 
-test('checkSources reports Contacts available (green Ready) against a readable AddressBook fixture', () => {
+test('checkSources reports Contacts available (green Ready) against a readable AddressBook fixture', { skip: skipReason }, () => {
   const { chatDb, whatsappDb, abDb } = buildFixtures();
   const byId = Object.fromEntries(
     helper
@@ -304,7 +309,7 @@ test('checkSources reports Contacts available (green Ready) against a readable A
   assert.equal(byId.contacts.driverError, null);
 });
 
-test('checkSources reports Contacts unavailable (no FDA hint) when no AddressBook path exists', () => {
+test('checkSources reports Contacts unavailable (no FDA hint) when no AddressBook path exists', { skip: skipReason }, () => {
   const { chatDb, whatsappDb } = buildFixtures();
   const byId = Object.fromEntries(
     helper
@@ -319,7 +324,7 @@ test('checkSources reports Contacts unavailable (no FDA hint) when no AddressBoo
   assert.equal(byId.contacts.driverError, null);
 });
 
-test('checkContactsSource flags an existing-but-unreadable AddressBook as needing Full Disk Access', () => {
+test('checkContactsSource flags an existing-but-unreadable AddressBook as needing Full Disk Access', { skip: skipReason }, () => {
   const { tmp } = buildFixtures();
   // A path that exists on disk but is NOT a valid/readable SQLite DB stands in for the FDA gate
   // (a present .abcddb that better-sqlite3 can't open). It must read as needsFullDiskAccess, not a
@@ -374,7 +379,7 @@ test('lockedSources reports every local source as needing FDA WITHOUT touching a
   assert.equal(byId.callhistory.label, 'Phone calls');
 });
 
-test('checkSources flags a missing WhatsApp DB as unavailable, not FDA', () => {
+test('checkSources flags a missing WhatsApp DB as unavailable, not FDA', { skip: skipReason }, () => {
   const { chatDb, tmp } = buildFixtures();
   const byId = Object.fromEntries(
     helper.checkSources({ chatDb, whatsappDb: path.join(tmp, 'nope.sqlite') }).map((s) => [s.id, s]),
@@ -385,7 +390,7 @@ test('checkSources flags a missing WhatsApp DB as unavailable, not FDA', () => {
   assert.equal(byId.whatsapp.needsFullDiskAccess, false);
 });
 
-test('runSync merges iMessage + WhatsApp and serves the CSV over the phone contract', async () => {
+test('runSync merges iMessage + WhatsApp and serves the CSV over the phone contract', { skip: skipReason }, async () => {
   const { chatDb, whatsappDb, abDb } = buildFixtures();
   const resolver = new ContactResolver([abDb]);
   assert.ok(resolver.available);
