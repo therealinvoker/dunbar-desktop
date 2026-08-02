@@ -59,26 +59,61 @@ test('resolvePlaceToGeoUrn: unknown place with no typeahead resolves to a null i
   assert.deepStrictEqual(blank, { id: null, via: 'none' });
 });
 
-test('resolvePlaceToGeoUrn: curated fallback resolves Whistler (and Canada) when typeahead is unavailable', async () => {
-  // The Where page reverse-geocodes to "Whistler"; even with NO typeahead it must resolve so the
-  // people-search still opens. (Whistler is a documented-uncertain Vancouver-metro approximation.)
+test('resolvePlaceToGeoUrn: small BC towns (Whistler/Squamish) are NO LONGER curated to Vancouver', async () => {
+  // Regression: a wrong-region curated geo (Whistler → Vancouver 103366113) silently mis-directed the
+  // people-search. Those approximations were removed — Whistler/Squamish must NOT be in the curated map
+  // and, with no live typeahead, must fail CLEAN (id:null) so the app prompts instead of searching the
+  // wrong city. Whistler's REAL geo is resolved dynamically via the authenticated live typeahead.
+  assert.strictEqual(geo.CURATED_GEO_URNS.whistler, undefined, 'no curated Whistler approximation');
+  assert.strictEqual(geo.CURATED_GEO_URNS.squamish, undefined, 'no curated Squamish approximation');
+  // Belt-and-suspenders: nothing in the curated map may point Whistler/Squamish at the Vancouver geo.
+  assert.ok(
+    !['whistler', 'squamish'].some((k) => geo.CURATED_GEO_URNS[k] === geo.CURATED_GEO_URNS.vancouver),
+    'no BC town aliased to the Vancouver geo',
+  );
+
   const whistler = await geo.resolvePlaceToGeoUrn('Whistler');
-  assert.strictEqual(whistler.via, 'curated');
-  assert.strictEqual(whistler.id, geo.CURATED_GEO_URNS.whistler);
-  assert.ok(/^\d{3,}$/.test(whistler.id), 'a numeric geo id');
+  assert.deepStrictEqual(whistler, { id: null, via: 'none' }, 'Whistler fails clean without live typeahead');
 
-  // Case-insensitive lookup, and a second curated town.
   const squamish = await geo.resolvePlaceToGeoUrn('SQUAMISH');
-  assert.strictEqual(squamish.id, geo.CURATED_GEO_URNS.squamish);
+  assert.deepStrictEqual(squamish, { id: null, via: 'none' }, 'Squamish fails clean without live typeahead');
 
+  // The VERIFIED entries still resolve via curated.
   const canada = await geo.resolvePlaceToGeoUrn('Canada');
-  assert.strictEqual(canada.id, '101174742');
+  assert.deepStrictEqual(canada, { id: '101174742', via: 'curated' });
+});
+
+test('resolvePlaceToGeoUrn: Whistler resolves to its REAL geo via the authenticated live typeahead (CTA path)', async () => {
+  // Mirrors the CTA path: runGeoEnrichment injects an authenticated fetchJson; Whistler's real geo comes
+  // back from typeahead and is preferred over any curated fallback (there is none any more).
+  const fetchJson = async () => ({ elements: [{ entity: 'urn:li:geo:105119594' }] }); // stand-in Whistler geo
+  const resolved = await geo.resolvePlaceToGeoUrn('Whistler', { fetchJson });
+
+  assert.strictEqual(resolved.via, 'typeahead');
+  assert.strictEqual(resolved.id, '105119594');
 });
 
 test('resolvePlaceToGeoUrn: greater vancouver no longer resolves to the London geo (regression)', () => {
   // '90009496' is LinkedIn's "London Area, United Kingdom" geo — it must NOT be the Vancouver alias.
   assert.notStrictEqual(geo.CURATED_GEO_URNS['greater vancouver'], '90009496');
   assert.strictEqual(geo.CURATED_GEO_URNS['greater vancouver'], geo.CURATED_GEO_URNS.vancouver);
+});
+
+test('resolvePlaceToGeoUrn: a clean miss emits a DUNBAR_DEBUG line so a live CTA click is diagnosable', async () => {
+  const lines = [];
+  const dlog = (msg) => lines.push(msg);
+  // Live typeahead returns nothing for this town, and there is no curated entry → clean miss.
+  const fetchJson = async () => ({ elements: [] });
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Whistler', { fetchJson, dlog });
+
+  assert.deepStrictEqual(resolved, { id: null, via: 'none' });
+  const diagLine = lines.find((l) => l.includes('typeahead "Whistler"'));
+  assert.match(diagLine, /elements=0/);
+  assert.match(diagLine, /geoUrns=0/);
+  assert.match(diagLine, /resolvedId=none/);
+  const missLine = lines.find((l) => l.includes('did not resolve'));
+  assert.ok(missLine, 'a clean-miss line was logged');
 });
 
 test('resolvePlaceToGeoUrn: emits DUNBAR_DEBUG diagnostics (element/geo counts, no PII) via dlog', async () => {
