@@ -6,8 +6,18 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
-const { buildInfoAnswerProposals, modelResultKeys, appleDateToMs } = require('../lib/infoReplySweep');
+const {
+  buildInfoAnswerProposals,
+  dedupeRepliesByText,
+  modelResultKeys,
+  appleDateToMs,
+  buildReplyScanQuery,
+  scanInfoReplies,
+} = require('../lib/infoReplySweep');
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -255,6 +265,233 @@ test('buildInfoAnswerProposals: a model address NOT grounded in the reply is dro
   assert.deepStrictEqual(extracted.modelKeys, ['mailing_address']); // model returned a value…
   assert.deepStrictEqual(extracted.fields, []); // …but it wasn't grounded in the reply
   assert.deepStrictEqual(extracted.dropped, [{ field: 'mailing_address', reason: 'not-grounded' }]);
+});
+
+// ── MERGE across messages (robust selection) ────────────────────────────────────────────────────
+
+const { DEFAULT_MAX_REPLIES_PER_REQUEST } = require('../lib/infoReplyMatch');
+
+// A fake model that echoes a grounded value only when the message text actually carries it, so
+// extractInfoAnswers' per-message grounding still gates every field (no cross-message concatenation).
+const addressLikeModel = async (text) => {
+  const out = {};
+  if (/\b\d{1,6}[A-Za-z]?\s+\w+\s+st\b/i.test(text)) out.mailing_address = text.replace(/^.*?(?=\d)/, '').trim();
+  if (/\bmarch\s+3\b/i.test(text)) out.birthday = { month: 3, day: 3 };
+  return Object.keys(out).length ? out : null;
+};
+
+test('buildInfoAnswerProposals: a benign message BEFORE the address still yields the address (merge)', async () => {
+  const requests = [
+    { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['mailing_address'], handles: ['4155550100'] },
+  ];
+  const replies = [
+    { handle: '4155550100', text: 'champagne 🍾🥂', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+    { handle: '4155550100', text: '123 Main St, Austin TX 78701', timestampMs: 1_000_000 + 2 * DAY, isFromMe: 0 },
+  ];
+  const calls = [];
+  const fakeModel = async (text) => {
+    calls.push(text);
+    return addressLikeModel(text);
+  };
+
+  const proposals = await buildInfoAnswerProposals({ replies, requests, extractModel: fakeModel });
+
+  assert.strictEqual(calls.length, 2, 'both in-window messages are extracted independently');
+  assert.strictEqual(proposals.length, 1);
+  assert.match(proposals[0].answers.mailing_address, /123 Main St/); // the earlier benign msg did not block it
+});
+
+test('buildInfoAnswerProposals: a split answer across two messages recovers BOTH fields', async () => {
+  const requests = [
+    {
+      token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending',
+      fields: ['mailing_address', 'birthday'], handles: ['4155550100'],
+    },
+  ];
+  const replies = [
+    { handle: '4155550100', text: 'my address is 123 Main St, Austin TX 78701', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+    { handle: '4155550100', text: 'oh and my birthday is March 3', timestampMs: 1_000_000 + 2 * DAY, isFromMe: 0 },
+  ];
+
+  const proposals = await buildInfoAnswerProposals({ replies, requests, extractModel: addressLikeModel });
+
+  assert.strictEqual(proposals.length, 1);
+  assert.match(proposals[0].answers.mailing_address, /123 Main St/); // from message 1
+  assert.deepStrictEqual(proposals[0].answers.birthday, { month: 3, day: 3 }); // from message 2
+  assert.deepStrictEqual(proposals[0].fields.sort(), ['birthday', 'mailing_address']);
+});
+
+test('buildInfoAnswerProposals: the SAME field in two messages → the LATEST message wins (correction)', async () => {
+  const requests = [
+    { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['mailing_address'], handles: ['4155550100'] },
+  ];
+  const replies = [
+    { handle: '4155550100', text: '123 Main St', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+    { handle: '4155550100', text: 'sorry, 125 Main St', timestampMs: 1_000_000 + 2 * DAY, isFromMe: 0 },
+  ];
+
+  const proposals = await buildInfoAnswerProposals({ replies, requests, extractModel: addressLikeModel });
+
+  assert.strictEqual(proposals.length, 1);
+  assert.match(proposals[0].answers.mailing_address, /125 Main St/); // the correction, not the first value
+  assert.match(proposals[0].reply.text, /125 Main St/); // excerpt tracks the latest contributing message
+});
+
+test('buildInfoAnswerProposals: a duplicate identical address is a SINGLE extraction and one proposal', async () => {
+  const requests = [
+    { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['mailing_address'], handles: ['4155550100'] },
+  ];
+  // Same address sent twice (once with trailing punctuation/case noise → still "the same" after normalization).
+  const replies = [
+    { handle: '4155550100', text: '123 Main St, Austin TX', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+    { handle: '4155550100', text: '123 main st, austin tx.', timestampMs: 1_000_000 + 2 * DAY, isFromMe: 0 },
+  ];
+  const calls = [];
+  const fakeModel = async (text) => {
+    calls.push(text);
+    return addressLikeModel(text);
+  };
+
+  const proposals = await buildInfoAnswerProposals({ replies, requests, extractModel: fakeModel });
+
+  assert.strictEqual(calls.length, 1, 'near-duplicate texts collapse to one extraction before the LLM');
+  assert.strictEqual(proposals.length, 1);
+  assert.match(proposals[0].answers.mailing_address, /123 main st/i);
+});
+
+test('buildInfoAnswerProposals: reactions and tapbacks are still excluded (never extracted)', async () => {
+  const requests = [
+    { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['mailing_address'], handles: ['4155550100'] },
+  ];
+  // A reaction (by type) and a tapback (by text shape) — both carry addressy text but must be dropped
+  // before extraction so a reaction to our ask is never parsed back in as the friend's answer.
+  const replies = [
+    { handle: '4155550100', text: '123 Main St', timestampMs: 1_000_000 + DAY, isFromMe: 0, associatedMessageType: 2000 },
+    { handle: '4155550100', text: 'Loved “123 Main St”', timestampMs: 1_000_000 + 2 * DAY, isFromMe: 0 },
+  ];
+  const calls = [];
+  const fakeModel = async (text) => {
+    calls.push(text);
+    return addressLikeModel(text);
+  };
+
+  const proposals = await buildInfoAnswerProposals({ replies, requests, extractModel: fakeModel });
+
+  assert.strictEqual(calls.length, 0, 'ineligible rows never reach the extractor');
+  assert.deepStrictEqual(proposals, []);
+});
+
+test('buildInfoAnswerProposals: extractions per request are bounded by K (LLM-call cap)', async () => {
+  const K = DEFAULT_MAX_REPLIES_PER_REQUEST;
+  const requests = [
+    {
+      token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending',
+      fields: ['mailing_address'], handles: ['4155550100'], expiresAt: 1_000_000 + 90 * DAY,
+    },
+  ];
+  // K + 4 DISTINCT benign messages (no dedupe collapsing), all in a wide window.
+  const replies = [];
+  for (let i = 0; i < K + 4; i += 1) {
+    replies.push({ handle: '4155550100', text: `benign note number ${i}`, timestampMs: 1_000_000 + (i + 1) * DAY, isFromMe: 0 });
+  }
+  const calls = [];
+  const fakeModel = async (text) => {
+    calls.push(text);
+    return null; // nothing extractable
+  };
+
+  const proposals = await buildInfoAnswerProposals({
+    replies, requests, windowMs: 90 * DAY, extractModel: fakeModel,
+  });
+
+  assert.strictEqual(calls.length, K, 'at most K extractions per pending request');
+  assert.deepStrictEqual(proposals, []); // nothing extractable → no proposal
+});
+
+// ── dedupeRepliesByText (pure) ────────────────────────────────────────────────────────────────────
+
+test('dedupeRepliesByText: collapses normalized-equal texts (latest kept), preserves distinct, ascending', () => {
+  const replies = [
+    { text: '123 Main St.', timestampMs: 10 },
+    { text: '123 main st', timestampMs: 30 }, // normalized-equal to the first → collapse, keep the later
+    { text: '125 Main St', timestampMs: 20 }, // a genuine correction → preserved
+  ];
+
+  const out = dedupeRepliesByText(replies);
+
+  assert.strictEqual(out.length, 2, 'the two identical-after-normalization texts collapse to one');
+  assert.deepStrictEqual(out.map((r) => r.timestampMs), [20, 30], 'ascending by time; kept the later duplicate');
+});
+
+// ── buildReplyScanQuery (pure SQL shape: STRICT 1:1 scoping) ──────────────────────────────────────
+
+test('buildReplyScanQuery: scopes to 1:1 chats, inbound, non-reaction, ordered — with a date cutoff', () => {
+  const sql = buildReplyScanQuery(631_152_000);
+
+  assert.match(sql, /WITH one_to_one AS/); // adopts the shared 1:1 CTE pattern
+  assert.match(sql, /HAVING COUNT\(\*\) = 1/); // group chats (>1 handle) are excluded
+  assert.match(sql, /JOIN chat_message_join cmj/); // messages reached via the chat join, not handle_id alone
+  assert.match(sql, /m\.is_from_me = 0/); // inbound only
+  assert.match(sql, /COALESCE\(m\.associated_message_type, 0\) = 0/); // no tapbacks/reactions
+  assert.match(sql, />= 631152000/); // the date cutoff is applied
+  assert.match(sql, /ORDER BY m\.date DESC/);
+  assert.match(sql, /h\.id\s+AS handle/); // returned row shape preserved (handle column)
+});
+
+test('buildReplyScanQuery: omits the date filter when no cutoff is given', () => {
+  const sql = buildReplyScanQuery(null);
+
+  assert.match(sql, /WITH one_to_one AS/);
+  assert.doesNotMatch(sql, />=\s*\d/); // no date-cutoff comparison
+});
+
+// ── scanInfoReplies end-to-end over a synthetic chat.db (skips if better-sqlite3 can't load) ──────
+
+function isNativeAbiError(err) {
+  const msg = err && err.message ? err.message : String(err || '');
+  const code = err && err.code ? String(err.code) : '';
+  return code === 'ERR_DLOPEN_FAILED' || /NODE_MODULE_VERSION/i.test(msg) || /dlopen/i.test(msg);
+}
+
+test('scanInfoReplies: reads a 1:1 inbound reply but NOT a group-thread message from the same handle', (t) => {
+  const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-inforeply-')), 'chat.db');
+  try {
+    // eslint-disable-next-line global-require
+    const Database = require('better-sqlite3');
+    const db = new Database(dbPath); // native dlopen happens here, not at require()
+    db.exec(`
+      CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+      CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+      CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+      CREATE TABLE message (
+        ROWID INTEGER PRIMARY KEY, text TEXT, attributedBody BLOB, handle_id INTEGER, date INTEGER,
+        is_from_me INTEGER, associated_message_type INTEGER
+      );
+      INSERT INTO handle (ROWID, id) VALUES (1, '+15551234567'), (2, '+15559998888');
+      -- chat 100 is 1:1 with the friend; chat 200 is a GROUP (friend + one other handle).
+      INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (100, 1), (200, 1), (200, 2);
+      INSERT INTO message (ROWID, text, handle_id, date, is_from_me, associated_message_type) VALUES
+        (10, '123 Main St, Austin TX 78701', 1, 700000000, 0, 0),   -- 1:1 inbound  → SCANNED
+        (11, 'surprise party at 500 Oak Ave', 1, 700000001, 0, 0),  -- GROUP inbound → NOT scanned
+        (12, 'ok sounds good', 1, 700000002, 1, 0),                 -- 1:1 OUTBOUND  → excluded
+        (13, 'reaction body', 1, 700000003, 0, 2000);              -- 1:1 REACTION  → excluded
+      INSERT INTO chat_message_join (chat_id, message_id) VALUES (100, 10), (200, 11), (100, 12), (100, 13);
+    `);
+    db.close();
+  } catch (err) {
+    if (isNativeAbiError(err)) {
+      t.skip('better-sqlite3 not loadable under this ABI (same as the known helper.test.js failures)');
+      return;
+    }
+    throw err;
+  }
+
+  const replies = scanInfoReplies({ chatDb: dbPath, sinceMs: null });
+
+  assert.strictEqual(replies.length, 1, 'only the 1:1 inbound non-reaction message is returned');
+  assert.strictEqual(replies[0].text, '123 Main St, Austin TX 78701');
+  assert.strictEqual(replies[0].handle, '+15551234567');
+  assert.strictEqual(replies[0].isFromMe, 0);
 });
 
 test('modelResultKeys: lists only keys with a non-empty value; [] for null/empty', () => {

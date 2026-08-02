@@ -13,6 +13,7 @@ const {
   matchReplyToRequest,
   matchReplies,
   DEFAULT_WINDOW_MS,
+  DEFAULT_MAX_REPLIES_PER_REQUEST,
 } = require('../lib/infoReplyMatch');
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -121,14 +122,61 @@ test('matchReplyToRequest: skips already-received requests', () => {
   assert.strictEqual(matched, null);
 });
 
-test('matchReplies: pairs at most one (earliest) reply per request token', () => {
+test('matchReplies: groups ALL eligible replies per request token, ascending by time', () => {
   const first = { handle: '4155550100', text: 'March 3', timestampMs: 1_000_000 + 2 * DAY };
   const later = { handle: '4155550100', text: 'April 4', timestampMs: 1_000_000 + 5 * DAY };
   const noise = { handle: '9990000000', text: 'unrelated', timestampMs: 1_000_000 + DAY };
 
-  const pairs = matchReplies([later, first, noise], [req()]);
+  const groups = matchReplies([later, first, noise], [req()]);
 
-  assert.strictEqual(pairs.length, 1);
-  assert.strictEqual(pairs[0].request.token, 'tok1');
-  assert.strictEqual(pairs[0].reply.timestampMs, 1_000_000 + 2 * DAY); // the earliest
+  assert.strictEqual(groups.length, 1);
+  assert.strictEqual(groups[0].request.token, 'tok1');
+  // BOTH matching replies are kept (no longer earliest-only), in ascending timestamp order so a
+  // caller can let a later message win per field.
+  assert.deepStrictEqual(
+    groups[0].replies.map((r) => r.timestampMs),
+    [1_000_000 + 2 * DAY, 1_000_000 + 5 * DAY],
+  );
+});
+
+test('matchReplies: keeps only the most-recent K replies per request (K bound)', () => {
+  const K = DEFAULT_MAX_REPLIES_PER_REQUEST;
+  // K + 3 in-window replies for the one request; the 3 OLDEST must be dropped.
+  const replies = [];
+  for (let i = 0; i < K + 3; i += 1) {
+    replies.push({ handle: '4155550100', text: `msg ${i}`, timestampMs: 1_000_000 + (i + 1) * DAY });
+  }
+
+  const groups = matchReplies(replies, [req({ expiresAt: 1_000_000 + 90 * DAY })], { windowMs: 90 * DAY });
+
+  assert.strictEqual(groups.length, 1);
+  assert.strictEqual(groups[0].replies.length, K, 'capped to K');
+  // The kept window is the most-recent K (timestamps of msg 3..K+2), still ascending.
+  const kept = groups[0].replies.map((r) => r.timestampMs);
+  assert.strictEqual(kept[0], 1_000_000 + 4 * DAY, 'oldest 3 dropped → first kept is the 4th');
+  assert.strictEqual(kept[kept.length - 1], 1_000_000 + (K + 3) * DAY, 'last kept is the most recent');
+});
+
+test('matchReplies: a custom maxPerRequest overrides the K default', () => {
+  const replies = [
+    { handle: '4155550100', text: 'a', timestampMs: 1_000_000 + DAY },
+    { handle: '4155550100', text: 'b', timestampMs: 1_000_000 + 2 * DAY },
+    { handle: '4155550100', text: 'c', timestampMs: 1_000_000 + 3 * DAY },
+  ];
+
+  const groups = matchReplies(replies, [req()], { maxPerRequest: 2 });
+
+  assert.strictEqual(groups[0].replies.length, 2);
+  assert.deepStrictEqual(groups[0].replies.map((r) => r.text), ['b', 'c']); // most-recent 2
+});
+
+test('matchReplies: a reply eligible for two requests is grouped under the most-recently-sent one', () => {
+  const older = req({ token: 'old', sentAt: 1_000_000 });
+  const newer = req({ token: 'new', sentAt: 1_000_000 + 3 * DAY });
+  const reply = { handle: '4155550100', text: 'March 3', timestampMs: 1_000_000 + 4 * DAY };
+
+  const groups = matchReplies([reply], [older, newer]);
+
+  assert.strictEqual(groups.length, 1);
+  assert.strictEqual(groups[0].request.token, 'new'); // most-recent ask wins the reply
 });
