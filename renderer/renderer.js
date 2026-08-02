@@ -2982,30 +2982,22 @@ function rememberTextbackHandled(proposal) {
   saveTextbackDismissed(set);
 }
 
-/** Serialize one answer value stably for the dedupe signature. */
+/** Serialize one answer value stably for the dedupe signature. Delegates to the shared pure module
+ *  (renderer/infoReview.js) so the renderer, the toast decision, and the tests share ONE impl. */
 function serializeTextbackAnswer(field, value) {
-  if (field === 'birthday' && value && typeof value === 'object') {
-    return `${value.month}/${value.day}${value.year != null ? `/${value.year}` : ''}`;
-  }
-  return String(value == null ? '' : value).trim().toLowerCase();
+  return window.DunbarInfoReview.serializeAnswer(field, value);
 }
 
 /** A stable signature keyed on the token + the exact extracted value(s): a NEW value resurfaces, the
- *  SAME dismissed/applied value does not. */
+ *  SAME dismissed/applied value does not. Delegates to the shared pure module. */
 function textbackProposalSignature(proposal) {
-  const token = String((proposal && proposal.token) || '');
-  const answers = (proposal && proposal.answers) || {};
-  const parts = Object.keys(answers)
-    .sort()
-    .map((k) => `${k}=${serializeTextbackAnswer(k, answers[k])}`);
-  return `${token}::${parts.join(';')}`;
+  return window.DunbarInfoReview.proposalSignature(proposal);
 }
 
-/** The friend's display label. The proposal shape carries only personId + reply.handle (no name), so
- *  fall back to the handle — see the report note on the missing name field. */
+/** The friend's display label: the enriched `name` (resolved from the desktop mirror at sweep time),
+ *  else the reply handle the proposal carries, else a neutral fallback. Delegates to the shared module. */
 function textbackDisplayName(proposal) {
-  const handle = String((proposal && proposal.reply && proposal.reply.handle) || '').trim();
-  return handle || 'A friend';
+  return window.DunbarInfoReview.displayName(proposal);
 }
 
 /** Human-readable value for one field (birthday → "March 3[, 1990]"; others verbatim). */
@@ -3049,31 +3041,114 @@ function updateTextbackSummary() {
   if (!els.assistantTextbackSummary || !els.assistantTextbackList) return;
   const n = els.assistantTextbackList.children.length;
   els.assistantTextbackSummary.textContent = n === 1
-    ? 'A friend texted back an answer to your request. Accept it to save it to Dunbar.'
-    : `${n} friends texted back answers to your requests. Accept the ones that look right.`;
+    ? 'A friend shared updated info. Open it to review, then accept to save it to Dunbar.'
+    : `${n} friends shared updated info. Open each to review and accept the ones that look right.`;
 }
 
-/** Hide + empty the text-back card (gate miss, all handled, or "Don't ask again"). */
+/** Hide + empty the review card (gate miss, all handled, or "Don't ask again"). */
 function hideInfoTextback() {
   if (els.assistantTextback) els.assistantTextback.hidden = true;
   if (els.assistantTextbackList) els.assistantTextbackList.replaceChildren();
 }
 
+// The persistent "Suggested updates" review toast. Reuses the SAME chrome toast as the Discover
+// assistant (kind:'success' green check, bottom-right stack) but with dismissAfterMs:0 so it does NOT
+// auto-dismiss — it clears only when the user presses ✕ or when every proposal is resolved. The whole
+// card is a "Review" action (→ opens the Assistant tab, where the list lives above Discover).
+const REVIEW_TOAST_KEY = 'info-review';
+// Latch: the signature-key of a pending set the user manually dismissed (✕), so the same set doesn't
+// re-raise the toast on the next sweep. A genuinely NEW/changed set (different key) re-shows.
+let reviewToastSuppressedKey = '';
+
+/** Open the matched friend's detail card in the embedded app (the per-field Accept/Reject surface). We
+ *  leave the Assistant chrome view and drive the app <webview> to /person/<id>, reusing the app's own
+ *  slide-out drawer + `dunbar:navigate` bridge (no new transport). */
+function openPersonCardFromReview(personId) {
+  if (!personId) return;
+  if (typeof window.__dunbarCloseAssistant === 'function') window.__dunbarCloseAssistant();
+  if (typeof window.__dunbarNavigateApp === 'function') {
+    window.__dunbarNavigateApp(`/person/${encodeURIComponent(personId)}`);
+  }
+}
+
+/** Best-effort: resolve each proposal's friend NAME from the desktop mirror so the row/toast reads
+ *  "…from Sam" rather than a raw handle (the proposal shape carries only personId + handle). Mutates
+ *  the proposals in place; a lookup miss just leaves the handle fallback. */
+async function enrichReviewProposalNames(proposals) {
+  if (!Array.isArray(proposals) || !proposals.length) return;
+  if (!window.dunbar || typeof window.dunbar.getContactName !== 'function') return;
+  await Promise.all(
+    proposals.map(async (p) => {
+      if (!p || !p.personId || p.name) return;
+      try {
+        const res = await window.dunbar.getContactName(p.personId);
+        const name = res && res.name ? String(res.name).trim() : '';
+        if (name) p.name = name;
+      } catch {
+        /* best-effort — the handle fallback still labels the row */
+      }
+    }),
+  );
+}
+
 /**
- * Trigger the text-back sweep on the CURRENT (Discover-run / view-open) cadence. The REVIEW surface
- * has moved INTO the app view: the sweep (main `info-textback-sweep`) now delivers its proposals to
- * the embedded app (a dismissable toast → the friend's detail card "Suggested updates" section) via
- * `window.__dunbarReceiveInfoSuggestions`, so there is a SINGLE review + apply surface. This function
- * therefore only kicks the sweep on the right cadence and keeps the old desktop-native chip card
- * hidden (retired). Gating order:
- *   1. "Don't ask again" set             → do nothing.
+ * Reconcile the review SURFACE (the `#assistant-textback` list) + the persistent toast with the freshly
+ * swept proposals. The pure decision (filter handled → de-dupe → copy → show/suppress) lives in
+ * `DunbarInfoReview.computeReviewToast`; this fn applies its side effects:
+ *   - nothing pending          → hide the list + dismiss the toast (auto-clear on resolve),
+ *   - pending + not-dismissed  → paint the list AND raise/refresh the persistent toast,
+ *   - pending + dismissed set  → paint the list but leave the toast dismissed (manual-dismiss sticks).
+ */
+function applyInfoReviewProposals(proposals) {
+  const decision = window.DunbarInfoReview.computeReviewToast(proposals, {
+    dismissed: loadTextbackDismissed(),
+    suppressedKey: reviewToastSuppressedKey,
+    signatureOf: textbackProposalSignature,
+  });
+  if (decision.cleared) {
+    hideInfoTextback();
+    dismissToast(REVIEW_TOAST_KEY);
+    reviewToastSuppressedKey = '';
+    return;
+  }
+  renderInfoTextbackProposals(decision.pending);
+  if (!decision.show) return;
+  showToast({
+    kind: 'success',
+    key: REVIEW_TOAST_KEY,
+    title: decision.title,
+    body: decision.body,
+    dismissAfterMs: 0,
+    closeLabel: 'Dismiss suggested updates',
+    // The whole card is the "Review" action: jump to the Assistant tab (the list sits above Discover).
+    onClick: () => {
+      if (typeof window.__dunbarOpenAssistant === 'function') window.__dunbarOpenAssistant();
+    },
+    // ✕ latches THIS pending set so it won't re-raise on the next sweep; the list stays reviewable.
+    onClose: () => {
+      reviewToastSuppressedKey = decision.key;
+      dismissToast(REVIEW_TOAST_KEY);
+    },
+  });
+}
+
+/**
+ * Run the info sweeps (vCard + text-back) on the CURRENT (Discover-run / view-open) cadence and surface
+ * the results in the DESKTOP CHROME (Option A): a persistent review toast + the `#assistant-textback`
+ * list above "Discover relationships". Main STILL pushes the same proposals into the app view (so the
+ * friend-card "Suggested updates" section — reached by clicking a row — remains the per-field
+ * Accept/Reject surface); here we additionally consume the sweeps' RETURN so the chrome owns the
+ * toast + list. Gating order:
+ *   1. "Don't ask again" set             → clear the surface, do nothing.
  *   2. capabilities (FDA + LLM + switch) → do nothing if missing (mirrors __dunbarCapabilities).
- * Never throws — any failure is swallowed (main also independently gates + delivers).
+ * Never throws — any failure is swallowed (main also independently gates + delivers to the app).
  */
 async function runInfoTextbackSweep(trigger = 'unknown') {
-  // The native chip card is retired; keep it hidden if the DOM node still exists.
-  hideInfoTextback();
-  if (textbackDontAsk()) return;
+  if (textbackDontAsk()) {
+    hideInfoTextback();
+    dismissToast(REVIEW_TOAST_KEY);
+    return;
+  }
   // Path-2 gate: Full Disk Access + an available on-device model (+ the master switch). This is the
   // chrome-renderer counterpart of the app-view's window.__dunbarCapabilities (same app-capabilities IPC).
   let caps = null;
@@ -3085,22 +3160,31 @@ async function runInfoTextbackSweep(trigger = 'unknown') {
   // FDA + the master switch gate BOTH sweeps; the LLM gate applies ONLY to the freeform text-back path.
   if (!caps || !caps.fda || caps.textBackEnabled === false) return;
 
-  // Share-My-Info (vCard) sweep: a shared contact card is STRUCTURED, so it runs with NO LLM. Main
-  // scans chat.db for card attachments, diffs them against stored values, and pushes the changed fields
-  // into the app view (same toast → friend card). Ignore the return — the app card owns review + apply.
+  const collected = [];
+
+  // Share-My-Info (vCard) sweep: a shared contact card is STRUCTURED, so it runs with NO LLM. Its
+  // RETURN carries the token-less proposals (changed fields) — collect them for the chrome review list.
   try {
-    await window.dunbar.infoVcardSweep(trigger);
+    const res = await window.dunbar.infoVcardSweep(trigger);
+    if (res && res.ok && Array.isArray(res.proposals)) collected.push(...res.proposals);
   } catch {
-    /* best-effort — the app card surface is unaffected by a renderer-side hiccup */
+    /* best-effort — a renderer-side hiccup just means fewer rows this pass */
   }
 
-  // Text-back sweep: freeform replies need the on-device LLM, so gate this one on caps.llm.
-  if (!caps.llm) return;
-  try {
-    await window.dunbar.infoTextbackSweep(trigger);
-  } catch {
-    /* best-effort — the app card surface is unaffected by a renderer-side hiccup */
+  // Text-back sweep: freeform replies need the on-device LLM, so gate this one on caps.llm. Its RETURN
+  // carries the tokened proposals (answers to pending requests).
+  if (caps.llm) {
+    try {
+      const res = await window.dunbar.infoTextbackSweep(trigger);
+      if (res && res.ok && Array.isArray(res.proposals)) collected.push(...res.proposals);
+    } catch {
+      /* best-effort */
+    }
   }
+
+  // Label rows/toast with the friend's NAME (best-effort) before reconciling the surface.
+  await enrichReviewProposalNames(collected);
+  applyInfoReviewProposals(collected);
 }
 
 /** Paint the proposal list + summary and reveal the card. */
@@ -3121,22 +3205,39 @@ function buildInfoTextbackItem(proposal) {
   const item = document.createElement('div');
   item.className = 'assistant-textback-item';
   const label = textbackDisplayName(proposal);
+  const personId = (proposal && proposal.personId) || null;
   // Group the row's controls under an accessible name so assistive tech announces whose answer this is.
   item.setAttribute('role', 'group');
-  item.setAttribute('aria-label', `Answer texted back by ${label}`);
+  item.setAttribute('aria-label', `Suggested update from ${label}`);
 
   // Reuse the Discover card avatar builder ({ personId } → photo data: URI, else initials chip).
-  item.append(buildContactAvatar({ personId: (proposal && proposal.personId) || null }, label));
+  item.append(buildContactAvatar({ personId }, label));
 
+  // The body is a "Review" target: clicking (or Enter/Space) opens the friend's detail card in the app
+  // view (the per-field Accept/Reject surface). The Accept/Dismiss buttons are siblings, so they keep
+  // their own one-tap behavior without triggering the row's open.
   const body = document.createElement('div');
   body.className = 'assistant-textback-body';
+  if (personId) {
+    body.classList.add('assistant-textback-body--clickable');
+    body.setAttribute('role', 'button');
+    body.setAttribute('tabindex', '0');
+    body.setAttribute('aria-label', `Review ${textbackFieldsPhrase(proposal)} from ${label} on their card`);
+    body.addEventListener('click', () => openPersonCardFromReview(personId));
+    body.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openPersonCardFromReview(personId);
+      }
+    });
+  }
 
   const primary = document.createElement('p');
   primary.className = 'assistant-textback-primary';
   const name = document.createElement('span');
   name.className = 'assistant-textback-name';
   name.textContent = label;
-  primary.append(name, document.createTextNode(` texted back their ${textbackFieldsPhrase(proposal)} — apply?`));
+  primary.append(name, document.createTextNode(` shared their ${textbackFieldsPhrase(proposal)} — review it.`));
   body.append(primary);
 
   // ONLY the extracted value(s) — one labelled line per field. The raw reply text is never shown.
@@ -3156,13 +3257,13 @@ function buildInfoTextbackItem(proposal) {
   const actions = document.createElement('div');
   actions.className = 'assistant-textback-actions';
   const accept = button('Accept', 'primary', () => acceptInfoTextback(proposal, item));
-  accept.setAttribute('aria-label', `Accept the ${textbackFieldsPhrase(proposal)} ${label} texted back`);
+  accept.setAttribute('aria-label', `Accept the ${textbackFieldsPhrase(proposal)} ${label} shared`);
   actions.append(accept);
   const dismiss = document.createElement('button');
   dismiss.type = 'button';
   dismiss.className = 'assistant-textback-dismiss';
   dismiss.textContent = 'Dismiss';
-  dismiss.setAttribute('aria-label', `Dismiss the answer ${label} texted back`);
+  dismiss.setAttribute('aria-label', `Dismiss the suggested update from ${label}`);
   dismiss.addEventListener('click', () => dismissInfoTextback(proposal, item));
   actions.append(dismiss);
   item.append(actions);
@@ -3170,11 +3271,14 @@ function buildInfoTextbackItem(proposal) {
   return item;
 }
 
-/** Remove one row; if it was the last, hide the whole card, else refresh the summary count. */
+/** Remove one row; if it was the last, hide the card AND clear the persistent toast (auto-clear when
+ *  all proposals are resolved), else refresh the summary count. */
 function removeTextbackItem(itemEl) {
   if (itemEl && itemEl.isConnected) itemEl.remove();
   if (els.assistantTextbackList && !els.assistantTextbackList.children.length) {
     hideInfoTextback();
+    dismissToast(REVIEW_TOAST_KEY);
+    reviewToastSuppressedKey = '';
   } else {
     updateTextbackSummary();
   }
@@ -3908,6 +4012,9 @@ renderSectionFromCache();
     const js = `window.dispatchEvent(new CustomEvent('dunbar:navigate', { detail: ${JSON.stringify(route)} }));`;
     appWebview.executeJavaScript(js).catch(() => {});
   }
+  // Expose to the module-scope review flow so a suggestion row can open the friend's card
+  // (openPersonCardFromReview → /person/<id>) through the SAME dunbar:navigate bridge the tabs use.
+  window.__dunbarNavigateApp = navigateApp;
 
   navtabs.forEach((tab) => {
     tab.addEventListener('click', () => {
@@ -4161,6 +4268,9 @@ renderSectionFromCache();
   }
   // Host-side hook (QA parity with __dunbarOpenConnect/__dunbarOpenSync).
   window.__dunbarOpenAssistant = openAssistant;
+  // Let the module-scope review flow leave the Assistant chrome view when a suggestion row opens the
+  // friend's card in the app view (openPersonCardFromReview).
+  window.__dunbarCloseAssistant = closeAssistant;
 
   // Load + persist the selector scaffolding once (provider / review mode / scan scope).
   initAssistantSelectors();

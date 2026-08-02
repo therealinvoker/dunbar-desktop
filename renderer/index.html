@@ -499,6 +499,34 @@
                 </div>
               </section>
 
+              <!-- Suggested updates review (WS-F, Option A). The pending review LIST sits directly ABOVE
+                   the Discover actions: each proposal (a friend texted an answer back to a "Request
+                   updated information" ask, OR shared a contact card) reads as a small review row —
+                   friend avatar + a human sentence + ONLY the extracted value(s). Clicking a row opens
+                   that friend's detail card in the app view (the per-field Accept/Reject surface); the
+                   row's own Accept applies the value in place, Dismiss drops it. Populated by
+                   runInfoTextbackSweep() on the EXISTING Discover-run / view-open cadence (no new
+                   timer) and mirrored by a persistent bottom-right review toast. Hidden unless Path 2 is
+                   available (FDA + on-device model per app-capabilities) AND the user hasn't chosen
+                   "Don't ask again". The list is a labelled group; the summary is a polite live region.
+                   chat.db access is read-only (guaranteed in main). "Don't ask again" hides it for good
+                   on this Mac. -->
+              <section class="panel assistant-textback" id="assistant-textback" hidden>
+                <h2 id="assistant-textback-heading">Suggested updates</h2>
+                <p class="panel-intro" id="assistant-textback-summary" role="status" aria-live="polite"></p>
+                <div
+                  id="assistant-textback-list"
+                  class="assistant-textback-list"
+                  role="group"
+                  aria-labelledby="assistant-textback-heading"
+                ></div>
+                <div class="assistant-actions">
+                  <button id="assistant-textback-dismiss-all" class="btn small secondary" type="button">
+                    Don’t ask again
+                  </button>
+                </div>
+              </section>
+
               <!-- Actions. Discover is DISABLED until both requirements are met (Apple Intelligence
                    available AND Full Disk Access granted). aria-describedby ties the gating hint to
                    the button so assistive tech announces WHY it's disabled. -->
@@ -514,30 +542,6 @@
                   </button>
                 </div>
                 <span id="assistant-discover-hint" class="hint"></span>
-              </section>
-
-              <!-- Text-back review (WS-F, confirm-then-apply). Surfaces answers friends TEXTED back to
-                   pending "Request updated information" asks: each proposal reads as a small review row
-                   (friend avatar + a human sentence showing ONLY the extracted value) with one-tap
-                   Accept / Dismiss. Populated by runInfoTextbackSweep() on the EXISTING Discover-run /
-                   view-open cadence (no new timer). Hidden unless Path 2 is available (FDA + on-device
-                   model per app-capabilities) AND the user hasn't chosen "Don't ask again". The list is
-                   a labelled group; the summary is a polite live region. chat.db access is read-only
-                   (guaranteed in main). "Don't ask again" hides this card for good on this Mac. -->
-              <section class="panel assistant-textback" id="assistant-textback" hidden>
-                <h2 id="assistant-textback-heading">Answers your friends texted back</h2>
-                <p class="panel-intro" id="assistant-textback-summary" role="status" aria-live="polite"></p>
-                <div
-                  id="assistant-textback-list"
-                  class="assistant-textback-list"
-                  role="group"
-                  aria-labelledby="assistant-textback-heading"
-                ></div>
-                <div class="assistant-actions">
-                  <button id="assistant-textback-dismiss-all" class="btn small secondary" type="button">
-                    Don’t ask again
-                  </button>
-                </div>
               </section>
 
               <!-- Discover results (WS-E). Hidden until a job starts. Shows a determinate progress
@@ -644,6 +648,9 @@
       aria-relevant="additions"
     ></div>
 
+    <!-- Pure decision logic for the "Suggested updates" review flow (signatures, filtering, toast copy
+         + show/hide). Loaded BEFORE renderer.js so it can read window.DunbarInfoReview at eval time. -->
+    <script src="infoReview.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

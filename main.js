@@ -2005,6 +2005,10 @@ ipcMain.handle('assistant-job-state', async () => (assistant ? assistant.getStat
 // URI or null). data:-only keeps it within the chrome CSP (img-src 'self' data:).
 ipcMain.handle('get-contact-photo', async (_event, personId) => ({ photoUri: appdb.getContactPhoto(personId) }));
 
+// The friend's stored display name for the "Suggested updates" review rows/toast (the proposal shape
+// only carries personId + handle). Best-effort → { name:'' } when unknown.
+ipcMain.handle('get-contact-name', async (_event, personId) => ({ name: appdb.getContactName(personId) }));
+
 // Cancel an in-flight scan/extraction → { cancelled }.
 ipcMain.handle('assistant-cancel-discover', async () => (assistant ? assistant.cancel() : { cancelled: false }));
 

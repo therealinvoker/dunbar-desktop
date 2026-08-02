@@ -2233,6 +2233,24 @@ body {
   flex: 1 1 auto;
 }
 
+/* Clicking the body opens the friend's card (the per-field review). Reads as an activatable target
+   with a calm hover/focus cue, matching the clickable-toast affordance. */
+.assistant-textback-body--clickable {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  padding: 2px 4px;
+  margin: -2px -4px;
+}
+
+.assistant-textback-body--clickable:hover {
+  background: var(--c-surface-alt, rgba(0, 0, 0, 0.04));
+}
+
+.assistant-textback-body--clickable:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
+}
+
 /* "Noah texted back their address — apply?" — the friend's name is emphasized, the rest reads calmly. */
 .assistant-textback-primary {
   margin: 0;

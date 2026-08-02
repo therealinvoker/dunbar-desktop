@@ -106,6 +106,12 @@ contextBridge.exposeInMainWorld('dunbar', {
    */
   getContactPhoto: (personId) => ipcRenderer.invoke('get-contact-photo', personId),
 
+  /**
+   * The friend's stored display name, by person id, for the "Suggested updates" review rows/toast
+   * (proposals carry only personId + handle). Resolves to { name } ('' when unknown). Best-effort.
+   */
+  getContactName: (personId) => ipcRenderer.invoke('get-contact-name', personId),
+
   /** Assistant (WS-E): cancel an in-flight scan/extraction → { cancelled }. */
   assistantCancelDiscover: () => ipcRenderer.invoke('assistant-cancel-discover'),
 
