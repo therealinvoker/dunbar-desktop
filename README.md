@@ -78,6 +78,20 @@ npm start           # launches the Electron window (electron .)
 > If you ever see `Error: The module '…better_sqlite3.node' was compiled against a different Node.js
 > version`, just re-run `npm run rebuild`.
 
+### Verbose debug logging
+
+Normal `npm start` runs are quiet. To print the verbose assistant/sweep diagnostics
+(`[assistant]` / `[textback]` / `[vcard]` gate + count lines) and the app-side `[linkedin-geo] resolve`
+trace, launch with the `DUNBAR_DEBUG` env var set:
+
+```sh
+DUNBAR_DEBUG=1 npm start
+```
+
+The flag is read on the main process (see [`lib/debugFlag.js`](lib/debugFlag.js)) and mirrored into
+the embedded app view as `globalThis.__dunbarDebug` by [`preload-app.js`](preload-app.js). Genuine
+error logging is never gated. Unset / `0` / `false` = off.
+
 ### Prerequisites
 
 - **macOS** with **Full Disk Access** granted to the app that launches Dunbar Desktop (your

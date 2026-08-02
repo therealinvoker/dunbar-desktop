@@ -84,6 +84,18 @@ try {
   console.log('[dunbar] failed to read app version:', String(err));
 }
 
+// ── Desktop debug flag bridge ──────────────────────────────────────────────────────────────────
+// Mirror the main-process DUNBAR_DEBUG env flag onto the app view as `globalThis.__dunbarDebug` BEFORE
+// the app bundle evaluates, so dev-only app logs (e.g. where.tsx's [linkedin-geo] resolve trace) can
+// gate on it — the Expo Web bundle can't read process.env at runtime. Same env var as the main process
+// (see lib/debugFlag.js). Off-desktop the global is simply undefined, so those logs stay silent. Enable
+// for a session with `DUNBAR_DEBUG=1 npm start`.
+try {
+  globalThis.__dunbarDebug = require('./lib/debugFlag').isDebugEnabled();
+} catch (err) {
+  globalThis.__dunbarDebug = false;
+}
+
 // ── Message content search bridge ────────────────────────────────────────────────────────────────
 // Async (ipcRenderer.invoke, NOT sendSync) because a message scan can be heavy and must never block
 // the sql.js IPC channel above. The app's `messages-bridge.ts` picks this up on web
