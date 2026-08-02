@@ -45,6 +45,18 @@ test('extractMailingAddress: grabs a street-number line / ZIP; null on none', ()
   assert.strictEqual(none, null);
 });
 
+test('extractMailingAddress: accepts an alphanumeric street number + Canadian postal code (regression)', () => {
+  // The live-run failure: a Whistler reply whose street number carries a unit letter ("8999B") and
+  // whose postal code is Canadian ("V8E 0G6") — neither the old STREET_LINE_RE (needed whitespace
+  // right after the digits) nor the US-only ZIP_RE matched, so the address was dropped → no proposal.
+  const withPreamble = extractMailingAddress("My address is 8999B Trudy's Lndg, Whistler, BC, V8E 0G6");
+  const bare = extractMailingAddress("8999B Trudy's Lndg, Whistler, BC, V8E 0G6");
+
+  // The preamble ("My address is ") is trimmed off — we anchor at the street number.
+  assert.strictEqual(withPreamble, "8999B Trudy's Lndg, Whistler, BC, V8E 0G6");
+  assert.strictEqual(bare, "8999B Trudy's Lndg, Whistler, BC, V8E 0G6");
+});
+
 test('extractInfoAnswers: limits to requested fields and validates each', () => {
   const text = 'birthday March 3, email jane@doe.com, 123 Main St, Austin TX 78701, phone 512-555-0101';
 
@@ -64,6 +76,20 @@ test('extractInfoAnswers: a model guess is re-validated (hallucination dropped)'
 
   assert.ok(!('email' in answers)); // model email failed validation → dropped
   assert.strictEqual(answers.phone, '+12065550199'); // model phone validated + normalized
+});
+
+test('extractInfoAnswers: a model-supplied Canadian address is validated into a field (regression)', () => {
+  // What the apple-fm helper returns for the Trudy's-Landing reply: a clean `mailing_address` string.
+  const model = { mailing_address: "8999B Trudy's Lndg, Whistler, BC, V8E 0G6" };
+
+  const { answers, fields } = extractInfoAnswers(
+    "My address is 8999B Trudy's Lndg, Whistler, BC, V8E 0G6",
+    ['mailing_address'],
+    model,
+  );
+
+  assert.strictEqual(answers.mailing_address, "8999B Trudy's Lndg, Whistler, BC, V8E 0G6");
+  assert.deepStrictEqual(fields, ['mailing_address']);
 });
 
 test('extractInfoAnswers: empty reply yields no fields', () => {

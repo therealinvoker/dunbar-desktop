@@ -1859,7 +1859,10 @@ ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
         else if (d.event === 'extracted') {
           console.log(
             `[textback] model extract: ok=${d.extractOk}` +
-              `${d.extractError ? ` error=${d.extractError}` : ''} validated fields: [${(d.fields || []).join(', ')}]`,
+              `${d.extractError ? ` error=${d.extractError}` : ''}` +
+              ` modelKeys: [${(d.modelKeys || []).join(', ')}]` +
+              ` validated fields: [${(d.fields || []).join(', ')}]` +
+              `${d.dropped && d.dropped.length ? ` dropped: [${d.dropped.join(', ')}]` : ''}`,
           );
         } else if (d.event === 'proposals') console.log(`[textback] proposals built: ${d.count}`);
       },

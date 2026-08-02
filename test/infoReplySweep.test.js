@@ -7,7 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { buildInfoAnswerProposals, appleDateToMs } = require('../lib/infoReplySweep');
+const { buildInfoAnswerProposals, modelResultKeys, appleDateToMs } = require('../lib/infoReplySweep');
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -142,6 +142,102 @@ test('buildInfoAnswerProposals: a hallucinated model value is dropped by re-vali
   const proposals = await buildInfoAnswerProposals({ replies, requests, extractModel: fakeModel });
 
   assert.deepStrictEqual(proposals, []);
+});
+
+test('buildInfoAnswerProposals: a Canadian address model guess → a normalized mailing-address proposal (regression)', async () => {
+  // Reproduces the live-run failure end-to-end: every matched reply came back ok=true with an empty
+  // validated-fields array because extractMailingAddress rejected a valid Canadian address (alphanumeric
+  // street number "8999B" + non-US postal code "V8E 0G6"). With the fix the model guess re-validates.
+  const requests = [
+    {
+      token: 'tok-ca',
+      personId: 'p-ca',
+      sentAt: 1_000_000,
+      status: 'pending',
+      fields: ['mailing_address'],
+      handles: ['+1 604 555 0142'],
+    },
+  ];
+  const replies = [
+    {
+      handle: '6045550142',
+      text: "My address is 8999B Trudy's Lndg, Whistler, BC, V8E 0G6",
+      timestampMs: 1_000_000 + DAY,
+      isFromMe: 0,
+    },
+  ];
+  const diags = [];
+  const fakeModel = async () => ({ mailing_address: "8999B Trudy's Lndg, Whistler, BC, V8E 0G6" });
+
+  const proposals = await buildInfoAnswerProposals({
+    replies,
+    requests,
+    extractModel: fakeModel,
+    onDiag: (d) => diags.push(d),
+  });
+
+  assert.strictEqual(proposals.length, 1);
+  assert.strictEqual(proposals[0].token, 'tok-ca');
+  assert.deepStrictEqual(proposals[0].fields, ['mailing_address']);
+  assert.strictEqual(proposals[0].answers.mailing_address, "8999B Trudy's Lndg, Whistler, BC, V8E 0G6");
+  // The NON-PII diag surfaces the model key and (now) an empty dropped set.
+  const extracted = diags.find((d) => d.event === 'extracted');
+  assert.deepStrictEqual(extracted.modelKeys, ['mailing_address']);
+  assert.deepStrictEqual(extracted.dropped, []);
+});
+
+test('buildInfoAnswerProposals: email, phone and birthday model guesses all validate into one proposal', async () => {
+  // Confirms the bug was address-specific: the other three fields validate from a model guess just fine.
+  const requests = [
+    {
+      token: 'tok-all',
+      personId: 'p-all',
+      sentAt: 1_000_000,
+      status: 'pending',
+      fields: ['email', 'phone', 'birthday'],
+      handles: ['4155550100'],
+    },
+  ];
+  const replies = [
+    { handle: '4155550100', text: 'here you go!', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+  ];
+  const fakeModel = async () => ({
+    email: 'Jane@Doe.com',
+    phone: '+1 (206) 555-0199',
+    birthday: 'March 14',
+  });
+
+  const proposals = await buildInfoAnswerProposals({ replies, requests, extractModel: fakeModel });
+
+  assert.strictEqual(proposals.length, 1);
+  assert.strictEqual(proposals[0].answers.email, 'jane@doe.com');
+  assert.strictEqual(proposals[0].answers.phone, '+12065550199');
+  assert.deepStrictEqual(proposals[0].answers.birthday, { month: 3, day: 14 });
+  assert.deepStrictEqual(proposals[0].fields.sort(), ['birthday', 'email', 'phone']);
+});
+
+test('buildInfoAnswerProposals: diag reports a dropped field when a model value fails re-validation', async () => {
+  const requests = [
+    { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['email'], handles: ['4155550100'] },
+  ];
+  const replies = [
+    { handle: '4155550100', text: 'thanks so much!!', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+  ];
+  const diags = [];
+  const fakeModel = async () => ({ email: 'not-an-email' }); // model returned a value, validator rejects it
+
+  await buildInfoAnswerProposals({ replies, requests, extractModel: fakeModel, onDiag: (d) => diags.push(d) });
+
+  const extracted = diags.find((d) => d.event === 'extracted');
+  assert.deepStrictEqual(extracted.modelKeys, ['email']); // model DID return something…
+  assert.deepStrictEqual(extracted.fields, []); // …but it failed validation
+  assert.deepStrictEqual(extracted.dropped, ['email']); // → surfaced as dropped (validator-rejected)
+});
+
+test('modelResultKeys: lists only keys with a non-empty value; [] for null/empty', () => {
+  assert.deepStrictEqual(modelResultKeys({ email: 'a@b.com', phone: null, mailing_address: '' }), ['email']);
+  assert.deepStrictEqual(modelResultKeys(null), []);
+  assert.deepStrictEqual(modelResultKeys({ birthday: { month: 3, day: 14 } }), ['birthday']);
 });
 
 test('appleDateToMs: converts nanoseconds and seconds Apple-epoch to ms', () => {
