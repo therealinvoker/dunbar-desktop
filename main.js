@@ -55,6 +55,7 @@ const mcpClientConfig = require('./lib/mcpClientConfig');
 const mcpWriteBridge = require('./lib/mcpWriteBridge');
 const infoReplySweep = require('./lib/infoReplySweep');
 const infoAnswerModel = require('./lib/infoAnswerModel');
+const vcardSweep = require('./lib/vcardSweep');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const windowState = require('./lib/windowState');
@@ -1826,6 +1827,34 @@ ipcMain.handle('info-textback-sweep', async () => {
     // Deliver the proposals to the app-view review surface (toast → friend card). The IPC return is
     // kept for back-compat / the renderer's cadence trigger, but the app card is now the single
     // surface that reviews + applies.
+    await pushInfoSuggestionsToApp(proposals);
+    return { ok: true, proposals };
+  } catch (err) {
+    return { ok: false, error: describeError(err), proposals: [] };
+  }
+});
+
+// vCARD SWEEP ("Share My Info"): scan chat.db for shared contact-card attachments a FRIEND sent, parse
+// them, and push the CHANGED fields into the SAME app-view review surface as text-back (toast → friend
+// card). A vCard is STRUCTURED, so this path needs NO LLM — it is gated ONLY on FDA (chat.db) + the
+// master switch, NOT on `caps.llm`. The friend roster (handles + currently-stored values) comes from
+// the desktop appdb mirror; the parse/match/diff is the pure `vcardSweep`. Never throws.
+ipcMain.handle('info-vcard-sweep', async () => {
+  try {
+    if (!probeFullDiskAccess().granted) return { ok: false, reason: 'fda-missing', proposals: [] };
+    if (appdb.getSetting(ASSISTANT_TEXTBACK_ENABLED_KEY) === 'false') {
+      return { ok: false, reason: 'disabled', proposals: [] };
+    }
+    // Resolve senders + diff against stored values entirely from the desktop DB mirror (no LLM, no
+    // app-view round trip): match a card's sender handle to a friend and only propose changed fields.
+    const people = appdb.listPeopleForVcardMatch();
+    if (!people.length) return { ok: true, proposals: [] };
+
+    const cards = vcardSweep.scanVcardAttachments({ sinceMs: Date.now() - TEXT_BACK_WINDOW_MS });
+    const proposals = vcardSweep.buildVcardProposals({ cards, people });
+
+    // Deliver token-less suggestions to the app-view review surface (identical shape to text-back, minus
+    // the token — Accept applies them via the person-scoped repository seam).
     await pushInfoSuggestionsToApp(proposals);
     return { ok: true, proposals };
   } catch (err) {

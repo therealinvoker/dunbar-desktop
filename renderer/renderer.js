@@ -3082,9 +3082,20 @@ async function runInfoTextbackSweep() {
   } catch {
     caps = null;
   }
-  if (!caps || !caps.fda || !caps.llm || caps.textBackEnabled === false) return;
-  // Kick the sweep: main scans chat.db, runs the LLM extractor, and pushes the proposals into the app
-  // view. We ignore the return here — the app card owns review + apply now.
+  // FDA + the master switch gate BOTH sweeps; the LLM gate applies ONLY to the freeform text-back path.
+  if (!caps || !caps.fda || caps.textBackEnabled === false) return;
+
+  // Share-My-Info (vCard) sweep: a shared contact card is STRUCTURED, so it runs with NO LLM. Main
+  // scans chat.db for card attachments, diffs them against stored values, and pushes the changed fields
+  // into the app view (same toast → friend card). Ignore the return — the app card owns review + apply.
+  try {
+    await window.dunbar.infoVcardSweep();
+  } catch {
+    /* best-effort — the app card surface is unaffected by a renderer-side hiccup */
+  }
+
+  // Text-back sweep: freeform replies need the on-device LLM, so gate this one on caps.llm.
+  if (!caps.llm) return;
   try {
     await window.dunbar.infoTextbackSweep();
   } catch {

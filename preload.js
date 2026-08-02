@@ -152,6 +152,15 @@ contextBridge.exposeInMainWorld('dunbar', {
   infoTextbackSweep: () => ipcRenderer.invoke('info-textback-sweep'),
 
   /**
+   * Share-My-Info (vCard): scan chat.db READ-ONLY for shared contact-card attachments a friend sent,
+   * parse + diff them on-device, and push the CHANGED fields into the app-view review surface (same
+   * toast → friend card as text-back). Gated in main on FDA + the master switch only (NO LLM — a vCard
+   * is structured). Returns { ok, proposals:[{ personId, fields, answers, reply }] } | { ok:false,
+   * reason|error, proposals:[] }. Never rejects.
+   */
+  infoVcardSweep: () => ipcRenderer.invoke('info-vcard-sweep'),
+
+  /**
    * Text-back (WS-F): apply ONE reviewed proposal (the one-tap accept) through the SAME repository seam
    * as the website poll — forwards { token, answers } to the app view's `__dunbarApplyInfoAnswer`.
    * Returns the bridge result ({ ok, ... } | { ok:false, error }). Never rejects.
