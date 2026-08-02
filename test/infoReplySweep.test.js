@@ -198,8 +198,10 @@ test('buildInfoAnswerProposals: email, phone and birthday model guesses all vali
       handles: ['4155550100'],
     },
   ];
+  // The birthday must be grounded in the reply (the model is primary but never hallucinates a value the
+  // friend didn't write); email/phone are format-validated, not grounded, so the model may supply them.
   const replies = [
-    { handle: '4155550100', text: 'here you go!', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+    { handle: '4155550100', text: 'here you go! my bday is March 14', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
   ];
   const fakeModel = async () => ({
     email: 'Jane@Doe.com',
@@ -231,7 +233,28 @@ test('buildInfoAnswerProposals: diag reports a dropped field when a model value 
   const extracted = diags.find((d) => d.event === 'extracted');
   assert.deepStrictEqual(extracted.modelKeys, ['email']); // model DID return something…
   assert.deepStrictEqual(extracted.fields, []); // …but it failed validation
-  assert.deepStrictEqual(extracted.dropped, ['email']); // → surfaced as dropped (validator-rejected)
+  // → surfaced as dropped WITH a non-PII reason code (field name + reason only, never the value).
+  assert.deepStrictEqual(extracted.dropped, [{ field: 'email', reason: 'invalid-format' }]);
+});
+
+test('buildInfoAnswerProposals: a model address NOT grounded in the reply is dropped (no proposal, reason surfaced)', async () => {
+  const requests = [
+    { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['mailing_address'], handles: ['4155550100'] },
+  ];
+  const replies = [
+    { handle: '4155550100', text: "thanks, I'll text it over later!", timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+  ];
+  const diags = [];
+  // The model returns an address the friend never wrote → grounding drops it (anti-hallucination).
+  const fakeModel = async () => ({ mailing_address: '742 Evergreen Terrace, Springfield, OR 97477' });
+
+  const proposals = await buildInfoAnswerProposals({ replies, requests, extractModel: fakeModel, onDiag: (d) => diags.push(d) });
+
+  assert.deepStrictEqual(proposals, []);
+  const extracted = diags.find((d) => d.event === 'extracted');
+  assert.deepStrictEqual(extracted.modelKeys, ['mailing_address']); // model returned a value…
+  assert.deepStrictEqual(extracted.fields, []); // …but it wasn't grounded in the reply
+  assert.deepStrictEqual(extracted.dropped, [{ field: 'mailing_address', reason: 'not-grounded' }]);
 });
 
 test('modelResultKeys: lists only keys with a non-empty value; [] for null/empty', () => {

@@ -1857,12 +1857,23 @@ ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
         if (d.event === 'no-extractor') console.log('[textback] no extractor available → 0 proposals');
         else if (d.event === 'matched') console.log(`[textback] replies matched to a pending request: ${d.matched}`);
         else if (d.event === 'extracted') {
+          // NON-PII: drop reasons are field/reason CODES only (never values). `not-grounded` = a model
+          // value not substantiated by the reply; `invalid-format` = failed a format/range validator;
+          // `no-value` = nothing was available to extract.
+          const dropReasonText = {
+            'not-grounded': 'not grounded in reply',
+            'invalid-format': 'invalid format',
+            'no-value': 'no value',
+          };
+          const droppedStr = (d.dropped || [])
+            .map((x) => `${x.field} (${dropReasonText[x.reason] || x.reason})`)
+            .join(', ');
           console.log(
             `[textback] model extract: ok=${d.extractOk}` +
               `${d.extractError ? ` error=${d.extractError}` : ''}` +
               ` modelKeys: [${(d.modelKeys || []).join(', ')}]` +
-              ` validated fields: [${(d.fields || []).join(', ')}]` +
-              `${d.dropped && d.dropped.length ? ` dropped: [${d.dropped.join(', ')}]` : ''}`,
+              ` accepted fields: [${(d.fields || []).join(', ')}]` +
+              `${droppedStr ? ` dropped: [${droppedStr}]` : ''}`,
           );
         } else if (d.event === 'proposals') console.log(`[textback] proposals built: ${d.count}`);
       },
