@@ -263,18 +263,21 @@ test('buildContactsCsv emits the local AddressBook as a name/phone/email/photo C
 
   const { csv, count } = helper.buildContactsCsv({ dbPaths: [abDb] });
 
-  // Fixture AddressBook has Alice Anderson (phone + email + embedded photo) and Bob Brown (phone).
+  // Fixture AddressBook has Alice Anderson (phone + email + embedded photo + postal address) and
+  // Bob Brown (phone only, no postal address).
   assert.equal(count, 2);
-  // Lean header + the stable-source-identity column (contact_id) that makes re-import idempotent.
-  assert.match(csv, /^name,phone,email,source,photo,contact_id\r\n/);
+  // Lean header + the stable-source-identity column (contact_id) + the composed postal address
+  // (mailing_address) the app importer backfills onto a person (fill-empty / no-clobber).
+  assert.match(csv, /^name,phone,email,source,photo,contact_id,mailing_address\r\n/);
   // Alice: normalized phone + lowercased email + a data: photo URI (quoted for its commas) + her
-  // stable Contacts id (ZUNIQUEID) as the trailing contact_id.
+  // stable Contacts id (ZUNIQUEID) + her composed postal address (quoted for its commas).
   assert.match(
     csv,
-    /Alice Anderson,5551112222,alice@icloud\.com,contacts,"data:image\/jpeg;base64,[^\r\n]*",ALICE-UUID-1:ABPerson\r\n/,
+    /Alice Anderson,5551112222,alice@icloud\.com,contacts,"data:image\/jpeg;base64,[^\r\n]*",ALICE-UUID-1:ABPerson,"100 Main St, Vancouver, BC V6B 1A1, Canada"\r\n/,
   );
-  // Bob: phone only, no email/photo, no stable id (NULL ZUNIQUEID → empty contact_id → fallback).
-  assert.match(csv, /Bob Brown,\+15553334444,,contacts,,\r\n/);
+  // Bob: phone only, no email/photo, no stable id (NULL ZUNIQUEID → empty contact_id → fallback),
+  // and no postal address → trailing mailing_address is empty.
+  assert.match(csv, /Bob Brown,\+15553334444,,contacts,,,\r\n/);
 });
 
 test('buildContactsCsv returns a header-only CSV (count 0) when no AddressBook is readable', () => {
@@ -282,7 +285,7 @@ test('buildContactsCsv returns a header-only CSV (count 0) when no AddressBook i
   const { csv, count } = helper.buildContactsCsv({ dbPaths: [] });
 
   assert.equal(count, 0);
-  assert.equal(csv, 'name,phone,email,source,photo,contact_id\r\n');
+  assert.equal(csv, 'name,phone,email,source,photo,contact_id,mailing_address\r\n');
 });
 
 test('checkSources reports Contacts available (green Ready) against a readable AddressBook fixture', () => {
