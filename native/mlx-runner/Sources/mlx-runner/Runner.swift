@@ -62,6 +62,26 @@ func buildPrompt(_ text: String, fromMe: Bool?, owner: String?) -> String {
     "\(systemPrompt)\n\nExample message:\n\(fewshotIn)\nJSON:\n\(fewshotOut)\n\n\(ownerPreamble(owner))\(speakerPreamble(fromMe))Message:\n\(text)\nJSON:\n"
 }
 
+// MARK: - TEXT-BACK info-response prompt (`--info-jsonl`)
+
+let infoSystemPrompt = """
+You read a person's SHORT chat reply and extract only the specific contact details they were asked \
+for. You are given the reply and the LIST of requested fields. Return ONLY JSON with this exact \
+shape: {"email":str|null,"phone":str|null,"mailing_address":str|null,"birthday":str|null}. For each \
+requested field, extract the value the reply CLEARLY states; otherwise use null. NEVER guess or \
+invent a value. email: a single email address. phone: the number as digits (keep a leading + and \
+country code if present). mailing_address: the full postal address exactly as written. birthday: the \
+date as stated, e.g. 'March 14' or '3/14/1990'; null unless BOTH a month and a day are stated. Only \
+populate fields that were requested; leave the others null. No prose, no markdown, JSON only.
+"""
+let infoFewshotIn = "Sure — new place is 88 Oak Ave, Denver CO 80203 and you can reach me at sam@work.com"
+let infoFewshotOut = "{\"email\":\"sam@work.com\",\"phone\":null,\"mailing_address\":\"88 Oak Ave, Denver CO 80203\",\"birthday\":null}"
+
+func buildInfoPrompt(_ text: String, fields: [String]) -> String {
+    let requested = fields.isEmpty ? "email, phone, mailing_address, birthday" : fields.joined(separator: ", ")
+    return "\(infoSystemPrompt)\n\nExample — requested fields: mailing_address, email, phone\nReply:\n\(infoFewshotIn)\nJSON:\n\(infoFewshotOut)\n\nRequested fields: \(requested)\nReply:\n\(text)\nJSON:\n"
+}
+
 // MARK: - Output structs (stable JSON protocol)
 
 struct FamilyOut: Codable { var name: String; var relationship: String; var birthday: String? }
@@ -70,6 +90,11 @@ struct ExtractionOut: Codable { var family: [FamilyOut]; var birthdays: [Birthda
 struct ResultLine: Codable { var id: String; var ok: Bool; var extraction: ExtractionOut?; var error: String?; var ms: Double? }
 // `is_from_me` is OPTIONAL (older callers omit it) — 1 = sent BY the user, 0 = sent by the contact.
 struct InputLine: Codable { var id: String; var text: String; var is_from_me: Int? }
+
+// TEXT-BACK info-response protocol: {id, text, fields} in → {id, ok, info} out.
+struct InfoOut: Codable { var email: String?; var phone: String?; var mailing_address: String?; var birthday: String? }
+struct InfoResultLine: Codable { var id: String; var ok: Bool; var info: InfoOut?; var error: String?; var ms: Double? }
+struct InfoInputLine: Codable { var id: String; var text: String; var fields: [String]? }
 
 func fromMeFlag(_ v: Int?) -> Bool? {
     guard let v else { return nil }
@@ -124,11 +149,43 @@ func extractExtraction(from raw: String) -> ExtractionOut? {
     return ExtractionOut(family: family, birthdays: birthdays)
 }
 
+/// Tolerant JSON extraction for the info-response mode → {email,phone,mailing_address,birthday}.
+func extractInfo(from raw: String) -> InfoOut? {
+    var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if t.hasPrefix("```") {
+        t = t.replacingOccurrences(of: "```json", with: "").replacingOccurrences(of: "```", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    guard let start = t.firstIndex(of: "{") else { return nil }
+    var depth = 0
+    var end: String.Index?
+    var i = start
+    while i < t.endIndex {
+        let c = t[i]
+        if c == "{" { depth += 1 } else if c == "}" {
+            depth -= 1
+            if depth == 0 { end = i; break }
+        }
+        i = t.index(after: i)
+    }
+    guard let e = end else { return nil }
+    let frag = String(t[start...e])
+    guard let data = frag.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    func str(_ key: String) -> String? {
+        guard let v = obj[key] as? String else { return nil }
+        let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+    return InfoOut(email: str("email"), phone: str("phone"), mailing_address: str("mailing_address"), birthday: str("birthday"))
+}
+
 // MARK: - Arg parsing
 
-func parseArgs() -> (model: String?, jsonl: Bool, text: String?, owner: String?) {
+func parseArgs() -> (model: String?, jsonl: Bool, infoJsonl: Bool, text: String?, owner: String?) {
     var model: String?
     var jsonl = false
+    var infoJsonl = false
     var text: String?
     var owner: String?
     var it = CommandLine.arguments.dropFirst().makeIterator()
@@ -136,12 +193,13 @@ func parseArgs() -> (model: String?, jsonl: Bool, text: String?, owner: String?)
         switch a {
         case "--model": model = it.next()
         case "--jsonl": jsonl = true
+        case "--info-jsonl": infoJsonl = true
         case "--text": text = it.next()
         case "--owner": owner = it.next()
         default: break
         }
     }
-    return (model, jsonl, text, owner)
+    return (model, jsonl, infoJsonl, text, owner)
 }
 
 // MARK: - Main
@@ -149,7 +207,7 @@ func parseArgs() -> (model: String?, jsonl: Bool, text: String?, owner: String?)
 @main
 struct Main {
     static func main() async {
-        let (modelPath, jsonl, argText, owner) = parseArgs()
+        let (modelPath, jsonl, infoJsonl, argText, owner) = parseArgs()
         guard let modelPath, !modelPath.isEmpty else {
             err("error: --model <dir> is required")
             exit(2)
@@ -190,6 +248,48 @@ struct Main {
                 err("[mlx] generate failed: \(error)")
                 return (nil, Date().timeIntervalSince(c0) * 1000, 0)
             }
+        }
+
+        func extractInfoOne(_ text: String, fields: [String]) async -> (InfoOut?, Double) {
+            let c0 = Date()
+            do {
+                let result = try await container.perform { context in
+                    let input = try await context.processor.prepare(
+                        input: UserInput(messages: [
+                            ["role": "system", "content": infoSystemPrompt],
+                            ["role": "user", "content": buildInfoPrompt(text, fields: fields)],
+                        ])
+                    )
+                    return try MLXLMCommon.generate(
+                        input: input, parameters: params, context: context
+                    ) { tokens in tokens.count >= 256 ? .stop : .more }
+                }
+                let ms = Date().timeIntervalSince(c0) * 1000
+                return (extractInfo(from: result.output), ms)
+            } catch {
+                err("[mlx] info generate failed: \(error)")
+                return (nil, Date().timeIntervalSince(c0) * 1000)
+            }
+        }
+
+        if infoJsonl {
+            err("[mlx] processing INFO JSONL from stdin")
+            while let line = readLine(strippingNewline: true) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { continue }
+                guard let data = trimmed.data(using: .utf8),
+                      let input = try? JSONDecoder().decode(InfoInputLine.self, from: data) else {
+                    err("[mlx] skipping unparseable info input line")
+                    continue
+                }
+                let (info, ms) = await extractInfoOne(input.text, fields: input.fields ?? [])
+                let out = info != nil
+                    ? InfoResultLine(id: input.id, ok: true, info: info, error: nil, ms: ms)
+                    : InfoResultLine(id: input.id, ok: false, info: nil, error: "unparseable", ms: ms)
+                print(encodeJSONLine(out))
+                fflush(stdout)
+            }
+            return
         }
 
         if jsonl {

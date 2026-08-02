@@ -54,6 +54,7 @@ const mcpServer = require('./lib/mcpServer');
 const mcpClientConfig = require('./lib/mcpClientConfig');
 const mcpWriteBridge = require('./lib/mcpWriteBridge');
 const infoReplySweep = require('./lib/infoReplySweep');
+const infoAnswerModel = require('./lib/infoAnswerModel');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const windowState = require('./lib/windowState');
@@ -1751,12 +1752,57 @@ ipcMain.handle('app-capabilities', async () => {
 // explain. The pending requests (with the person's handles) come from the app view; the extraction is
 // the pure `infoReplySweep`. Never throws — failures map to { ok:false, error }.
 const TEXT_BACK_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+/** Trim a reply to a short, single-line excerpt for the friend-card "Suggested updates" context. */
+function replyExcerpt(text, max = 240) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/**
+ * Push freshly-swept text-back proposals INTO the embedded app view, where the "Suggested updates"
+ * review surface lives (a dismissable toast → the friend's detail card). Mirrors the `dunbar:navigate`
+ * bridge: we call a window hook the app installs (DesktopInfoSuggestionsBridge). Best-effort — a
+ * detached/loading webview or a serialization hiccup is swallowed (the renderer never wedges).
+ */
+async function pushInfoSuggestionsToApp(proposals) {
+  if (!Array.isArray(proposals) || !proposals.length) return;
+  if (!appViewContents || appViewContents.isDestroyed()) return;
+  const payload = proposals.map((p) => ({
+    token: p.token,
+    personId: p.personId,
+    fields: p.fields,
+    answers: p.answers,
+    replyExcerpt: replyExcerpt(p.reply && p.reply.text),
+  }));
+  try {
+    await appViewContents.executeJavaScript(
+      `window.__dunbarReceiveInfoSuggestions && window.__dunbarReceiveInfoSuggestions(${JSON.stringify({ suggestions: payload })});`,
+    );
+  } catch (err) {
+    console.warn(`[textback] could not deliver suggestions to the app view: ${describeError(err)}`);
+  }
+}
+
 ipcMain.handle('info-textback-sweep', async () => {
   try {
     if (!probeFullDiskAccess().granted) return { ok: false, reason: 'fda-missing', proposals: [] };
     if (appdb.getSetting(ASSISTANT_TEXTBACK_ENABLED_KEY) === 'false') {
       return { ok: false, reason: 'disabled', proposals: [] };
     }
+    // GATE: the LLM is the PRIMARY extractor for freeform replies. If the selected provider isn't
+    // available right now, the text-back REVIEW does not run at all (we never surface regex-only
+    // proposals). This mirrors the app-capabilities `llm` gate so the two stay in lockstep.
+    const providerId = appdb.getSetting(ASSISTANT_PROVIDER_KEY) || modelProviders.DEFAULT_PROVIDER_ID;
+    const config = buildProviderConfig(providerId);
+    let llmAvailable = false;
+    try {
+      const status = await modelProviders.getProvider(providerId, config).isAvailable();
+      llmAvailable = Boolean(status && status.available);
+    } catch {
+      llmAvailable = false;
+    }
+    if (!llmAvailable) return { ok: false, reason: 'llm-unavailable', proposals: [] };
+
     // Pull the CONFIRMED-sent, still-pending requests (+ each person's handles) from the app view.
     const pending = await mcpWriteBridge.forwardWrite('listPendingInfoRequests', {});
     if (!pending || pending.ok === false) {
@@ -1765,12 +1811,22 @@ ipcMain.handle('info-textback-sweep', async () => {
     const requests = Array.isArray(pending.requests) ? pending.requests : [];
     if (!requests.length) return { ok: true, proposals: [] };
 
+    // Build the reply extractor for the selected provider (info-response prompt/schema) and thread it
+    // through the sweep. No extractor → no proposals (the sweep's own no-LLM guard).
+    const extractModel = infoAnswerModel.createInfoExtractor({ providerId, config });
+
     const replies = infoReplySweep.scanInfoReplies({ sinceMs: Date.now() - TEXT_BACK_WINDOW_MS });
-    const proposals = infoReplySweep.buildInfoAnswerProposals({
+    const proposals = await infoReplySweep.buildInfoAnswerProposals({
       replies,
       requests,
       windowMs: TEXT_BACK_WINDOW_MS,
+      extractModel,
     });
+
+    // Deliver the proposals to the app-view review surface (toast → friend card). The IPC return is
+    // kept for back-compat / the renderer's cadence trigger, but the app card is now the single
+    // surface that reviews + applies.
+    await pushInfoSuggestionsToApp(proposals);
     return { ok: true, proposals };
   } catch (err) {
     return { ok: false, error: describeError(err), proposals: [] };

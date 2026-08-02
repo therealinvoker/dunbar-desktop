@@ -3060,20 +3060,20 @@ function hideInfoTextback() {
 }
 
 /**
- * Run the text-back sweep on the CURRENT (Discover-run / view-open) cadence and, when Path 2 is
- * available and the user hasn't opted out, render the confirm-then-apply proposals. Gating order:
- *   1. "Don't ask again" set          → render nothing.
- *   2. capabilities (FDA + LLM + switch) → render nothing if missing (mirrors __dunbarCapabilities).
- *   3. sweep not ok / no proposals    → render nothing.
- *   4. all proposals already handled  → render nothing.
- * Never throws — any failure degrades to a hidden card.
+ * Trigger the text-back sweep on the CURRENT (Discover-run / view-open) cadence. The REVIEW surface
+ * has moved INTO the app view: the sweep (main `info-textback-sweep`) now delivers its proposals to
+ * the embedded app (a dismissable toast → the friend's detail card "Suggested updates" section) via
+ * `window.__dunbarReceiveInfoSuggestions`, so there is a SINGLE review + apply surface. This function
+ * therefore only kicks the sweep on the right cadence and keeps the old desktop-native chip card
+ * hidden (retired). Gating order:
+ *   1. "Don't ask again" set             → do nothing.
+ *   2. capabilities (FDA + LLM + switch) → do nothing if missing (mirrors __dunbarCapabilities).
+ * Never throws — any failure is swallowed (main also independently gates + delivers).
  */
 async function runInfoTextbackSweep() {
-  if (!els.assistantTextback) return;
-  if (textbackDontAsk()) {
-    hideInfoTextback();
-    return;
-  }
+  // The native chip card is retired; keep it hidden if the DOM node still exists.
+  hideInfoTextback();
+  if (textbackDontAsk()) return;
   // Path-2 gate: Full Disk Access + an available on-device model (+ the master switch). This is the
   // chrome-renderer counterpart of the app-view's window.__dunbarCapabilities (same app-capabilities IPC).
   let caps = null;
@@ -3082,30 +3082,14 @@ async function runInfoTextbackSweep() {
   } catch {
     caps = null;
   }
-  if (!caps || !caps.fda || !caps.llm || caps.textBackEnabled === false) {
-    hideInfoTextback();
-    return;
-  }
-  let res = null;
+  if (!caps || !caps.fda || !caps.llm || caps.textBackEnabled === false) return;
+  // Kick the sweep: main scans chat.db, runs the LLM extractor, and pushes the proposals into the app
+  // view. We ignore the return here — the app card owns review + apply now.
   try {
-    res = await window.dunbar.infoTextbackSweep();
+    await window.dunbar.infoTextbackSweep();
   } catch {
-    res = null;
+    /* best-effort — the app card surface is unaffected by a renderer-side hiccup */
   }
-  if (!res || res.ok === false) {
-    hideInfoTextback();
-    return;
-  }
-  const proposals = Array.isArray(res.proposals) ? res.proposals : [];
-  const dismissed = loadTextbackDismissed();
-  const fresh = proposals.filter(
-    (p) => p && p.token && Array.isArray(p.fields) && p.fields.length && !dismissed.has(textbackProposalSignature(p)),
-  );
-  if (!fresh.length) {
-    hideInfoTextback();
-    return;
-  }
-  renderInfoTextbackProposals(fresh);
 }
 
 /** Paint the proposal list + summary and reveal the card. */

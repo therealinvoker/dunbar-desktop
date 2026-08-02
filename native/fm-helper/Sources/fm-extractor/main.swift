@@ -52,6 +52,38 @@ struct Extraction {
     var birthdays: [Birthday]
 }
 
+// MARK: - TEXT-BACK info-response schema (`--info-jsonl`)
+// Extracts the four requestable info fields from a friend's freeform reply to a Dunbar info request.
+// Each field is optional (null when not clearly stated). birthday is a plain date string so the JS
+// re-validators (lib/infoAnswerExtract validateModel*) can ground it exactly like a website answer.
+
+@Generable
+struct InfoAnswer {
+    @Guide(description: "The person's email address if the reply CLEARLY states it, else null. Never guess.")
+    var email: String?
+
+    @Guide(description: "The person's phone number if the reply CLEARLY states it (digits; keep a leading + and country code if present), else null. Never guess.")
+    var phone: String?
+
+    @Guide(description: "The full mailing/postal address if the reply CLEARLY states it (street, unit, city, state, ZIP exactly as written), else null. Never guess.")
+    var mailingAddress: String?
+
+    @Guide(description: "The person's birthday DATE if the reply CLEARLY states it, e.g. 'March 14' or '3/14/1990'. Null unless BOTH a month and a day are stated. Never guess.")
+    var birthday: String?
+}
+
+// Plain Codable mirror; note the snake_case `mailing_address` key the JS re-validators expect.
+struct InfoOut: Codable {
+    var email: String?
+    var phone: String?
+    var mailing_address: String?
+    var birthday: String?
+}
+
+func toInfoOut(_ a: InfoAnswer) -> InfoOut {
+    InfoOut(email: a.email, phone: a.phone, mailing_address: a.mailingAddress, birthday: a.birthday)
+}
+
 // MARK: - Plain Codable mirror for stable JSON output
 
 struct FamilyOut: Codable { var name: String; var relationship: String; var birthday: String? }
@@ -133,6 +165,16 @@ struct ResultLine: Codable {
     var ms: Double?
 }
 
+// One text-back reply in ({id, text, fields}) and one info-guess line out ({id, ok, info}).
+struct InfoInputLine: Codable { var id: String; var text: String; var fields: [String]? }
+struct InfoResultLine: Codable {
+    var id: String
+    var ok: Bool
+    var info: InfoOut?
+    var error: String?
+    var ms: Double?
+}
+
 /// Build the speaker-context preamble so the model attributes first-person possessives to the actual
 /// sender. `fromMe == true` means the USER (this app's owner) sent the message; nil = unknown → we
 /// omit the preamble and fall back to the neutral prompt.
@@ -164,11 +206,36 @@ func extractOne(text: String, fromMe: Bool?, owner: String?) async throws -> Ext
     return response.content
 }
 
+let infoInstructions = """
+You read a person's SHORT chat reply and extract only the specific contact details they were asked for.
+You are given the reply and the LIST of requested fields.
+Rules:
+- Extract a field ONLY if the reply CLEARLY states it; otherwise leave it null. Never guess or invent a value to fill a field.
+- email: a single email address. phone: the phone number (digits; keep a leading + and country code if present).
+- mailingAddress: the full postal address exactly as written. birthday: the date as stated (e.g. "March 14"); null unless BOTH a month and a day are stated.
+- Only populate fields that were requested; leave the others null.
+Example — requested fields: mailing_address, email, phone
+Reply: Sure — new place is 88 Oak Ave, Denver CO 80203 and you can reach me at sam@work.com
+-> mailingAddress = "88 Oak Ave, Denver CO 80203", email = "sam@work.com", phone = null, birthday = null
+"""
+
+@available(macOS 26.0, *)
+func extractInfoOne(text: String, fields: [String]) async throws -> InfoAnswer {
+    // Fresh session per reply so context does not accumulate.
+    let session = LanguageModelSession(instructions: infoInstructions)
+    let options = GenerationOptions(temperature: 0.0)
+    let requested = fields.isEmpty ? "email, phone, mailing_address, birthday" : fields.joined(separator: ", ")
+    let prompt = "Requested fields: \(requested)\nReply:\n\(text)"
+    let response = try await session.respond(to: prompt, generating: InfoAnswer.self, options: options)
+    return response.content
+}
+
 // MARK: - Arg parsing
 
-func parseArgs() -> (availability: Bool, jsonl: Bool, text: String?, owner: String?) {
+func parseArgs() -> (availability: Bool, jsonl: Bool, infoJsonl: Bool, text: String?, owner: String?) {
     var availability = false
     var jsonl = false
+    var infoJsonl = false
     var text: String?
     var owner: String?
     var it = CommandLine.arguments.dropFirst().makeIterator()
@@ -176,12 +243,13 @@ func parseArgs() -> (availability: Bool, jsonl: Bool, text: String?, owner: Stri
         switch a {
         case "--availability": availability = true
         case "--jsonl": jsonl = true
+        case "--info-jsonl": infoJsonl = true
         case "--text": text = it.next()
         case "--owner": owner = it.next()
         default: break
         }
     }
-    return (availability, jsonl, text, owner)
+    return (availability, jsonl, infoJsonl, text, owner)
 }
 
 // `is_from_me` is OPTIONAL (older callers omit it) — 1 = sent BY the user, 0 = sent by the contact.
@@ -195,7 +263,7 @@ func fromMeFlag(_ v: Int?) -> Bool? {
 @main
 struct Main {
     static func main() async {
-        let (availability, jsonl, argText, owner) = parseArgs()
+        let (availability, jsonl, infoJsonl, argText, owner) = parseArgs()
 
         // Availability is always safe to query.
         let avail = availabilityOut()
@@ -245,6 +313,33 @@ struct Main {
                 fflush(stdout)
             }
             err("[fm] done: \(processed) chunks, \(okCount) ok, \(String(format: "%.1f", Date().timeIntervalSince(runStart)))s total")
+            return
+        }
+
+        if infoJsonl {
+            err("[fm] model available; processing INFO JSONL from stdin")
+            while let line = readLine(strippingNewline: true) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { continue }
+                guard let data = trimmed.data(using: .utf8),
+                      let input = try? JSONDecoder().decode(InfoInputLine.self, from: data) else {
+                    err("[fm] skipping unparseable info input line")
+                    continue
+                }
+                let t0 = Date()
+                do {
+                    let info = try await extractInfoOne(text: input.text, fields: input.fields ?? [])
+                    let ms = Date().timeIntervalSince(t0) * 1000
+                    let out = InfoResultLine(id: input.id, ok: true, info: toInfoOut(info), error: nil, ms: ms)
+                    print(encodeJSONLine(out))
+                } catch {
+                    let ms = Date().timeIntervalSince(t0) * 1000
+                    err("[fm] info chunk \(input.id) failed: \(error)")
+                    let out = InfoResultLine(id: input.id, ok: false, info: nil, error: "\(error)", ms: ms)
+                    print(encodeJSONLine(out))
+                }
+                fflush(stdout)
+            }
             return
         }
 
