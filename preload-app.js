@@ -159,6 +159,61 @@ globalThis.__dunbarForwardGeocode = function forwardGeocode(query) {
   }
 };
 
+// ── Request-info capabilities bridge (link vs. text-back) ─────────────────────────────────────────
+// The app's "Request updated information" flow branches on whether this Mac can auto-import a TEXTED
+// reply (Path 2): that needs Full Disk Access (to read chat.db) AND an available on-device LLM
+// provider. Main resolves both; the app's `assistant-capabilities.ts` reads this on the desktop shell
+// (isDesktopShell() && !!window.__dunbarCapabilities) to decide whether to offer the text-back option.
+// Async (invoke, never sendSync) so a provider availability probe can't block the sql.js channel.
+// Always resolves (never rejects) with { fda, llm, textBackEnabled }; a failure degrades to link-only.
+globalThis.__dunbarCapabilities = {
+  get() {
+    try {
+      return ipcRenderer.invoke('app-capabilities');
+    } catch (err) {
+      return Promise.resolve({ fda: false, llm: false, textBackEnabled: false, error: String(err) });
+    }
+  },
+};
+
+// ── Contacts write-back opt-in bridge (first manual edit → "Let Dunbar update my Contacts") ────────
+// The FIRST time the user manually edits a write-back field (name/phone/email/mailing address) on the
+// desktop, the app-view shows a one-time modal offering to keep the matching Mac Contacts card updated.
+// "Enable" calls __dunbarEnableContactsWriteback(), which turns the toggle ON through main's shared
+// enable path (contacts-writeback-enable-from-app → the SAME logic as the Settings toggle) and triggers
+// the lazy Contacts permission request. __dunbarContactsWritebackState() lets the app gate the modal so
+// it never shows when write-back is already on. Both are async (invoke, never sendSync) and always
+// resolve (never reject) so the app degrades cleanly. Absent off-desktop, so the modal never shows on
+// mobile / standalone web (the app-side wrapper no-ops when the channel is missing).
+globalThis.__dunbarEnableContactsWriteback = function enableContactsWriteback() {
+  try {
+    return ipcRenderer.invoke('contacts-writeback-enable-from-app');
+  } catch (err) {
+    return Promise.resolve({ enabled: false, error: String(err) });
+  }
+};
+globalThis.__dunbarContactsWritebackState = function contactsWritebackState() {
+  try {
+    return ipcRenderer.invoke('contacts-writeback-get-state');
+  } catch (err) {
+    return Promise.resolve({ enabled: false, authStatus: 'error', error: String(err) });
+  }
+};
+
+// AUTOMATIC write-back: once write-back is enabled + authorized, the app fires this right after it
+// saves a name/phone/email/mailing-address edit so the matching Mac Contacts card updates silently
+// (no "Sync my edits" click). Main only SCHEDULES a debounced, per-person pass and gates it on
+// enabled+authorized — it never prompts for permission — so this is safe to fire unconditionally on
+// desktop. Async (invoke, never sendSync) and always resolves (never rejects); absent off-desktop so
+// the app-side wrapper no-ops on mobile / standalone web.
+globalThis.__dunbarSyncContactsWriteback = function syncContactsWriteback(personId) {
+  try {
+    return ipcRenderer.invoke('contacts-writeback-run-from-app', personId);
+  } catch (err) {
+    return Promise.resolve({ scheduled: false, error: String(err) });
+  }
+};
+
 // ── External URL schemes (Text / Call / Email / Maps) ────────────────────────────────────────────
 // The app's "Text" action calls react-native-web's Linking.openURL('sms:…'), which dispatches via
 // `window.open(...)`. Our host embeds the app in a <webview> WITHOUT `allowpopups`, so Chromium drops

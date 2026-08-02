@@ -161,3 +161,74 @@ npm run pack:mac   # electron-builder --dir : packages an unsigned .app, no nota
 
 With no `APPLE_*` creds in the environment, `dist:mac` also still runs — electron-builder skips
 signing when it can't find a Developer ID cert, and this config skips notarization with a warning.
+
+## The native `contacts-writer` helper (Contacts write-back)
+
+`native/contacts-writer` builds a small **Swift Mach-O binary**, `contacts-writer`, that wraps Apple's
+`Contacts.framework` (`CNContactStore` + `CNSaveRequest`) so Dunbar can push a user's manual
+name/phone/email/address edits back onto the matching card. It is spawned as a separate process by
+`lib/contactsWrite.js`. Packaging is the same story as `fm-extractor`: `electron-builder.cjs` embeds it
+via `extraResources` at **`Contents/Resources/contacts-writer/contacts-writer`** and code-signs the
+nested Mach-O — but with [`build/entitlements.mac.inherit.plist`](../build/entitlements.mac.inherit.plist)
+(which carries `com.apple.security.personal-information.addressbook`), **not** the root entitlements.
+The app Info.plist gets `NSContactsUsageDescription` via `mac.extendInfo` in `electron-builder.cjs`.
+
+`scripts/build-contacts-writer.sh` builds + adhoc-signs the dev binary and embeds the usage string via a
+linked `__TEXT,__info_plist` section. Verify it in isolation:
+
+```sh
+npm run build:contacts-writer            # prints the binary path; exits 0 on a bound signature
+BIN=native/contacts-writer/.build/release/contacts-writer
+codesign -dvvv "$BIN" 2>&1 | grep 'Info.plist entries='   # expect: Info.plist entries=2
+otool -s __TEXT __info_plist "$BIN" | head              # the section is present in the Mach-O
+```
+
+### The Contacts prompt in `npm start` (dev): TCC "responsible process" + the disclaim fix
+
+macOS TCC does not attribute a Contacts request to the process that makes the call; it attributes it to
+the process tree's **responsible process** — normally the top-level app that started the tree. Two facts
+about `npm start` dev make the naive setup fail:
+
+1. The helper is spawned as a child of Electron (`child_process.spawn`, no responsibility disclaim), so
+   it inherits Electron's TCC responsibility.
+2. Electron itself is launched as a **child of the terminal/IDE** (`electron .`), so it inherits *that*
+   app's responsibility rather than becoming its own root. The Contacts request therefore ends up
+   attributed to the terminal/IDE — which usually has **no `NSContactsUsageDescription`** or is already
+   **denied** Contacts — and `CNContactStore.requestAccess` returns `.denied` **instantly with no
+   prompt** (`CNErrorDomain` code `100`). Re-signing Electron's Info.plist/entitlements does nothing,
+   because Electron is not the responsibility root here.
+
+**Fix (automatic, code-level — no manual dev step):** in DEV, `lib/contactsWrite.js` spawns the helper
+with `DUNBAR_CW_DISCLAIM=1`. On startup the helper re-execs itself calling the libSystem private
+`responsibility_spawnattrs_setdisclaim(...)` (with `POSIX_SPAWN_SETEXEC`, so same pid/fds), which makes
+it its **own** TCC responsibility root. TCC then attributes the request to the helper's own **stable**
+code identity (path `…/contacts-writer`, adhoc, with the bound `NSContactsUsageDescription` +
+`com.apple.security.personal-information.addressbook` entitlement), and the prompt appears. The
+**packaged** app deliberately does *not* set the env var (`isPackaged()` is true), so the helper keeps
+inheriting `Dunbar.app` — a real LaunchServices-launched responsibility root with the usage string —
+which is the correct, already-working path (and keeps the grant listed under "Dunbar" in System
+Settings). The disclaim symbol is only *called* in dev; it's harmless for a Developer-ID + notarized
+build (this is not App Store).
+
+So in dev you just:
+
+```sh
+npm start
+# Settings → turn ON "Let Dunbar update my Contacts" → the Contacts prompt appears
+# (attributed to "contacts-writer"). Click OK. Edits then sync to the matching Mac Contacts card.
+```
+
+The grant is keyed to the helper's stable path/cdhash, so it persists across rebuilds. If you ever need
+to re-trigger the prompt (e.g. after denying), reset it:
+
+```sh
+tccutil reset AddressBook            # clears Contacts grants for all clients, or:
+tccutil reset AddressBook com.dunbar.desktop.contacts-writer
+```
+
+**Alternative — run the packaged app:**
+
+```sh
+npm run pack:mac
+open dist/mac-arm64/Dunbar.app   # prompt appears attributed to "Dunbar"
+```

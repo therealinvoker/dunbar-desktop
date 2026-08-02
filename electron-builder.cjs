@@ -41,6 +41,20 @@ const hasMlxRunner = (() => {
   }
 })();
 
+// Native Contacts WRITE helper (native/contacts-writer → contacts-writer). Built by
+// scripts/build-contacts-writer.sh and embedded next to the other native helpers ONLY when present, so
+// packaging never fails before it is built (same conditional-spread story as the MLX runner). It is a
+// Mach-O binary, so it MUST live OUTSIDE app.asar (extraResources); lib/contactsWrite.js resolves it
+// via process.resourcesPath. electron-builder code-signs the nested Mach-O with the app's Developer ID.
+const CONTACTS_WRITER_BIN = path.join(__dirname, 'native', 'contacts-writer', '.build', 'release', 'contacts-writer');
+const hasContactsWriter = (() => {
+  try {
+    return fs.existsSync(CONTACTS_WRITER_BIN);
+  } catch {
+    return false;
+  }
+})();
+
 const hasApiKeyCreds = Boolean(env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER);
 const hasAppleIdCreds = Boolean(env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID);
 
@@ -141,11 +155,33 @@ module.exports = {
         to: 'mlx-runner',
       }]
       : []),
+    // Native Contacts WRITE helper → Contents/Resources/contacts-writer/contacts-writer. Included ONLY
+    // when built (see hasContactsWriter) so packaging never fails on a missing binary. Spread so it
+    // contributes zero entries when absent. electron-builder signs the nested Mach-O with the app cert
+    // (Developer ID + hardened runtime) using `entitlementsInherit` (build/entitlements.mac.inherit.plist)
+    // — NOT the root `entitlements` — so that inherit plist MUST carry
+    // `com.apple.security.personal-information.addressbook` for the packaged helper to be allowed to
+    // request Contacts under the hardened runtime (it now does). The usage string comes from the app
+    // Info.plist (extendInfo below) + the helper's own linked __info_plist section.
+    ...(hasContactsWriter
+      ? [{
+        from: 'native/contacts-writer/.build/release/contacts-writer',
+        to: 'contacts-writer/contacts-writer',
+      }]
+      : []),
   ],
   mac: {
     category: 'public.app-category.productivity',
     icon: 'assets/icon.icns',
     target: ['dmg', 'zip'],
+    // Contacts write-back (Phase B step 1): the macOS Contacts permission prompt requires a usage
+    // string in the app's Info.plist. electron-builder merges `extendInfo` into the packaged
+    // Info.plist. (The spawned `contacts-writer` helper also embeds its own NSContactsUsageDescription
+    // via a linked __info_plist section — see scripts/build-contacts-writer.sh.)
+    extendInfo: {
+      NSContactsUsageDescription:
+        'Dunbar updates the name, phone, and email you edited in Dunbar on the matching card in your Contacts. This is off by default and only affects contacts you’ve edited in Dunbar.',
+    },
     // Developer ID (not App Store): hardened runtime + entitlements, no provisioning profile.
     hardenedRuntime: true,
     gatekeeperAssess: false,

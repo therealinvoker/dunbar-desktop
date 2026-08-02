@@ -8,6 +8,7 @@ out/
 # native/mlx-runner/dist/ is the staged runner (binary + mlx-swift_Cmlx.bundle) — also matched by the
 # `dist/` rule above, but listed explicitly since it is NOT the electron-builder output dir.
 native/fm-helper/.build/
+native/contacts-writer/.build/
 native/mlx-runner/.build/
 native/mlx-runner/dist/
 # xcodebuild scratch created for the SwiftPM package (schemes/config); not source.

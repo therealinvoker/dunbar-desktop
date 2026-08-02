@@ -233,6 +233,11 @@ const els = {
   assistantReviewList: document.getElementById('assistant-review-list'),
   assistantReviewEmpty: document.getElementById('assistant-review-empty'),
   assistantClearScan: document.getElementById('assistant-clear-scan'),
+  // Text-back review (WS-F): the confirm-then-apply card surfacing answers friends texted back.
+  assistantTextback: document.getElementById('assistant-textback'),
+  assistantTextbackSummary: document.getElementById('assistant-textback-summary'),
+  assistantTextbackList: document.getElementById('assistant-textback-list'),
+  assistantTextbackDismissAll: document.getElementById('assistant-textback-dismiss-all'),
   assistantNavtab: document.querySelector('.navtab[data-view="assistant"]'),
 };
 
@@ -600,6 +605,15 @@ let pickedLinkedin = null;
 // Spreadsheet (auto-selected the moment a file is chosen).
 let contactsSelected = false;
 let spreadsheetSelected = false;
+// Contacts write-back ("Let Dunbar update my Contacts") — Phase B step 1. Loaded lazily from main
+// (contactsWritebackGetState). `auth` is the Contacts WRITE authorization; `status` is the transient
+// line shown under the toggle (toast text / "needs access" hint). Kept in module state so a
+// renderSources() rebuild (focus re-probe) doesn't drop it.
+let contactsWritebackEnabled = false;
+let contactsWritebackAuth = 'unknown';
+let contactsWritebackStatus = '';
+let contactsWritebackLoaded = false;
+let contactsWritebackBusy = false;
 // Email (IMAP) connect state. Creds are staged in the renderer ONLY for the session (never written
 // to disk); they're sent to main per-import and never logged there. `emailSelected` mirrors the
 // other opt-in rows so a focus re-probe (which rebuilds the rows) doesn't drop the selection.
@@ -855,6 +869,135 @@ function renderArchiveRow(li, checkbox, src) {
   );
 }
 
+// ── Contacts write-back ("Let Dunbar update my Contacts", Phase B step 1) ─────────────────────────
+// Load the toggle + Contacts WRITE auth once from main, then re-render so the row reflects it.
+async function loadContactsWritebackState() {
+  try {
+    const st = await window.dunbar.contactsWritebackGetState();
+    contactsWritebackEnabled = st.enabled === true;
+    contactsWritebackAuth = st.authStatus || 'unknown';
+  } catch {
+    // Leave defaults (OFF) — the feature simply stays hidden/inactive.
+  } finally {
+    renderSources();
+  }
+}
+
+/** "M skipped" rolls up every considered person that wasn't written this pass. */
+function writebackSkippedCount(r) {
+  return (r.synced || 0) + (r.needsReview || 0) + (r.noAnchor || 0) + (r.notFound || 0) + (r.failed || 0);
+}
+
+/** The concise toast line for a run result / skip / error. */
+function formatWritebackResult(r) {
+  if (!r) return '';
+  if (r.error) return `Couldn’t sync to Contacts: ${r.error}`;
+  if (r.skipped === 'needs-access') {
+    return 'Needs Contacts access — grant it in System Settings ▸ Privacy & Security ▸ Contacts.';
+  }
+  if (r.skipped === 'busy') return 'A sync is already running…';
+  if (r.skipped === 'disabled') return '';
+  const updated = r.updated || 0;
+  const skipped = writebackSkippedCount(r);
+  return `Updated ${updated} contact${updated === 1 ? '' : 's'} · ${skipped} skipped`;
+}
+
+// Toggle "Let Dunbar update my Contacts". Enabling lazily requests Contacts write access in main.
+async function onToggleContactsWriteback(checked) {
+  contactsWritebackBusy = true;
+  contactsWritebackStatus = checked ? 'Requesting Contacts access…' : '';
+  renderSources();
+  try {
+    const res = await window.dunbar.contactsWritebackSetEnabled(checked);
+    contactsWritebackEnabled = res.enabled === true;
+    contactsWritebackAuth = res.authStatus || 'unknown';
+    if (checked && res.authStatus !== 'authorized') {
+      contactsWritebackStatus =
+        'Needs Contacts access — grant it in System Settings ▸ Privacy & Security ▸ Contacts.';
+    } else if (checked && res.run) {
+      contactsWritebackStatus = formatWritebackResult(res.run);
+    } else {
+      contactsWritebackStatus = '';
+    }
+  } catch (err) {
+    contactsWritebackStatus = `Couldn’t update the setting: ${err && err.message ? err.message : err}`;
+  } finally {
+    contactsWritebackBusy = false;
+    renderSources();
+  }
+}
+
+// One-shot full reconcile ("Sync all now"). Edits sync automatically now, but this stays for a manual
+// full pass — e.g. right after granting access, to push edits made while write-back was off.
+async function onSyncEditsToContacts() {
+  contactsWritebackBusy = true;
+  contactsWritebackStatus = 'Syncing your edits to Contacts…';
+  renderSources();
+  try {
+    const res = await window.dunbar.contactsWritebackRun();
+    if (res && res.authStatus) contactsWritebackAuth = res.authStatus;
+    contactsWritebackStatus = formatWritebackResult(res);
+  } catch (err) {
+    contactsWritebackStatus = `Couldn’t sync to Contacts: ${err && err.message ? err.message : err}`;
+  } finally {
+    contactsWritebackBusy = false;
+    renderSources();
+  }
+}
+
+/**
+ * The opt-in write-back sub-block shown under a readable Contacts row: the toggle, a Mac-only note, a
+ * "needs access" hint when authorization is missing, and — when enabled + authorized — a passive note
+ * that edits now sync AUTOMATICALLY (edits made on a person card push to the matching Mac Contacts card
+ * with no button click) plus a small "Sync all now" one-shot full reconcile. OFF by default; nothing
+ * writes until ON.
+ */
+function renderContactsWritebackBlock() {
+  const wrap = document.createElement('div');
+  wrap.className = 'contacts-writeback';
+
+  const row = document.createElement('label');
+  row.className = 'wb-toggle';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.checked = contactsWritebackEnabled;
+  cb.disabled = contactsWritebackBusy;
+  cb.addEventListener('change', () => onToggleContactsWriteback(cb.checked));
+  const labelText = document.createElement('span');
+  labelText.textContent = 'Let Dunbar update my Contacts';
+  row.append(cb, labelText);
+  wrap.append(row);
+
+  const note = document.createElement('p');
+  note.className = 'wb-note';
+  note.textContent =
+    'Mac only. Updates only the name, phone, email, and address you’ve edited in Dunbar, on the matching card.';
+  wrap.append(note);
+
+  if (contactsWritebackEnabled && contactsWritebackAuth !== 'authorized') {
+    wrap.append(badge('Needs Contacts access', 'warn'));
+  }
+  if (contactsWritebackEnabled && contactsWritebackAuth === 'authorized') {
+    // Auto is now the default: edits made on a person card sync to the matching card automatically, so
+    // the manual button is replaced by a passive confirmation. A small "Sync all now" ghost stays for a
+    // one-shot full reconcile (e.g. after granting access, to catch edits made while it was off).
+    const auto = document.createElement('p');
+    auto.className = 'wb-auto';
+    auto.textContent = 'Your edits sync to Contacts automatically.';
+    wrap.append(auto);
+    const b = button('Sync all now', 'ghost', onSyncEditsToContacts);
+    b.disabled = contactsWritebackBusy;
+    wrap.append(b);
+  }
+  if (contactsWritebackStatus) {
+    const status = document.createElement('p');
+    status.className = 'wb-status';
+    status.textContent = contactsWritebackStatus;
+    wrap.append(status);
+  }
+  return wrap;
+}
+
 /**
  * Contacts row — this Mac's AddressBook, Full-Disk-Access-gated like the DB sources. `checkSources`
  * now probes the AddressBook (open + trivial SELECT) so this row mirrors the DB rows' status:
@@ -881,6 +1024,12 @@ function renderContactsRow(li, checkbox, src) {
     checkbox.disabled = false;
     checkbox.checked = contactsSelected;
     li.append(controlsGroup([], [badge('Ready', 'ok')]));
+    // Contacts write-back opt-in lives under the readable Contacts row (Mac-only, OFF by default).
+    if (!contactsWritebackLoaded) {
+      contactsWritebackLoaded = true;
+      loadContactsWritebackState();
+    }
+    li.append(renderContactsWritebackBlock());
     return;
   }
 
@@ -2748,6 +2897,328 @@ async function startAssistantDiscover() {
   } catch {
     /* events will drive it */
   }
+  // Piggyback the text-back sweep on the Discover-run cadence (no new timer) so a friend's texted-back
+  // answer surfaces alongside a Discover pass. Fire-and-forget: it gates itself on Path-2 capabilities.
+  runInfoTextbackSweep();
+}
+
+// ── Text-back review (WS-F): confirm-then-apply answers friends TEXTED back ──────────────────────────
+// A friend replying to a "Request updated information" ask (their address / birthday / email / phone)
+// is scanned on-device by main's `info-textback-sweep` (read-only chat.db). This surfaces each parsed
+// answer as a small review row so the user can ACCEPT (one-tap → info-textback-apply, the SAME
+// repository seam as the website poll) or DISMISS it. It runs ONLY on an existing cadence (the Discover
+// run + Assistant view open), never on its own timer, and shows ONLY when Path 2 is available
+// (Full Disk Access + an on-device model, per app-capabilities — the chrome-renderer equivalent of the
+// app-view's window.__dunbarCapabilities) AND the user hasn't chosen "Don't ask again". Only the
+// extracted value is ever shown — never the raw reply text.
+
+const INFO_MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+// Plain noun per requestable field (for the human sentence + toast copy).
+const INFO_FIELD_NOUN = {
+  mailing_address: 'address',
+  birthday: 'birthday',
+  email: 'email',
+  phone: 'phone number',
+};
+// Short uppercase pill label per field (mirrors the Discover finding-type pill).
+const INFO_FIELD_PILL = {
+  mailing_address: 'Address',
+  birthday: 'Birthday',
+  email: 'Email',
+  phone: 'Phone',
+};
+
+// "Don't ask again" (global) + per-value dismissals persist in the STABLE Electron chrome origin's
+// localStorage (durable here, unlike the ephemeral app <webview>) — same store the Assistant accordion
+// uses. A dismissed/applied value's signature is remembered so it never resurfaces on a later sweep.
+const TEXTBACK_DONT_ASK_KEY = 'dunbar.textbackDontAsk';
+const TEXTBACK_DISMISSED_KEY = 'dunbar.textbackDismissed';
+
+/** Whether the user chose "Don't ask again" for texted-back answers (best-effort read). */
+function textbackDontAsk() {
+  try {
+    return window.localStorage.getItem(TEXTBACK_DONT_ASK_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** Persist the "Don't ask again" choice (best-effort). */
+function setTextbackDontAsk(on) {
+  try {
+    window.localStorage.setItem(TEXTBACK_DONT_ASK_KEY, String(Boolean(on)));
+  } catch {
+    /* persistence is best-effort; the hidden panel is still correct this session */
+  }
+}
+
+/** The set of dismissed/applied proposal signatures (so a handled value never resurfaces). */
+function loadTextbackDismissed() {
+  try {
+    const raw = window.localStorage.getItem(TEXTBACK_DISMISSED_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Persist the dismissed/applied signature set (best-effort). */
+function saveTextbackDismissed(set) {
+  try {
+    window.localStorage.setItem(TEXTBACK_DISMISSED_KEY, JSON.stringify([...set]));
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Mark a proposal's exact value as handled (dismissed or applied) so it won't resurface. */
+function rememberTextbackHandled(proposal) {
+  const set = loadTextbackDismissed();
+  set.add(textbackProposalSignature(proposal));
+  saveTextbackDismissed(set);
+}
+
+/** Serialize one answer value stably for the dedupe signature. */
+function serializeTextbackAnswer(field, value) {
+  if (field === 'birthday' && value && typeof value === 'object') {
+    return `${value.month}/${value.day}${value.year != null ? `/${value.year}` : ''}`;
+  }
+  return String(value == null ? '' : value).trim().toLowerCase();
+}
+
+/** A stable signature keyed on the token + the exact extracted value(s): a NEW value resurfaces, the
+ *  SAME dismissed/applied value does not. */
+function textbackProposalSignature(proposal) {
+  const token = String((proposal && proposal.token) || '');
+  const answers = (proposal && proposal.answers) || {};
+  const parts = Object.keys(answers)
+    .sort()
+    .map((k) => `${k}=${serializeTextbackAnswer(k, answers[k])}`);
+  return `${token}::${parts.join(';')}`;
+}
+
+/** The friend's display label. The proposal shape carries only personId + reply.handle (no name), so
+ *  fall back to the handle — see the report note on the missing name field. */
+function textbackDisplayName(proposal) {
+  const handle = String((proposal && proposal.reply && proposal.reply.handle) || '').trim();
+  return handle || 'A friend';
+}
+
+/** Human-readable value for one field (birthday → "March 3[, 1990]"; others verbatim). */
+function formatInfoValue(field, answers) {
+  const value = answers ? answers[field] : null;
+  if (value == null) return '';
+  if (field === 'birthday') return formatTextbackBirthday(value);
+  return String(value).trim();
+}
+
+/** Format a `{ month, day, year? }` birthday to a friendly line, or '' when incomplete. */
+function formatTextbackBirthday(birthday) {
+  if (!birthday || typeof birthday !== 'object') return '';
+  const month = INFO_MONTHS[(Number(birthday.month) || 0) - 1] || '';
+  const day = Number(birthday.day) || 0;
+  if (!month || !day) return '';
+  return birthday.year != null ? `${month} ${day}, ${birthday.year}` : `${month} ${day}`;
+}
+
+/** Join a list into "a", "a and b", or "a, b and c". */
+function joinTextbackList(items) {
+  const a = items.filter(Boolean);
+  if (a.length <= 1) return a[0] || '';
+  if (a.length === 2) return `${a[0]} and ${a[1]}`;
+  return `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`;
+}
+
+/** The field nouns present in a proposal (e.g. ["address", "birthday"]). */
+function textbackFieldNouns(proposal) {
+  const fields = Array.isArray(proposal && proposal.fields) ? proposal.fields : [];
+  return fields.map((f) => INFO_FIELD_NOUN[f] || f).filter(Boolean);
+}
+
+/** The joined field phrase for the sentence/toast (e.g. "address and birthday"). */
+function textbackFieldsPhrase(proposal) {
+  return joinTextbackList(textbackFieldNouns(proposal));
+}
+
+/** Refresh the summary line to reflect how many proposals remain in the list. */
+function updateTextbackSummary() {
+  if (!els.assistantTextbackSummary || !els.assistantTextbackList) return;
+  const n = els.assistantTextbackList.children.length;
+  els.assistantTextbackSummary.textContent = n === 1
+    ? 'A friend texted back an answer to your request. Accept it to save it to Dunbar.'
+    : `${n} friends texted back answers to your requests. Accept the ones that look right.`;
+}
+
+/** Hide + empty the text-back card (gate miss, all handled, or "Don't ask again"). */
+function hideInfoTextback() {
+  if (els.assistantTextback) els.assistantTextback.hidden = true;
+  if (els.assistantTextbackList) els.assistantTextbackList.replaceChildren();
+}
+
+/**
+ * Run the text-back sweep on the CURRENT (Discover-run / view-open) cadence and, when Path 2 is
+ * available and the user hasn't opted out, render the confirm-then-apply proposals. Gating order:
+ *   1. "Don't ask again" set          → render nothing.
+ *   2. capabilities (FDA + LLM + switch) → render nothing if missing (mirrors __dunbarCapabilities).
+ *   3. sweep not ok / no proposals    → render nothing.
+ *   4. all proposals already handled  → render nothing.
+ * Never throws — any failure degrades to a hidden card.
+ */
+async function runInfoTextbackSweep() {
+  if (!els.assistantTextback) return;
+  if (textbackDontAsk()) {
+    hideInfoTextback();
+    return;
+  }
+  // Path-2 gate: Full Disk Access + an available on-device model (+ the master switch). This is the
+  // chrome-renderer counterpart of the app-view's window.__dunbarCapabilities (same app-capabilities IPC).
+  let caps = null;
+  try {
+    caps = await window.dunbar.appCapabilities();
+  } catch {
+    caps = null;
+  }
+  if (!caps || !caps.fda || !caps.llm || caps.textBackEnabled === false) {
+    hideInfoTextback();
+    return;
+  }
+  let res = null;
+  try {
+    res = await window.dunbar.infoTextbackSweep();
+  } catch {
+    res = null;
+  }
+  if (!res || res.ok === false) {
+    hideInfoTextback();
+    return;
+  }
+  const proposals = Array.isArray(res.proposals) ? res.proposals : [];
+  const dismissed = loadTextbackDismissed();
+  const fresh = proposals.filter(
+    (p) => p && p.token && Array.isArray(p.fields) && p.fields.length && !dismissed.has(textbackProposalSignature(p)),
+  );
+  if (!fresh.length) {
+    hideInfoTextback();
+    return;
+  }
+  renderInfoTextbackProposals(fresh);
+}
+
+/** Paint the proposal list + summary and reveal the card. */
+function renderInfoTextbackProposals(proposals) {
+  if (!els.assistantTextbackList) return;
+  els.assistantTextbackList.replaceChildren(...proposals.map(buildInfoTextbackItem));
+  updateTextbackSummary();
+  if (els.assistantTextback) els.assistantTextback.hidden = false;
+}
+
+/**
+ * Build ONE proposal row: friend avatar + a human sentence ("<Name> texted back their address —
+ * apply?") + ONLY the extracted value(s), with a one-tap Accept (default action for a high-confidence
+ * single-field proposal) and a subtle Dismiss. The avatar reuses the Discover review card's avatar
+ * (matched person's photo by personId, else an initials chip).
+ */
+function buildInfoTextbackItem(proposal) {
+  const item = document.createElement('div');
+  item.className = 'assistant-textback-item';
+  const label = textbackDisplayName(proposal);
+  // Group the row's controls under an accessible name so assistive tech announces whose answer this is.
+  item.setAttribute('role', 'group');
+  item.setAttribute('aria-label', `Answer texted back by ${label}`);
+
+  // Reuse the Discover card avatar builder ({ personId } → photo data: URI, else initials chip).
+  item.append(buildContactAvatar({ personId: (proposal && proposal.personId) || null }, label));
+
+  const body = document.createElement('div');
+  body.className = 'assistant-textback-body';
+
+  const primary = document.createElement('p');
+  primary.className = 'assistant-textback-primary';
+  const name = document.createElement('span');
+  name.className = 'assistant-textback-name';
+  name.textContent = label;
+  primary.append(name, document.createTextNode(` texted back their ${textbackFieldsPhrase(proposal)} — apply?`));
+  body.append(primary);
+
+  // ONLY the extracted value(s) — one labelled line per field. The raw reply text is never shown.
+  for (const field of proposal.fields) {
+    const value = formatInfoValue(field, proposal.answers);
+    if (!value) continue;
+    const line = document.createElement('p');
+    line.className = 'assistant-textback-value';
+    const pill = document.createElement('span');
+    pill.className = 'assistant-textback-field';
+    pill.textContent = INFO_FIELD_PILL[field] || field;
+    line.append(pill, document.createTextNode(` ${value}`));
+    body.append(line);
+  }
+  item.append(body);
+
+  const actions = document.createElement('div');
+  actions.className = 'assistant-textback-actions';
+  const accept = button('Accept', 'primary', () => acceptInfoTextback(proposal, item));
+  accept.setAttribute('aria-label', `Accept the ${textbackFieldsPhrase(proposal)} ${label} texted back`);
+  actions.append(accept);
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'assistant-textback-dismiss';
+  dismiss.textContent = 'Dismiss';
+  dismiss.setAttribute('aria-label', `Dismiss the answer ${label} texted back`);
+  dismiss.addEventListener('click', () => dismissInfoTextback(proposal, item));
+  actions.append(dismiss);
+  item.append(actions);
+
+  return item;
+}
+
+/** Remove one row; if it was the last, hide the whole card, else refresh the summary count. */
+function removeTextbackItem(itemEl) {
+  if (itemEl && itemEl.isConnected) itemEl.remove();
+  if (els.assistantTextbackList && !els.assistantTextbackList.children.length) {
+    hideInfoTextback();
+  } else {
+    updateTextbackSummary();
+  }
+}
+
+/**
+ * Accept ONE proposal (the D3 one-tap accept): apply { token, answers } through the SAME repository seam
+ * as the website poll (info-textback-apply → __dunbarApplyInfoAnswer), then drop the row and remember
+ * the value so a lagging re-sweep can't resurface it. A failure surfaces a toast and keeps the row.
+ */
+async function acceptInfoTextback(proposal, itemEl) {
+  let res = null;
+  try {
+    res = await window.dunbar.infoTextbackApply({ token: proposal.token, answers: proposal.answers });
+  } catch (err) {
+    res = { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+  if (!res || res.ok === false) {
+    showToast({
+      kind: 'error',
+      key: 'assistant',
+      title: 'Couldn’t save',
+      body: (res && res.error) || 'The answer didn’t save. Please try again.',
+    });
+    return;
+  }
+  rememberTextbackHandled(proposal);
+  removeTextbackItem(itemEl);
+  showToast({
+    key: 'assistant',
+    title: 'Saved to Dunbar',
+    body: `Saved ${textbackDisplayName(proposal)}’s ${textbackFieldsPhrase(proposal)} to Dunbar.`,
+  });
+}
+
+/** Dismiss ONE proposal: remember the value (so it won't resurface) and drop the row. */
+function dismissInfoTextback(proposal, itemEl) {
+  rememberTextbackHandled(proposal);
+  removeTextbackItem(itemEl);
 }
 
 const IMPORT_TOAST_KEY = 'import';
@@ -3677,6 +4148,9 @@ renderSectionFromCache();
     // progress or the ready review list (the job lives in main and survives view switches).
     ensureAssistantProgressSub();
     window.dunbar.assistantJobState().then(renderAssistantJob).catch(() => {});
+    // Surface any texted-back answers on the SAME view-open cadence as the prereq re-probe (no new
+    // timer). It self-gates on Path-2 capabilities + the "Don't ask again" preference.
+    runInfoTextbackSweep();
   }
   function closeAssistant() {
     if (!els.assistantView) return;
@@ -3733,6 +4207,19 @@ renderSectionFromCache();
   };
   if (els.assistantClearScan) els.assistantClearScan.addEventListener('click', clearAssistantScan);
   if (els.assistantErrorClear) els.assistantErrorClear.addEventListener('click', clearAssistantScan);
+  // Text-back "Don't ask again": persist the opt-out and hide the card for good on this Mac. Confirm
+  // with a calm toast so the choice reads as taken (there's no re-enable affordance in the chrome).
+  if (els.assistantTextbackDismissAll) {
+    els.assistantTextbackDismissAll.addEventListener('click', () => {
+      setTextbackDontAsk(true);
+      hideInfoTextback();
+      showToast({
+        key: 'assistant',
+        title: 'Won’t ask again',
+        body: 'Dunbar won’t surface texted-back answers here again on this Mac.',
+      });
+    });
+  }
   // Subscribe to background job progress so the view updates live even while it's open.
   ensureAssistantProgressSub();
 

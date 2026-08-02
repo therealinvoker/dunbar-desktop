@@ -60,6 +60,30 @@ test('mcpWriteBridge: forwards addRelationships to __dunbarAddRelationships', as
   assert.match(contents.scripts[0], /"relationship":"wife"/);
 });
 
+test('mcpWriteBridge: forwards applyInfoAnswer to __dunbarApplyInfoAnswer with token + answers', async () => {
+  const contents = fakeContents({ ok: true, applied: true });
+  mcpWriteBridge.configure({ getAppViewContents: () => contents });
+
+  const out = await mcpWriteBridge.forwardWrite('applyInfoAnswer', {
+    token: 'tok1',
+    answers: { email: 'x@y.com' },
+  });
+
+  assert.deepStrictEqual(out, { ok: true, applied: true });
+  assert.match(contents.scripts[0], /__dunbarApplyInfoAnswer/);
+  assert.match(contents.scripts[0], /"token":"tok1"/);
+});
+
+test('mcpWriteBridge: forwards listPendingInfoRequests to __dunbarListPendingInfoRequests', async () => {
+  const contents = fakeContents({ ok: true, requests: [{ token: 't', personId: 'p', handles: [] }] });
+  mcpWriteBridge.configure({ getAppViewContents: () => contents });
+
+  const out = await mcpWriteBridge.forwardWrite('listPendingInfoRequests', {});
+
+  assert.strictEqual(out.ok, true);
+  assert.match(contents.scripts[0], /__dunbarListPendingInfoRequests/);
+});
+
 test('mcpWriteBridge: returns a structured error when the app view is not attached', async () => {
   mcpWriteBridge.configure({ getAppViewContents: () => null });
 

@@ -52,12 +52,18 @@ const syncNotify = require('./lib/syncNotify');
 const mcpServer = require('./lib/mcpServer');
 const mcpClientConfig = require('./lib/mcpClientConfig');
 const mcpWriteBridge = require('./lib/mcpWriteBridge');
+const infoReplySweep = require('./lib/infoReplySweep');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const windowState = require('./lib/windowState');
 const { isMailComposeUrl } = require('./lib/mailCompose');
 const { performRelayFetch } = require('./lib/relayFetch');
 const { forwardGeocode } = require('./lib/forwardGeocode');
+const contactsWrite = require('./lib/contactsWrite');
+const contactsWritebackState = require('./lib/contactsWritebackState');
+const contactsWriteback = require('./lib/contactsWriteback');
+const { listAddressBookPeople, readAddressBookCardById } = require('dunbar-app/src/contacts');
+const { createAutoWriteback } = require('./lib/autoWriteback');
 
 /** Where pre-hydrate phone snapshots live: ~/Library/Application Support/Dunbar/backups. */
 function phoneBackupDir() {
@@ -1150,6 +1156,9 @@ app.whenReady().then(async () => {
 
   // Bring up the desktop app DB before any window that might read it. Canonical file in userData.
   await appdb.initAppDb(path.join(app.getPath('userData'), 'dunbar.db'));
+  // Point the Contacts write-back state at its desktop-local JSON file (toggle + per-person watermark;
+  // Mac-only, DELIBERATELY not the synced settings table). Safe to call before any read.
+  contactsWritebackState.configure(path.join(app.getPath('userData'), 'contacts-writeback.json'));
   // Now that the shared DB is up, match the chrome to the app's saved in-app theme preference (the DB
   // may already carry a light/dark choice from a prior run or a sync). Live toggles update it later
   // over the `set-chrome-theme` IPC.
@@ -1693,6 +1702,77 @@ ipcMain.handle('assistant-cancel-download', async () => {
 const ASSISTANT_PROVIDER_KEY = 'assistant_model_provider';
 const ASSISTANT_REVIEW_MODE_KEY = 'assistant_review_mode';
 const ASSISTANT_SCAN_SCOPE_KEY = 'assistant_scan_scope';
+/** Master switch for the "Request updated information" TEXT-BACK path (defaults ON when unset). */
+const ASSISTANT_TEXTBACK_ENABLED_KEY = 'assistant_textback_enabled';
+
+// Resolve the capabilities the app-view's "Request updated information" flow branches on, exposed to
+// the app-view via `window.__dunbarCapabilities` (preload-app.js):
+//   fda             — Full Disk Access granted (needed to read chat.db for the friend's reply)
+//   llm             — the SELECTED on-device provider is available right now
+//   textBackEnabled — the master switch (defaults ON)
+// The app offers the text-back option only when all three are true. Always resolves (never throws): a
+// provider-probe failure maps llm→false so the flow degrades cleanly to link-only. This is the
+// app-view counterpart of the chrome's `check-fda` + `assistant-check-provider`.
+ipcMain.handle('app-capabilities', async () => {
+  const fda = Boolean(probeFullDiskAccess().granted);
+  const textBackEnabled = appdb.getSetting(ASSISTANT_TEXTBACK_ENABLED_KEY) !== 'false';
+  let llm = false;
+  try {
+    const providerId = appdb.getSetting(ASSISTANT_PROVIDER_KEY) || modelProviders.DEFAULT_PROVIDER_ID;
+    const provider = modelProviders.getProvider(providerId, buildProviderConfig(providerId));
+    const status = await provider.isAvailable();
+    llm = Boolean(status && status.available);
+  } catch {
+    llm = false;
+  }
+  return { fda, llm, textBackEnabled };
+});
+
+// TEXT-BACK SWEEP (confirm-then-apply, D3): scan chat.db for friends' TEXTED replies to pending info
+// requests, match them (sender-handle + 30-day recency) and extract the requested fields ON-DEVICE —
+// then RETURN the proposals for the user to accept (nothing is applied here). Gated on FDA + an
+// available provider + the master switch; a gate miss returns { ok:false, reason } so the UI can
+// explain. The pending requests (with the person's handles) come from the app view; the extraction is
+// the pure `infoReplySweep`. Never throws — failures map to { ok:false, error }.
+const TEXT_BACK_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+ipcMain.handle('info-textback-sweep', async () => {
+  try {
+    if (!probeFullDiskAccess().granted) return { ok: false, reason: 'fda-missing', proposals: [] };
+    if (appdb.getSetting(ASSISTANT_TEXTBACK_ENABLED_KEY) === 'false') {
+      return { ok: false, reason: 'disabled', proposals: [] };
+    }
+    // Pull the CONFIRMED-sent, still-pending requests (+ each person's handles) from the app view.
+    const pending = await mcpWriteBridge.forwardWrite('listPendingInfoRequests', {});
+    if (!pending || pending.ok === false) {
+      return { ok: false, error: (pending && pending.error) || 'could not read pending requests', proposals: [] };
+    }
+    const requests = Array.isArray(pending.requests) ? pending.requests : [];
+    if (!requests.length) return { ok: true, proposals: [] };
+
+    const replies = infoReplySweep.scanInfoReplies({ sinceMs: Date.now() - TEXT_BACK_WINDOW_MS });
+    const proposals = infoReplySweep.buildInfoAnswerProposals({
+      replies,
+      requests,
+      windowMs: TEXT_BACK_WINDOW_MS,
+    });
+    return { ok: true, proposals };
+  } catch (err) {
+    return { ok: false, error: describeError(err), proposals: [] };
+  }
+});
+
+// Apply ONE reviewed text-back proposal (the D3 one-tap accept) through the SAME repository seam as
+// the website poll: forwards { token, answers } to `window.__dunbarApplyInfoAnswer`. Never throws.
+ipcMain.handle('info-textback-apply', async (_event, payload = {}) => {
+  try {
+    const token = payload && typeof payload.token === 'string' ? payload.token : '';
+    const answers = payload && payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
+    if (!token) return { ok: false, error: 'missing token' };
+    return await mcpWriteBridge.forwardWrite('applyInfoAnswer', { token, answers });
+  } catch (err) {
+    return { ok: false, error: describeError(err) };
+  }
+});
 
 /** Push a job snapshot to the renderer as an `assistant-progress` event (mirrors pushSyncProgress). */
 function pushAssistantProgress(snapshot) {
@@ -2118,6 +2198,224 @@ ipcMain.handle('import-contacts', async () => {
   return { csv, count };
 });
 
+// ── Contacts WRITE-BACK ("Let Dunbar update my Contacts", Phase B step 1) ─────────────────────────
+// Opt-in, OFF by default, DESKTOP-only. Pushes ONLY the name/phone/email the user manually edited in
+// Dunbar back onto the matching macOS Contacts card (stable-id-matched, no-conflict-only). The native
+// write goes through the signed `contacts-writer` Swift helper (lib/contactsWrite); the toggle +
+// per-person watermark live in a desktop-local JSON file (lib/contactsWritebackState), never synced.
+
+// Guard against overlapping passes (a manual "Sync my edits" click racing the post-sync auto-trigger).
+let contactsWritebackRunning = false;
+
+/**
+ * Index each card's CURRENT name/phone/email/mailingAddress by its stable id (ZUNIQUEID) so the
+ * orchestrator can make the no-conflict decision. FDA-gated like every other AddressBook read — a
+ * missing grant / unreadable store degrades to an empty map (every person then counts as "not found"
+ * and is retried next run, never overwritten blind). Never throws.
+ *
+ * `targetContactIds` scopes the read: for the AUTO (edit-triggered) path we pass the single candidate
+ * card's id, which does a fast INDEXED point lookup that never touches likeness blobs or spawns
+ * `sips` — so it can't stall the main event loop (the freeze this fixes). When omitted/null (the
+ * manual/enable full reconcile) it reads the whole book, but with `withPhotos:false` so the photo
+ * thumbnail pipeline (one `sips` subprocess per card) is skipped — write-back never needs faces.
+ *
+ * @param {string[]|null} [targetContactIds]
+ */
+function readContactsCardsById(targetContactIds) {
+  const byId = {};
+  try {
+    if (Array.isArray(targetContactIds)) {
+      for (const id of targetContactIds) {
+        if (!id) continue;
+        const card = readAddressBookCardById(id);
+        if (card && card.contactId) {
+          byId[card.contactId] = {
+            name: card.name || '',
+            phone: card.phone || '',
+            email: card.email || '',
+            mailingAddress: card.mailingAddress || '',
+          };
+        }
+      }
+      return byId;
+    }
+    // Full reconcile: read every card, but skip the (heavy) sips photo downscale (withPhotos:false).
+    const people = listAddressBookPeople(null, { withPhotos: false });
+    for (const p of people) {
+      // `mailingAddress` is the card's postal address already composed into Dunbar's single-line format
+      // by the helper's formatPostalAddress, so it compares apples-to-apples with the person's stored
+      // mailingAddress in the no-conflict decision.
+      if (p && p.contactId) {
+        byId[p.contactId] = {
+          name: p.name || '',
+          phone: p.phone || '',
+          email: p.email || '',
+          mailingAddress: p.mailingAddress || '',
+        };
+      }
+    }
+  } catch {
+    // Degrade to empty — the orchestrator treats an absent card as "not found" (safe skip).
+  }
+  return byId;
+}
+
+/**
+ * Run ONE write-back pass. Collects candidates from the appdb under the shared write mutex (a
+ * consistent read that can't race a full-DB hydrate), reads the current cards, then pushes the
+ * no-conflict edits through the native bridge. Returns the result summary (or an `error`/`skipped`
+ * envelope). Never throws.
+ */
+async function runContactsWriteback(trigger = 'manual', { personId } = {}) {
+  if (!contactsWritebackState.isEnabled()) return { skipped: 'disabled' };
+  if (contactsWritebackRunning) return { skipped: 'busy' };
+  contactsWritebackRunning = true;
+  try {
+    // Re-confirm authorization each run so a permission revoked in System Settings surfaces as
+    // "needs access" instead of a pile of failed writes. The AUTO (edit-triggered) path must never
+    // spawn the `auth-status` helper on the hot path (it re-execs with a TCC disclaim and adds latency
+    // to every keystroke-save), so it TRUSTS the last-known cached status and only falls back to a real
+    // spawn when it's never been determined ('unknown'). Manual/enable/sync passes always re-check.
+    let authStatus;
+    if (trigger === 'auto') {
+      authStatus = contactsWritebackState.load().authStatus;
+      if (authStatus !== 'authorized' && (!authStatus || authStatus === 'unknown')) {
+        authStatus = await contactsWrite.getAuthStatus();
+        contactsWritebackState.setAuthStatus(authStatus);
+      }
+    } else {
+      authStatus = await contactsWrite.getAuthStatus();
+      contactsWritebackState.setAuthStatus(authStatus);
+    }
+    if (authStatus !== 'authorized') {
+      return { skipped: 'needs-access', authStatus };
+    }
+    // Consistent snapshot of the write-back inputs (reads only; serialized against hydrateFromBytes).
+    // `personId` scopes the appdb collect to a SINGLE person for the auto path (an edit-triggered run),
+    // so it's a couple of point-lookups instead of a full-table scan; the manual/enable passes leave it
+    // undefined for a full reconcile.
+    const { people, importedBaselineByPerson } = await runExclusive(() =>
+      contactsWriteback.collect(appdb, { personId }),
+    );
+    // Scope the (formerly whole-book, sips-spawning) card read to just the candidate card(s) on the
+    // auto path so it's a fast indexed lookup that can't block the main event loop; a full reconcile
+    // reads the whole book photo-free.
+    const targetContactIds = personId ? people.map((p) => p.contactsId).filter(Boolean) : null;
+    const cardsById = readContactsCardsById(targetContactIds);
+    const result = await contactsWriteback.runWriteback({
+      people,
+      cardsById,
+      importedBaselineByPerson,
+      state: contactsWritebackState,
+      writeContact: (fields) => contactsWrite.writeContactFields(fields),
+      log: (entry) => console.log('[contacts-writeback]', trigger, JSON.stringify(entry)),
+    });
+    console.log(
+      `[contacts-writeback] ${trigger}: updated=${result.updated} synced=${result.synced} ` +
+        `needsReview=${result.needsReview} noAnchor=${result.noAnchor} notFound=${result.notFound} failed=${result.failed}`,
+    );
+    return { ok: true, authStatus, ...result };
+  } catch (err) {
+    return { error: err && err.message ? err.message : String(err) };
+  } finally {
+    contactsWritebackRunning = false;
+  }
+}
+
+/** Fire-and-forget opportunistic run: no-op unless the toggle is ON (auth is re-checked inside). */
+async function maybeRunContactsWriteback(trigger) {
+  if (!contactsWritebackState.isEnabled()) return { skipped: 'disabled' };
+  return runContactsWriteback(trigger);
+}
+
+// ── AUTOMATIC per-person write-back (app-view edit → silent Contacts sync) ─────────────────────────
+// When the user edits a name/phone/email/mailing-address on a person card in the embedded app AND
+// write-back is enabled + authorized, the app fires `contacts-writeback-run-from-app` (see
+// preload-app.js `window.__dunbarSyncContactsWriteback`). The scheduler DEBOUNCES per person so a
+// burst of field edits (and the onSubmit+onBlur double-fire a single save produces) collapses into
+// ONE scoped pass, and single-flights so overlapping triggers can't spawn duplicate concurrent runs.
+// It is SILENT: it gates on the last-known cached auth status (never spawning the `auth-status` helper
+// on the hot path, never prompting for permission). See lib/autoWriteback.js for the (tested) logic.
+const autoWriteback = createAutoWriteback({
+  run: (personId) => runContactsWriteback('auto', { personId }),
+  isEnabled: () => contactsWritebackState.isEnabled(),
+  getCachedAuthStatus: () => contactsWritebackState.load().authStatus,
+  getAuthStatus: async () => {
+    const status = await contactsWrite.getAuthStatus();
+    contactsWritebackState.setAuthStatus(status);
+    return status;
+  },
+});
+
+// Read the write-back toggle + a FRESH auth status for the Settings UI. Never rejects.
+ipcMain.handle('contacts-writeback-get-state', async () => {
+  const enabled = contactsWritebackState.isEnabled();
+  let authStatus = 'unknown';
+  try {
+    authStatus = await contactsWrite.getAuthStatus();
+    contactsWritebackState.setAuthStatus(authStatus);
+  } catch {
+    authStatus = 'error';
+  }
+  return { enabled, authStatus };
+});
+
+// Turn write-back ON and LAZILY request Contacts write access (the system prompt shows the first time
+// only); a granted enable also kicks off an opportunistic pass. Denied/restricted keeps the toggle ON
+// but reports the status so the UI can show "needs access". Shared by the desktop Settings toggle and
+// the app-view first-edit opt-in modal (see contacts-writeback-enable-from-app). Never rejects.
+async function enableContactsWritebackAndRequestAccess() {
+  contactsWritebackState.setEnabled(true);
+  let authStatus;
+  try {
+    authStatus = await contactsWrite.requestAccess();
+  } catch {
+    authStatus = 'error';
+  }
+  contactsWritebackState.setAuthStatus(authStatus);
+  // Concise trace of the request-access outcome. `authorized` means the prompt was answered (or access
+  // was already granted); `helper-missing`/`error`/`denied`/`restricted` all flow back to the UI in the
+  // returned object below (never silently swallowed) so the caller can show "needs access".
+  console.log(`[contacts-writeback] enable → requestAccess status: ${authStatus}`);
+  let run = null;
+  if (authStatus === 'authorized') {
+    run = await runContactsWriteback('enable');
+  }
+  return { enabled: true, authStatus, run };
+}
+
+// Flip the toggle from the desktop Settings UI. Enabling routes through the shared
+// enableContactsWritebackAndRequestAccess (lazy permission + opportunistic pass); disabling just
+// clears the flag. Never rejects.
+ipcMain.handle('contacts-writeback-set-enabled', async (_event, enabled) => {
+  const want = enabled === true;
+  if (!want) {
+    contactsWritebackState.setEnabled(false);
+    return { enabled: false, authStatus: contactsWritebackState.load().authStatus };
+  }
+  return enableContactsWritebackAndRequestAccess();
+});
+
+// App-view first-edit opt-in: the embedded app (dunbar-app) calls window.__dunbarEnableContactsWriteback()
+// (installed in preload-app.js) the FIRST time the user manually edits a write-back field on desktop and
+// taps "Enable" in the modal. Turns the toggle ON via the SAME path as the Settings toggle (lazy
+// Contacts permission request + opportunistic pass). Never rejects.
+ipcMain.handle('contacts-writeback-enable-from-app', async () => enableContactsWritebackAndRequestAccess());
+
+// Manual "Sync my edits to Contacts" affordance (and the opportunistic entry point). Runs one pass and
+// returns the summary the renderer renders as a toast. Never rejects.
+ipcMain.handle('contacts-writeback-run', async () => runContactsWriteback('manual'));
+
+// AUTOMATIC per-person write-back: the embedded app fires this (window.__dunbarSyncContactsWriteback)
+// right after it saves a name/phone/email/mailing-address edit on desktop. It only SCHEDULES a
+// debounced, per-person pass — the actual run no-ops unless write-back is enabled + authorized and
+// never prompts for permission (silent by design). Returns immediately; the run's outcome is logged
+// (tagged `auto`), not surfaced back to the app. Never rejects.
+ipcMain.handle('contacts-writeback-run-from-app', async (_event, personId) => {
+  autoWriteback.schedule(typeof personId === 'string' ? personId : undefined);
+  return { scheduled: true };
+});
+
 // Desktop-direct PHONE-CALL import: read the Mac's Call History read-only (incl. Continuity/iPhone-
 // relayed cellular calls, which land in this DB) and turn each call into a deterministic 'Called'
 // touchpoint that anchors last-connected/cadence EXACTLY like a text — written straight to appdb (no
@@ -2343,6 +2641,9 @@ ipcMain.handle('sync-full-db', async (_event, params = {}) => {
   const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
   // A full-DB sync can replace `theme_pref`, so re-match the chrome to the newly hydrated DB.
   applyChromeThemeFromDb();
+  // A sync can bring in NEW manual edits (name/phone/email) from the phone → opportunistically push
+  // them to Contacts if the user turned write-back on. Fire-and-forget; never blocks the sync result.
+  maybeRunContactsWriteback('sync').catch(() => {});
   return { ok: true, bytes: bytes.length, counts };
 });
 

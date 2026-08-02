@@ -19,5 +19,11 @@
   <!-- User-picked message DBs / Meta "Download Your Information" ZIPs -->
   <key>com.apple.security.files.user-selected.read-write</key>
   <true/>
+  <!-- Contacts WRITE-BACK (Phase B step 1): the app (and its spawned `contacts-writer` helper) uses
+       Contacts.framework to update the name/phone/email the user edited in Dunbar. Required under the
+       hardened runtime for Contacts (TCC) access. See docs — the helper binary should also carry this
+       entitlement when signed; NSContactsUsageDescription lives in electron-builder.cjs (extendInfo). -->
+  <key>com.apple.security.personal-information.addressbook</key>
+  <true/>
 </dict>
 </plist>

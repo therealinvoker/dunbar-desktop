@@ -11,5 +11,15 @@
   <true/>
   <key>com.apple.security.inherit</key>
   <true/>
+  <!-- Contacts WRITE-BACK (Phase B step 1): electron-builder signs EVERY nested Mach-O (including the
+       spawned `contacts-writer` helper embedded via extraResources) with THIS inherit plist, NOT the
+       main entitlements.mac.plist (which only applies to the root app executable). Under the hardened
+       runtime the helper must carry the addressbook entitlement itself for `CNContactStore.requestAccess`
+       to be allowed to prompt — the same reason the dev adhoc-signing in scripts/build-contacts-writer.sh
+       adds it. NSContactsUsageDescription is provided by the app Info.plist (electron-builder.cjs
+       extendInfo) and the helper's own linked __info_plist section. Harmless on the Electron helper
+       processes that also inherit this (they never request Contacts). -->
+  <key>com.apple.security.personal-information.addressbook</key>
+  <true/>
 </dict>
 </plist>

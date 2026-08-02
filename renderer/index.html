@@ -516,6 +516,30 @@
                 <span id="assistant-discover-hint" class="hint"></span>
               </section>
 
+              <!-- Text-back review (WS-F, confirm-then-apply). Surfaces answers friends TEXTED back to
+                   pending "Request updated information" asks: each proposal reads as a small review row
+                   (friend avatar + a human sentence showing ONLY the extracted value) with one-tap
+                   Accept / Dismiss. Populated by runInfoTextbackSweep() on the EXISTING Discover-run /
+                   view-open cadence (no new timer). Hidden unless Path 2 is available (FDA + on-device
+                   model per app-capabilities) AND the user hasn't chosen "Don't ask again". The list is
+                   a labelled group; the summary is a polite live region. chat.db access is read-only
+                   (guaranteed in main). "Don't ask again" hides this card for good on this Mac. -->
+              <section class="panel assistant-textback" id="assistant-textback" hidden>
+                <h2 id="assistant-textback-heading">Answers your friends texted back</h2>
+                <p class="panel-intro" id="assistant-textback-summary" role="status" aria-live="polite"></p>
+                <div
+                  id="assistant-textback-list"
+                  class="assistant-textback-list"
+                  role="group"
+                  aria-labelledby="assistant-textback-heading"
+                ></div>
+                <div class="assistant-actions">
+                  <button id="assistant-textback-dismiss-all" class="btn small secondary" type="button">
+                    Don’t ask again
+                  </button>
+                </div>
+              </section>
+
               <!-- Discover results (WS-E). Hidden until a job starts. Shows a determinate progress
                    bar while scanning/extracting/applying, then the per-contact review list. The user
                    can navigate away and back — on return the view rehydrates from assistant-job-state. -->

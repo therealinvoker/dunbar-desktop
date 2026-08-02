@@ -759,6 +759,62 @@ body {
   margin-left: 0;
 }
 
+/* Contacts write-back opt-in ("Let Dunbar update my Contacts"), Phase B step 1. Rendered as a
+   full-width sub-block under the readable Contacts row (the row is .source.archive → flex-wrap:wrap,
+   so flex-basis:100% drops this onto its own line). OFF by default. */
+.contacts-writeback {
+  flex-basis: 100%;
+  width: 100%;
+  margin-top: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--c-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.contacts-writeback .wb-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-weight: 600;
+  color: var(--c-ink);
+  cursor: pointer;
+}
+
+.contacts-writeback .wb-toggle input {
+  accent-color: var(--c-accent);
+}
+
+.contacts-writeback .wb-note {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.contacts-writeback .wb-status {
+  margin: var(--space-xs) 0 0;
+  color: var(--c-muted);
+  font-size: 12px;
+}
+
+.contacts-writeback .wb-auto {
+  margin: 0;
+  color: var(--c-ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.contacts-writeback .badge.warn {
+  align-self: flex-start;
+}
+
+.contacts-writeback .btn {
+  align-self: flex-start;
+}
+
 .source-actions {
   display: flex;
   gap: var(--space-sm);
@@ -1162,7 +1218,10 @@ body {
      ones ride above it. */
   flex-direction: column;
   gap: var(--space-sm);
-  width: min(420px, calc(100vw - 2 * var(--space-lg)));
+  /* 620px keeps the LinkedIn import readout line ("LinkedIn: reviewing N / total connections — X
+     imported") on a single line at typical counts (520px still wrapped it once the icon + padding
+     ate into the card); still clamped to the viewport on narrow windows. */
+  width: min(620px, calc(100vw - 2 * var(--space-lg)));
   /* The (usually empty) stack must never swallow clicks meant for the app view; toasts opt back in. */
   pointer-events: none;
   -webkit-app-region: no-drag;
@@ -2108,6 +2167,133 @@ body {
 
 .assistant-finding-reject:hover,
 .assistant-finding-reject:focus-visible {
+  color: var(--c-danger);
+  text-decoration: underline;
+}
+
+/* ── Text-back review (WS-F): confirm-then-apply answers friends texted back ──────────────────────── */
+/* Stacked list of proposal rows. Bounded height with the SAME themed thin scrollbar used elsewhere in
+   the chrome (.assistant-app / .overlay-body): a borderStrong thumb on a transparent track so a long
+   stack scrolls without a chunky native bar. Multiple proposals stack vertically here. */
+.assistant-textback-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+  max-height: 320px;
+  overflow-y: auto;
+  /* Firefox: thin, theme-colored scrollbar (matches the app's dark board scrollers). */
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border-strong) transparent;
+}
+
+.assistant-textback-list::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.assistant-textback-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.assistant-textback-list::-webkit-scrollbar-thumb {
+  background: var(--c-border-strong);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.assistant-textback-list::-webkit-scrollbar-thumb:hover {
+  background: var(--c-muted);
+}
+
+/* One proposal row: avatar + the human sentence/value on the left, the Accept/Dismiss actions on the
+   right. Same card shell as a Discover review card (.assistant-contact) so the two review surfaces read
+   as one family. */
+.assistant-textback-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-md);
+  background: var(--c-surface);
+}
+
+/* Reuse the Discover card avatar (photo data: URI or initials chip) sizing/treatment. */
+.assistant-textback-item .assistant-contact-avatar {
+  margin-top: 1px;
+}
+
+.assistant-textback-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* "Noah texted back their address — apply?" — the friend's name is emphasized, the rest reads calmly. */
+.assistant-textback-primary {
+  margin: 0;
+  color: var(--c-ink);
+  font-size: 14px;
+}
+
+.assistant-textback-primary .assistant-textback-name {
+  font-weight: 600;
+}
+
+/* The extracted value(s) — the ONLY message-derived content shown (never the raw reply text). */
+.assistant-textback-value {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* Field pill (Address / Birthday / Email / Phone) mirrors .assistant-finding-type's muted pill. */
+.assistant-textback-field {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 2px;
+  padding: 1px var(--space-xs);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-surface-alt);
+  color: var(--c-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* Actions: Accept (primary, one-tap) stacked over a subtle link-style Dismiss (mirrors the Discover
+   card's "Not related" affordance so a dismiss can't be hit by mistake). */
+.assistant-textback-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-xs);
+  flex: 0 0 auto;
+}
+
+.assistant-textback-dismiss {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--c-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.assistant-textback-dismiss:hover,
+.assistant-textback-dismiss:focus-visible {
   color: var(--c-danger);
   text-decoration: underline;
 }

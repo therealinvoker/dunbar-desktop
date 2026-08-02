@@ -136,6 +136,29 @@ contextBridge.exposeInMainWorld('dunbar', {
   assistantClearDiscover: () => ipcRenderer.invoke('assistant-clear-discover'),
 
   /**
+   * Text-back (WS-F, confirm-then-apply): resolve the Path-2 capabilities the text-back review card
+   * gates on — Full Disk Access, an available on-device provider, and the master switch —
+   * → { fda, llm, textBackEnabled }. This is the chrome-renderer counterpart of the app-view's
+   * `window.__dunbarCapabilities` (both invoke the same `app-capabilities` handler). Never rejects.
+   */
+  appCapabilities: () => ipcRenderer.invoke('app-capabilities'),
+
+  /**
+   * Text-back (WS-F): scan chat.db READ-ONLY for friends' texted replies to pending info requests,
+   * match + extract them on-device, and RETURN the confirm-then-apply proposals (nothing is applied) →
+   * { ok, proposals:[{ token, personId, fields, answers, reply }] } or { ok:false, reason|error,
+   * proposals:[] }. Gated in main on FDA + provider + the master switch. Never rejects.
+   */
+  infoTextbackSweep: () => ipcRenderer.invoke('info-textback-sweep'),
+
+  /**
+   * Text-back (WS-F): apply ONE reviewed proposal (the one-tap accept) through the SAME repository seam
+   * as the website poll — forwards { token, answers } to the app view's `__dunbarApplyInfoAnswer`.
+   * Returns the bridge result ({ ok, ... } | { ok:false, error }). Never rejects.
+   */
+  infoTextbackApply: (payload) => ipcRenderer.invoke('info-textback-apply', payload),
+
+  /**
    * Assistant (WS-E): subscribe to background job progress. Fires the job snapshot
    * `{ state, counts, percent, indeterminate, reviewCount, autoApplied, contacts, ... }` on every
    * transition + throttled during extraction. Returns an unsubscribe function.
@@ -161,6 +184,26 @@ contextBridge.exposeInMainWorld('dunbar', {
 
   /** Read this Mac's Contacts (AddressBook) as importable people → { csv, count }. */
   importContacts: () => ipcRenderer.invoke('import-contacts'),
+
+  /**
+   * Contacts write-back (Phase B step 1). Read the "Let Dunbar update my Contacts" toggle + a fresh
+   * Contacts write auth status → { enabled, authStatus }. authStatus is 'authorized'|'denied'|
+   * 'restricted'|'notDetermined'|'unknown'|'helper-missing'|'error'.
+   */
+  contactsWritebackGetState: () => ipcRenderer.invoke('contacts-writeback-get-state'),
+
+  /**
+   * Flip the write-back toggle. Enabling LAZILY requests Contacts write access (system prompt shows
+   * the first time only) and, when granted, kicks off one opportunistic pass →
+   * { enabled, authStatus, run? }.
+   */
+  contactsWritebackSetEnabled: (enabled) => ipcRenderer.invoke('contacts-writeback-set-enabled', enabled),
+
+  /**
+   * Manually run one write-back pass ("Sync my edits to Contacts") → the result summary
+   * { ok, updated, synced, needsReview, noAnchor, notFound, failed } or { skipped } / { error }.
+   */
+  contactsWritebackRun: () => ipcRenderer.invoke('contacts-writeback-run'),
 
   /**
    * Read this Mac's Call History (incl. Continuity/iPhone calls) and record each call as a 'Called'
