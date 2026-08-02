@@ -59,7 +59,44 @@ test('resolvePlaceToGeoUrn: unknown place with no typeahead resolves to a null i
   assert.deepStrictEqual(blank, { id: null, via: 'none' });
 });
 
-test('extractGeoIdFromTypeahead: digs the numeric id out of assorted urn shapes, else ""', () => {
+test('resolvePlaceToGeoUrn: curated fallback resolves Whistler (and Canada) when typeahead is unavailable', async () => {
+  // The Where page reverse-geocodes to "Whistler"; even with NO typeahead it must resolve so the
+  // people-search still opens. (Whistler is a documented-uncertain Vancouver-metro approximation.)
+  const whistler = await geo.resolvePlaceToGeoUrn('Whistler');
+  assert.strictEqual(whistler.via, 'curated');
+  assert.strictEqual(whistler.id, geo.CURATED_GEO_URNS.whistler);
+  assert.ok(/^\d{3,}$/.test(whistler.id), 'a numeric geo id');
+
+  // Case-insensitive lookup, and a second curated town.
+  const squamish = await geo.resolvePlaceToGeoUrn('SQUAMISH');
+  assert.strictEqual(squamish.id, geo.CURATED_GEO_URNS.squamish);
+
+  const canada = await geo.resolvePlaceToGeoUrn('Canada');
+  assert.strictEqual(canada.id, '101174742');
+});
+
+test('resolvePlaceToGeoUrn: greater vancouver no longer resolves to the London geo (regression)', () => {
+  // '90009496' is LinkedIn's "London Area, United Kingdom" geo — it must NOT be the Vancouver alias.
+  assert.notStrictEqual(geo.CURATED_GEO_URNS['greater vancouver'], '90009496');
+  assert.strictEqual(geo.CURATED_GEO_URNS['greater vancouver'], geo.CURATED_GEO_URNS.vancouver);
+});
+
+test('resolvePlaceToGeoUrn: emits DUNBAR_DEBUG diagnostics (element/geo counts, no PII) via dlog', async () => {
+  const lines = [];
+  const dlog = (msg) => lines.push(msg);
+  const fetchJson = async () => ({ elements: [{ entity: 'urn:li:geo:90000084' }, { foo: 'bar' }] });
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Vancouver', { fetchJson, dlog });
+
+  assert.strictEqual(resolved.id, '90000084');
+  const diagLine = lines.find((l) => l.includes('typeahead "Vancouver"'));
+  assert.ok(diagLine, 'a typeahead diagnostic line was logged');
+  assert.match(diagLine, /elements=2/);
+  assert.match(diagLine, /geoUrns=1/);
+  assert.match(diagLine, /resolvedId=90000084/);
+});
+
+test('extractGeoIdFromTypeahead: digs the numeric id out of assorted / DRIFTED urn shapes, else ""', () => {
   const fromTarget = geo.extractGeoIdFromTypeahead({ elements: [{ targetUrn: 'urn:li:fs_geo:103366113' }] });
   const fromNested = geo.extractGeoIdFromTypeahead({ elements: [{ image: 'x', blob: 'urn:li:geo:100025096' }] });
   const none = geo.extractGeoIdFromTypeahead({ elements: [{ foo: 'bar' }] });
@@ -68,6 +105,51 @@ test('extractGeoIdFromTypeahead: digs the numeric id out of assorted urn shapes,
   assert.strictEqual(fromNested, '100025096');
   assert.strictEqual(none, '');
   assert.strictEqual(geo.extractGeoIdFromTypeahead(null), '');
+});
+
+test('extractGeoIdFromTypeahead: handles the CURRENT drifted shapes (fsd_geo, entity, nested lockup, hits)', () => {
+  // Modern Voyager uses the `fsd_geo` prefix — the OLD /urn:li:(fs_)?geo:/ regex missed this entirely.
+  const fsd = geo.extractGeoIdFromTypeahead({ elements: [{ targetUrn: 'urn:li:fsd_geo:103366113' }] });
+  // The public geo-typeahead shape carries the urn under `entity`.
+  const entity = geo.extractGeoIdFromTypeahead({
+    elements: [{ displayText: 'San Francisco Bay Area', entity: 'urn:li:geo:90000084' }],
+  });
+  // The id can be nested inside an entityLockupView blob.
+  const nested = geo.extractGeoIdFromTypeahead({
+    elements: [{ entityLockupView: { title: { text: 'Whistler' }, navigationUrl: 'x', targetUrn: 'urn:li:fsd_geo:104116203' } }],
+  });
+  // Some responses wrap results in a per-element `hits` array of { entity }.
+  const hits = geo.extractGeoIdFromTypeahead({ elements: [{ hits: [{ entity: 'urn:li:geo:100025096' }] }] });
+  // fsd_geoLocation with a parenthesised compound id.
+  const fsdLoc = geo.extractGeoIdFromTypeahead({ elements: [{ target: 'urn:li:fsd_geoLocation:(102277331,fallback)' }] });
+
+  assert.strictEqual(fsd, '103366113');
+  assert.strictEqual(entity, '90000084');
+  assert.strictEqual(nested, '104116203');
+  assert.strictEqual(hits, '100025096');
+  assert.strictEqual(fsdLoc, '102277331');
+});
+
+test('extractGeoIdFromTypeahead: does NOT mistake a non-geo numeric urn for a geo id', () => {
+  // An organisation/profile urn shares the numeric-id shape but is not a geo — must be ignored.
+  const notGeo = geo.extractGeoIdFromTypeahead({
+    elements: [{ targetUrn: 'urn:li:fsd_profile:104116203', trackingId: '12345' }],
+  });
+  assert.strictEqual(notGeo, '');
+});
+
+test('geoIdFromUrn: extracts from geo/fs_geo/fsd_geo/param/bare forms, else ""', () => {
+  const geoPlain = geo.geoIdFromUrn('urn:li:geo:90000084');
+  const fsdGeo = geo.geoIdFromUrn('urn:li:fsd_geo:103366113');
+  const param = geo.geoIdFromUrn('geoUrn=["104116203"]');
+  const bare = geo.geoIdFromUrn('100025096');
+  const notGeo = geo.geoIdFromUrn('urn:li:fsd_company:99');
+
+  assert.strictEqual(geoPlain, '90000084');
+  assert.strictEqual(fsdGeo, '103366113');
+  assert.strictEqual(param, '104116203');
+  assert.strictEqual(bare, '100025096');
+  assert.strictEqual(notGeo, '');
 });
 
 // ── buildPeopleSearchUrl ─────────────────────────────────────────────────────────────────────────

@@ -2241,19 +2241,40 @@ async function linkedinFetchJson(win, url) {
   if (!win || win.isDestroyed()) return null;
   const contents = win.webContents;
   if (!isLinkedinUrl(contents.getURL())) return null;
+  // Runs INSIDE the linkedin.com page context, so the browser attaches the session cookies. The
+  // csrf-token header MUST equal the JSESSIONID cookie value (Voyager rejects a mismatch) — that is the
+  // usual reason a signed-in typeahead 4xx's. `x-li-lang` + the restli version match what the web
+  // client sends. We return { status, ok, body } (NOT cookies/headers) so the caller can log the HTTP
+  // status behind DUNBAR_DEBUG for diagnosis, then hands the body back to the resolver.
   const script = `(async () => {
     try {
       const m = document.cookie.match(/JSESSIONID="?([^";]+)"?/);
       const res = await fetch(${JSON.stringify(url)}, {
-        headers: { 'csrf-token': m ? m[1] : '', 'accept': 'application/json', 'x-restli-protocol-version': '2.0.0' },
+        headers: {
+          'csrf-token': m ? m[1] : '',
+          'accept': 'application/json',
+          'x-restli-protocol-version': '2.0.0',
+          'x-li-lang': 'en_US',
+        },
         credentials: 'include',
       });
-      if (!res.ok) return null;
-      return await res.json();
-    } catch (e) { return null; }
+      let body = null;
+      try { body = await res.json(); } catch (e) { body = null; }
+      return { status: res.status, ok: res.ok, hadCsrf: !!(m && m[1]), body };
+    } catch (e) { return { status: 0, ok: false, hadCsrf: false, body: null, error: String((e && e.message) || e) }; }
   })()`;
   try {
-    return await contents.executeJavaScript(script, true);
+    const out = await contents.executeJavaScript(script, true);
+    if (!out || typeof out !== 'object') return null;
+    // DEBUG-only: status + element count + whether a CSRF token was present. NO cookies, no PII, no
+    // response body — just enough to see WHY a live resolve failed (auth vs shape vs empty).
+    const elementCount =
+      out.body && Array.isArray(out.body.elements) ? out.body.elements.length : -1;
+    dlog(
+      `[linkedin-geo] typeahead fetch HTTP ${out.status} (csrf ${out.hadCsrf ? 'present' : 'MISSING'}, ` +
+        `elements=${elementCount}${out.error ? `, err=${out.error}` : ''})`,
+    );
+    return out.ok ? out.body : null;
   } catch {
     return null;
   }
@@ -2333,6 +2354,8 @@ ipcMain.handle('linkedin-geo-search', async (_event, args) => {
       // Best-effort authenticated typeahead resolution (curated city map is the fallback).
       fetchJson: (url) => linkedinFetchJson(win, url),
       log: (msg) => console.log(msg),
+      // DUNBAR_DEBUG-gated raw typeahead diagnostics (element/geo counts + picked id) — off by default.
+      dlog: (msg) => dlog(msg),
     });
     return { ...summary, needsAuth: state.needsAuth, canceled: false };
   } catch (err) {
