@@ -1734,15 +1734,24 @@ const ASSISTANT_TEXTBACK_ENABLED_KEY = 'assistant_textback_enabled';
 ipcMain.handle('app-capabilities', async () => {
   const fda = Boolean(probeFullDiskAccess().granted);
   const textBackEnabled = appdb.getSetting(ASSISTANT_TEXTBACK_ENABLED_KEY) !== 'false';
+  const providerId = appdb.getSetting(ASSISTANT_PROVIDER_KEY) || modelProviders.DEFAULT_PROVIDER_ID;
   let llm = false;
+  let llmReason = null;
   try {
-    const providerId = appdb.getSetting(ASSISTANT_PROVIDER_KEY) || modelProviders.DEFAULT_PROVIDER_ID;
     const provider = modelProviders.getProvider(providerId, buildProviderConfig(providerId));
     const status = await provider.isAvailable();
     llm = Boolean(status && status.available);
-  } catch {
+    llmReason = status && status.reason ? status.reason : null;
+  } catch (err) {
     llm = false;
+    llmReason = describeError(err);
   }
+  // Non-PII gate snapshot — this is the SINGLE line that explains why a sweep does/doesn't run (the
+  // chrome renderer pre-gates on exactly these values, and its console is not forwarded here).
+  console.log(
+    `[assistant] capabilities: fda=${fda} llm=${llm} provider=${providerId}` +
+      `${llmReason ? ` (${llmReason})` : ''} textBackEnabled=${textBackEnabled}`,
+  );
   return { fda, llm, textBackEnabled };
 });
 
@@ -1784,10 +1793,16 @@ async function pushInfoSuggestionsToApp(proposals) {
   }
 }
 
-ipcMain.handle('info-textback-sweep', async () => {
+ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
+  const trigger = opts && typeof opts.trigger === 'string' && opts.trigger ? opts.trigger : 'unknown';
+  console.log(`[textback] sweep invoked (trigger=${trigger})`);
   try {
-    if (!probeFullDiskAccess().granted) return { ok: false, reason: 'fda-missing', proposals: [] };
+    if (!probeFullDiskAccess().granted) {
+      console.log('[textback] gate: FDA not granted for this binary → abort (grant Full Disk Access to Electron)');
+      return { ok: false, reason: 'fda-missing', proposals: [] };
+    }
     if (appdb.getSetting(ASSISTANT_TEXTBACK_ENABLED_KEY) === 'false') {
+      console.log('[textback] gate: master switch OFF (assistant_textback_enabled=false) → abort');
       return { ok: false, reason: 'disabled', proposals: [] };
     }
     // GATE: the LLM is the PRIMARY extractor for freeform replies. If the selected provider isn't
@@ -1796,40 +1811,68 @@ ipcMain.handle('info-textback-sweep', async () => {
     const providerId = appdb.getSetting(ASSISTANT_PROVIDER_KEY) || modelProviders.DEFAULT_PROVIDER_ID;
     const config = buildProviderConfig(providerId);
     let llmAvailable = false;
+    let llmReason = null;
     try {
       const status = await modelProviders.getProvider(providerId, config).isAvailable();
       llmAvailable = Boolean(status && status.available);
-    } catch {
+      llmReason = status && status.reason ? status.reason : null;
+    } catch (err) {
       llmAvailable = false;
+      llmReason = describeError(err);
     }
-    if (!llmAvailable) return { ok: false, reason: 'llm-unavailable', proposals: [] };
+    console.log(
+      `[textback] caps: fda=true textBackEnabled=true provider=${providerId} llmAvailable=${llmAvailable}` +
+        `${llmReason ? ` (${llmReason})` : ''}`,
+    );
+    if (!llmAvailable) {
+      console.log('[textback] gate: LLM unavailable → abort (text-back needs an available on-device model)');
+      return { ok: false, reason: 'llm-unavailable', proposals: [] };
+    }
 
     // Pull the CONFIRMED-sent, still-pending requests (+ each person's handles) from the app view.
     const pending = await mcpWriteBridge.forwardWrite('listPendingInfoRequests', {});
     if (!pending || pending.ok === false) {
+      console.log(`[textback] could not read pending requests: ${(pending && pending.error) || 'unknown error'}`);
       return { ok: false, error: (pending && pending.error) || 'could not read pending requests', proposals: [] };
     }
     const requests = Array.isArray(pending.requests) ? pending.requests : [];
-    if (!requests.length) return { ok: true, proposals: [] };
+    console.log(`[textback] pending sent info requests: ${requests.length}`);
+    if (!requests.length) {
+      console.log('[textback] no pending sent requests → nothing to match (SEND a "Request updated information" ask first)');
+      return { ok: true, proposals: [] };
+    }
 
     // Build the reply extractor for the selected provider (info-response prompt/schema) and thread it
     // through the sweep. No extractor → no proposals (the sweep's own no-LLM guard).
     const extractModel = infoAnswerModel.createInfoExtractor({ providerId, config });
 
     const replies = infoReplySweep.scanInfoReplies({ sinceMs: Date.now() - TEXT_BACK_WINDOW_MS });
+    console.log(`[textback] inbound chat.db replies scanned in ${TEXT_BACK_WINDOW_MS / 86400000}d window: ${replies.length}`);
     const proposals = await infoReplySweep.buildInfoAnswerProposals({
       replies,
       requests,
       windowMs: TEXT_BACK_WINDOW_MS,
       extractModel,
+      onDiag: (d) => {
+        if (d.event === 'no-extractor') console.log('[textback] no extractor available → 0 proposals');
+        else if (d.event === 'matched') console.log(`[textback] replies matched to a pending request: ${d.matched}`);
+        else if (d.event === 'extracted') {
+          console.log(
+            `[textback] model extract: ok=${d.extractOk}` +
+              `${d.extractError ? ` error=${d.extractError}` : ''} validated fields: [${(d.fields || []).join(', ')}]`,
+          );
+        } else if (d.event === 'proposals') console.log(`[textback] proposals built: ${d.count}`);
+      },
     });
 
     // Deliver the proposals to the app-view review surface (toast → friend card). The IPC return is
     // kept for back-compat / the renderer's cadence trigger, but the app card is now the single
     // surface that reviews + applies.
     await pushInfoSuggestionsToApp(proposals);
+    console.log(`[textback] proposals pushed to app view: ${proposals.length}`);
     return { ok: true, proposals };
   } catch (err) {
+    console.log(`[textback] sweep error: ${describeError(err)}`);
     return { ok: false, error: describeError(err), proposals: [] };
   }
 });
@@ -1839,25 +1882,43 @@ ipcMain.handle('info-textback-sweep', async () => {
 // card). A vCard is STRUCTURED, so this path needs NO LLM — it is gated ONLY on FDA (chat.db) + the
 // master switch, NOT on `caps.llm`. The friend roster (handles + currently-stored values) comes from
 // the desktop appdb mirror; the parse/match/diff is the pure `vcardSweep`. Never throws.
-ipcMain.handle('info-vcard-sweep', async () => {
+ipcMain.handle('info-vcard-sweep', async (_event, opts = {}) => {
+  const trigger = opts && typeof opts.trigger === 'string' && opts.trigger ? opts.trigger : 'unknown';
+  console.log(`[vcard] sweep invoked (trigger=${trigger})`);
   try {
-    if (!probeFullDiskAccess().granted) return { ok: false, reason: 'fda-missing', proposals: [] };
+    if (!probeFullDiskAccess().granted) {
+      console.log('[vcard] gate: FDA not granted for this binary → abort (grant Full Disk Access to Electron)');
+      return { ok: false, reason: 'fda-missing', proposals: [] };
+    }
     if (appdb.getSetting(ASSISTANT_TEXTBACK_ENABLED_KEY) === 'false') {
+      console.log('[vcard] gate: master switch OFF (assistant_textback_enabled=false) → abort');
       return { ok: false, reason: 'disabled', proposals: [] };
     }
     // Resolve senders + diff against stored values entirely from the desktop DB mirror (no LLM, no
     // app-view round trip): match a card's sender handle to a friend and only propose changed fields.
     const people = appdb.listPeopleForVcardMatch();
+    console.log(`[vcard] roster (people with handles): ${people.length}`);
     if (!people.length) return { ok: true, proposals: [] };
 
     const cards = vcardSweep.scanVcardAttachments({ sinceMs: Date.now() - TEXT_BACK_WINDOW_MS });
-    const proposals = vcardSweep.buildVcardProposals({ cards, people });
+    console.log(`[vcard] inbound vcard attachments scanned in ${TEXT_BACK_WINDOW_MS / 86400000}d window: ${cards.length}`);
+    const proposals = vcardSweep.buildVcardProposals({
+      cards,
+      people,
+      onDiag: (d) => {
+        if (d.event === 'skip') console.log(`[vcard] skip (cards=${d.cards} people=${d.people})`);
+        else if (d.event === 'resolved') console.log(`[vcard] cards matched to a known sender: ${d.matchedSenders}/${d.cards}`);
+        else if (d.event === 'proposals') console.log(`[vcard] proposals with changed fields: ${d.count}`);
+      },
+    });
 
     // Deliver token-less suggestions to the app-view review surface (identical shape to text-back, minus
     // the token — Accept applies them via the person-scoped repository seam).
     await pushInfoSuggestionsToApp(proposals);
+    console.log(`[vcard] proposals pushed to app view: ${proposals.length}`);
     return { ok: true, proposals };
   } catch (err) {
+    console.log(`[vcard] sweep error: ${describeError(err)}`);
     return { ok: false, error: describeError(err), proposals: [] };
   }
 });

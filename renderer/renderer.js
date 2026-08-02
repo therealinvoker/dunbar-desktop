@@ -2899,7 +2899,7 @@ async function startAssistantDiscover() {
   }
   // Piggyback the text-back sweep on the Discover-run cadence (no new timer) so a friend's texted-back
   // answer surfaces alongside a Discover pass. Fire-and-forget: it gates itself on Path-2 capabilities.
-  runInfoTextbackSweep();
+  runInfoTextbackSweep('discover-run');
 }
 
 // ── Text-back review (WS-F): confirm-then-apply answers friends TEXTED back ──────────────────────────
@@ -3070,7 +3070,7 @@ function hideInfoTextback() {
  *   2. capabilities (FDA + LLM + switch) → do nothing if missing (mirrors __dunbarCapabilities).
  * Never throws — any failure is swallowed (main also independently gates + delivers).
  */
-async function runInfoTextbackSweep() {
+async function runInfoTextbackSweep(trigger = 'unknown') {
   // The native chip card is retired; keep it hidden if the DOM node still exists.
   hideInfoTextback();
   if (textbackDontAsk()) return;
@@ -3089,7 +3089,7 @@ async function runInfoTextbackSweep() {
   // scans chat.db for card attachments, diffs them against stored values, and pushes the changed fields
   // into the app view (same toast → friend card). Ignore the return — the app card owns review + apply.
   try {
-    await window.dunbar.infoVcardSweep();
+    await window.dunbar.infoVcardSweep(trigger);
   } catch {
     /* best-effort — the app card surface is unaffected by a renderer-side hiccup */
   }
@@ -3097,7 +3097,7 @@ async function runInfoTextbackSweep() {
   // Text-back sweep: freeform replies need the on-device LLM, so gate this one on caps.llm.
   if (!caps.llm) return;
   try {
-    await window.dunbar.infoTextbackSweep();
+    await window.dunbar.infoTextbackSweep(trigger);
   } catch {
     /* best-effort — the app card surface is unaffected by a renderer-side hiccup */
   }
@@ -4145,7 +4145,7 @@ renderSectionFromCache();
     window.dunbar.assistantJobState().then(renderAssistantJob).catch(() => {});
     // Surface any texted-back answers on the SAME view-open cadence as the prereq re-probe (no new
     // timer). It self-gates on Path-2 capabilities + the "Don't ask again" preference.
-    runInfoTextbackSweep();
+    runInfoTextbackSweep('assistant-open');
   }
   function closeAssistant() {
     if (!els.assistantView) return;
