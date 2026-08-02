@@ -39,6 +39,7 @@ const modelProviders = require('./lib/modelProviders');
 const modelDownload = require('./lib/modelDownload');
 const assistantJob = require('./lib/assistantJob');
 const messages = require('./lib/messages');
+const messagesSend = require('./lib/messagesSend');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
@@ -2510,6 +2511,22 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
     beforeMacSeconds,
     limit,
   });
+});
+
+// TRUE background SEND through macOS Messages for the Info Assistant's "Request updated information"
+// flow (desktop Apple-Messages channel). The renderer's app-view calls this via
+// `window.__dunbarMessagesSend({ handle, body })` (installed in preload-app.js) AFTER the human has
+// confirmed the message at the Preview step. Unlike the `sms:` clipboard+open hand-off, this drives
+// Messages via AppleScript (argv-passed handle/body — never interpolated) so the message is sent with
+// no compose window and no paste; iMessage is tried first, then SMS. NOT Full-Disk-Access gated (it
+// writes, doesn't read chat.db); instead the FIRST call triggers the one-time "Dunbar wants to control
+// Messages" Automation prompt. Always resolves (never throws) with a structured result:
+// { ok:true, via } on send, or { ok:false, code, error } (code:'denied' when Automation isn't
+// authorized) so the app can fall back to the clipboard+open composer. See lib/messagesSend.js.
+ipcMain.handle('messages-send', async (_event, params = {}) => {
+  const handle = typeof params.handle === 'string' ? params.handle : '';
+  const body = typeof params.body === 'string' ? params.body : '';
+  return messagesSend.sendMessage({ handle, body });
 });
 
 // Shared-circle relay fetch, run in MAIN (plain Node, system trust store) on behalf of the embedded

@@ -111,6 +111,25 @@ globalThis.__dunbarMessages = {
   },
 };
 
+// ── Messages background-SEND bridge (Info Assistant "Request updated information") ─────────────────
+// The app's desktop Apple-Messages request-info path calls this AFTER the human confirms the message at
+// the Preview step, to SEND the composed message (carrying the private friend-update link) through
+// macOS Messages with NO compose window and NO paste — a true background send, unlike the `sms:`
+// clipboard+open hand-off. Async (ipcRenderer.invoke, NOT sendSync) so the AppleScript send (which on
+// its FIRST call shows the one-time "Dunbar wants to control Messages" Automation prompt) can never
+// block the sql.js IPC channel. Main runs the send via osascript (argv-passed handle/body, never
+// interpolated) and always resolves (never rejects) with { ok:true, via } or { ok:false, code, error };
+// the app's `sendDesktopMessage` maps a not-ok result to its clipboard+open fallback. Absent off-desktop
+// so the app-side wrapper degrades to `{ ok:false, code:'unsupported' }`.
+globalThis.__dunbarMessagesSend = function messagesSend(params) {
+  const { handle, body } = params || {};
+  try {
+    return ipcRenderer.invoke('messages-send', { handle, body });
+  } catch (err) {
+    return Promise.resolve({ ok: false, code: 'failed', error: String(err) });
+  }
+};
+
 // ── Shared-circle relay fetch bridge ─────────────────────────────────────────────────────────────
 // The app's shared-circle relay client (dunbar-app/src/lib/shared-circles/relay-client.ts) makes
 // HTTPS calls to the relay (thedunbar.app) to create circles + mint invites. Inside this <webview>
