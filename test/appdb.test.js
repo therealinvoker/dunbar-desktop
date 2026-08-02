@@ -770,6 +770,28 @@ test('appdb: addPersonTag writes source:location, dedupes case-insensitively, is
   assert.deepStrictEqual(tags, [{ tag: 'Vancouver', source: 'location' }], 'a single deduped location tag');
 });
 
+test('appdb: writeLinkedinLocationTag overwrites ONLY a meeting-guess, never a manual location tag', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // p1: a low-confidence guess for the SAME city → flips to linkedin in place.
+  appdb.addPersonTag('p1', 'Vancouver', 'meeting-guess');
+  const flip = appdb.writeLinkedinLocationTag('p1', 'Vancouver');
+  assert.strictEqual(flip.inserted, true);
+  assert.deepStrictEqual(appdb.listPersonTags('p1'), [{ tag: 'Vancouver', source: 'linkedin' }], 'guess flipped to linkedin');
+
+  // p2: a stale guess for a DIFFERENT city → cleared, linkedin city written.
+  appdb.addPersonTag('p2', 'Portland', 'meeting-guess');
+  appdb.writeLinkedinLocationTag('p2', 'Vancouver');
+  assert.deepStrictEqual(appdb.listPersonTags('p2'), [{ tag: 'Vancouver', source: 'linkedin' }], 'stale guess removed, linkedin written');
+
+  // p3: a MANUAL "Group all as" tag for the same city → left untouched (never downgraded).
+  appdb.addPersonTag('p3', 'Vancouver', 'location');
+  const noop = appdb.writeLinkedinLocationTag('p3', 'Vancouver');
+  assert.strictEqual(noop.inserted, false, 'no write against a manual location tag');
+  assert.deepStrictEqual(appdb.listPersonTags('p3'), [{ tag: 'Vancouver', source: 'location' }], 'manual tag preserved');
+});
+
 test('appdb: survives export/persist (no "Statement closed") and reopens from disk', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);

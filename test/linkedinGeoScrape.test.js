@@ -148,6 +148,27 @@ function fakeAppdb() {
       tags.push({ personId, tag, source });
       return { inserted: true };
     },
+    // Mirrors appdb.writeLinkedinLocationTag: a LinkedIn scan overwrites ONLY a
+    // meeting-guess. (1) drop this friend's meeting-guess tags; (2) upsert the
+    // linkedin tag — flip a same-key guess in place, no-op on a higher source,
+    // else insert.
+    writeLinkedinLocationTag(personId, tag) {
+      const key = String(tag).trim().toLowerCase();
+      for (let i = tags.length - 1; i >= 0; i -= 1) {
+        if (tags[i].personId === personId && tags[i].source === 'meeting-guess') tags.splice(i, 1);
+      }
+      const existing = tags.find((t) => t.personId === personId && t.tag.toLowerCase() === key);
+      if (existing) {
+        if (existing.source === 'meeting-guess') {
+          existing.source = 'linkedin';
+          existing.tag = tag;
+          return { inserted: true };
+        }
+        return { inserted: false }; // higher/equal source already present
+      }
+      tags.push({ personId, tag, source: 'linkedin' });
+      return { inserted: true };
+    },
     hasLinkedinMarker(fp) {
       return markers.has(fp);
     },
@@ -166,7 +187,7 @@ const EXISTING_FRIENDS = [
   // Alan Turing is intentionally NOT a friend → he must be SKIPPED (never auto-created).
 ];
 
-test('runGeoEnrichment: matches scraped people to friends, tags matches source:location, skips unmatched', async () => {
+test('runGeoEnrichment: matches scraped people to friends, tags matches source:linkedin, skips unmatched', async () => {
   const appdb = fakeAppdb();
   const summary = await geo.runGeoEnrichment({
     placeName: 'Vancouver',
@@ -185,12 +206,12 @@ test('runGeoEnrichment: matches scraped people to friends, tags matches source:l
   assert.strictEqual(summary.enriched, 2, 'both got a new location tag');
   assert.strictEqual(summary.skipped, 1, 'Alan Turing is not a friend → skipped, not created');
 
-  // The tag value is the SEARCHED place (clean human string) with source 'location'.
+  // The tag value is the SEARCHED place (clean human string) with source 'linkedin'.
   assert.deepStrictEqual(
     appdb._tags.sort((a, b) => a.personId.localeCompare(b.personId)),
     [
-      { personId: 'p1', tag: 'Vancouver', source: 'location' },
-      { personId: 'p2', tag: 'Vancouver', source: 'location' },
+      { personId: 'p1', tag: 'Vancouver', source: 'linkedin' },
+      { personId: 'p2', tag: 'Vancouver', source: 'linkedin' },
     ],
   );
   // The plan carries the matched personId + location value for a possible app-side follow-up write.
@@ -217,6 +238,50 @@ test('runGeoEnrichment: is idempotent — a re-run enriches nobody new (marker +
   assert.strictEqual(second.enriched, 0, 'nobody newly enriched — idempotent');
   assert.strictEqual(second.skipped, 1);
   assert.strictEqual(appdb._tags.length, 2, 'no duplicate tags written');
+});
+
+test('runGeoEnrichment: a LinkedIn scan overwrites ONLY a meeting-guess, never a manual location tag', async () => {
+  const appdb = fakeAppdb();
+  // p1 has a low-confidence meeting-city guess for the SAME city → must flip to linkedin.
+  appdb._tags.push({ personId: 'p1', tag: 'Vancouver', source: 'meeting-guess' });
+  // p2 has a MANUAL "Group all as Vancouver" tag → must be left untouched (never downgraded).
+  appdb._tags.push({ personId: 'p2', tag: 'Vancouver', source: 'location' });
+
+  const summary = await geo.runGeoEnrichment({
+    placeName: 'Vancouver',
+    existingFriends: EXISTING_FRIENDS,
+    scrapePage: async () => FIXTURE,
+    appdb,
+    runExclusive,
+    sleep: noSleep,
+    maxPages: 1,
+  });
+
+  assert.strictEqual(summary.matched, 2);
+  const p1 = appdb._tags.find((t) => t.personId === 'p1');
+  const p2 = appdb._tags.find((t) => t.personId === 'p2');
+  assert.deepStrictEqual(p1, { personId: 'p1', tag: 'Vancouver', source: 'linkedin' }, 'guess flipped to linkedin');
+  assert.deepStrictEqual(p2, { personId: 'p2', tag: 'Vancouver', source: 'location' }, 'manual tag preserved');
+  assert.strictEqual(appdb._tags.length, 2, 'no duplicate rows');
+});
+
+test('runGeoEnrichment: a LinkedIn scan clears a stale meeting-guess for a DIFFERENT city', async () => {
+  const appdb = fakeAppdb();
+  // p1 was guessed in Portland from a meeting; a LinkedIn Vancouver scan supersedes it.
+  appdb._tags.push({ personId: 'p1', tag: 'Portland', source: 'meeting-guess' });
+
+  await geo.runGeoEnrichment({
+    placeName: 'Vancouver',
+    existingFriends: EXISTING_FRIENDS,
+    scrapePage: async () => FIXTURE,
+    appdb,
+    runExclusive,
+    sleep: noSleep,
+    maxPages: 1,
+  });
+
+  const p1Tags = appdb._tags.filter((t) => t.personId === 'p1');
+  assert.deepStrictEqual(p1Tags, [{ personId: 'p1', tag: 'Vancouver', source: 'linkedin' }], 'stale guess removed, linkedin city written');
 });
 
 test('runGeoEnrichment: an unresolved place is a clean no-op (no scrape, no writes)', async () => {
