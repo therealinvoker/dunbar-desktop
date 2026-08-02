@@ -71,6 +71,19 @@ const client = {
 // Install synchronously, before the app bundle evaluates, so db.ts finds it at module-eval time.
 globalThis.__DUNBAR_SQLJS_CLIENT__ = client;
 
+// ── Desktop app version bridge ────────────────────────────────────────────────────────────────────
+// Expose the REAL shipped desktop version (main's app.getVersion(), driven by package.json which
+// scripts/sync-version.mjs keeps in lockstep with expo.version) synchronously on the window BEFORE the
+// app bundle evaluates, so the app's getDisplayVersion() (dunbar-app/src/lib/app-version.ts) can render
+// the correct version on first paint. The embedded Expo Web bundle's own Constants.expoConfig.version
+// is baked at export time and can go stale relative to the shipped desktop build (the dist is embedded,
+// not delivered OTA), so the app prefers this injected value on the desktop shell.
+try {
+  globalThis.__dunbarAppVersion = ipcRenderer.sendSync('app-version');
+} catch (err) {
+  console.log('[dunbar] failed to read app version:', String(err));
+}
+
 // ── Message content search bridge ────────────────────────────────────────────────────────────────
 // Async (ipcRenderer.invoke, NOT sendSync) because a message scan can be heavy and must never block
 // the sql.js IPC channel above. The app's `messages-bridge.ts` picks this up on web

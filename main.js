@@ -1184,6 +1184,21 @@ app.whenReady().then(async () => {
     }
   });
 
+  // Synchronous version channel for the app-view preload (preload-app.js → window.__dunbarAppVersion).
+  // The embedded Expo Web bundle's Constants.expoConfig.version is baked at export time and can go
+  // stale relative to the shipped desktop build (the dist is embedded, not delivered OTA), so the main
+  // process is the source of truth for the real version — app.getVersion() reads package.json, which
+  // scripts/sync-version.mjs keeps in lockstep with expo.version. Kept synchronous (sendSync) so the
+  // Settings footer renders the correct version on first paint without an async round-trip.
+  ipcMain.on('app-version', (event) => {
+    try {
+      event.returnValue = app.getVersion();
+    } catch (err) {
+      console.error('[app-version] failed:', describeError(err));
+      event.returnValue = '';
+    }
+  });
+
   // The embedded app view (preload-app.js) forwards OS-handled URL schemes here. This is the PRIMARY
   // path for the "Text" button: react-native-web opens `sms:` via window.open, which a <webview>
   // without `allowpopups` drops before any main-process navigation hook fires — so the guest preload
