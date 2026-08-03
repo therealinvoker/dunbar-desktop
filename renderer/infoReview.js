@@ -158,10 +158,21 @@
    */
   function reviewToastCopy(pending) {
     const list = Array.isArray(pending) ? pending : [];
-    if (list.length === 1) {
-      const p = list[0];
-      const name = displayName(p);
-      const nouns = fieldNouns(p);
+    // Group by DISTINCT friend (personId) so several proposals for ONE friend still read as one friend
+    // — the count + "N friends" copy must reflect people, not raw proposal rows.
+    const byPerson = new Map();
+    for (const p of list) {
+      const id = String((p && p.personId) || displayName(p));
+      if (!byPerson.has(id)) byPerson.set(id, []);
+      byPerson.get(id).push(p);
+    }
+    const groups = [...byPerson.values()];
+    if (groups.length === 1) {
+      const group = groups[0];
+      const name = displayName(group[0]);
+      // Union the field nouns across this friend's proposals (address from one token, birthday another).
+      const nouns = [];
+      for (const p of group) for (const noun of fieldNouns(p)) if (!nouns.includes(noun)) nouns.push(noun);
       if (nouns.length === 1) {
         return {
           title: `${capitalize(nouns[0])} update from ${name}`,
@@ -173,7 +184,7 @@
         body: `${name} shared their ${joinList(nouns)}. Tap to review.`,
       };
     }
-    const n = list.length;
+    const n = groups.length;
     return {
       title: `${n} suggested updates`,
       body: `${n} friends shared updated info. Tap to review.`,
