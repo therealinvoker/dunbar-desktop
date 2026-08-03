@@ -170,8 +170,10 @@ contextBridge.exposeInMainWorld('dunbar', {
 
   /**
    * Text-back (WS-F): apply ONE reviewed proposal (the one-tap accept) through the SAME repository seam
-   * as the website poll — forwards { token, answers } to the app view's `__dunbarApplyInfoAnswer`.
-   * Returns the bridge result ({ ok, ... } | { ok:false, error }). Never rejects.
+   * as the website poll. Forwards the FULL payload ({ token, personId, answers }) so main can branch:
+   * a token routes to `__dunbarApplyInfoAnswer` (request-linked), while a token-less proposal routes to
+   * the person-scoped `__dunbarApplyInfoAnswerToPerson` (shared vCard / free-text reply). Returns the
+   * bridge result ({ ok, ... } | { ok:false, error }). Never rejects.
    */
   infoTextbackApply: (payload) => ipcRenderer.invoke('info-textback-apply', payload),
 

@@ -2017,14 +2017,22 @@ ipcMain.handle('info-vcard-sweep', async (_event, opts = {}) => {
   }
 });
 
-// Apply ONE reviewed text-back proposal (the D3 one-tap accept) through the SAME repository seam as
-// the website poll: forwards { token, answers } to `window.__dunbarApplyInfoAnswer`. Never throws.
+// Apply ONE reviewed info-suggestion proposal (the D3 one-tap accept) through the SAME repository seam
+// as the website poll. A proposal carries BOTH a token and a personId; we branch on which seam it
+// belongs to:
+//   - TOKEN present  → request-linked poll → forwardWrite('applyInfoAnswer', { token, answers }).
+//   - else PERSON id → token-less (shared vCard / free-text reply, no request row) → the person-scoped
+//     seam forwardWrite('applyInfoAnswerToPerson', { personId, answers }).
+//   - BOTH absent    → genuine error ('missing token'): nothing identifies where to apply the answer.
+// Never throws — transport/apply failures come back as { ok:false, error }.
 ipcMain.handle('info-textback-apply', async (_event, payload = {}) => {
   try {
     const token = payload && typeof payload.token === 'string' ? payload.token : '';
+    const personId = payload && typeof payload.personId === 'string' ? payload.personId : '';
     const answers = payload && payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
-    if (!token) return { ok: false, error: 'missing token' };
-    return await mcpWriteBridge.forwardWrite('applyInfoAnswer', { token, answers });
+    if (token) return await mcpWriteBridge.forwardWrite('applyInfoAnswer', { token, answers });
+    if (personId) return await mcpWriteBridge.forwardWrite('applyInfoAnswerToPerson', { personId, answers });
+    return { ok: false, error: 'missing token' };
   } catch (err) {
     return { ok: false, error: describeError(err) };
   }

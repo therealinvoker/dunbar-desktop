@@ -74,6 +74,20 @@ test('mcpWriteBridge: forwards applyInfoAnswer to __dunbarApplyInfoAnswer with t
   assert.match(contents.scripts[0], /"token":"tok1"/);
 });
 
+test('mcpWriteBridge: forwards applyInfoAnswerToPerson to __dunbarApplyInfoAnswerToPerson with personId + answers', async () => {
+  const contents = fakeContents({ ok: true, applied: true });
+  mcpWriteBridge.configure({ getAppViewContents: () => contents });
+
+  const out = await mcpWriteBridge.forwardWrite('applyInfoAnswerToPerson', {
+    personId: 'p1',
+    answers: { email: 'x@y.com' },
+  });
+
+  assert.deepStrictEqual(out, { ok: true, applied: true });
+  assert.match(contents.scripts[0], /__dunbarApplyInfoAnswerToPerson/);
+  assert.match(contents.scripts[0], /"personId":"p1"/);
+});
+
 test('mcpWriteBridge: forwards listPendingInfoRequests to __dunbarListPendingInfoRequests', async () => {
   const contents = fakeContents({ ok: true, requests: [{ token: 't', personId: 'p', handles: [] }] });
   mcpWriteBridge.configure({ getAppViewContents: () => contents });

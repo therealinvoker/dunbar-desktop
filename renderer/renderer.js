@@ -3273,14 +3273,19 @@ function removeTextbackItem(itemEl) {
 }
 
 /**
- * Accept ONE proposal (the D3 one-tap accept): apply { token, answers } through the SAME repository seam
- * as the website poll (info-textback-apply → __dunbarApplyInfoAnswer), then drop the row and remember
- * the value so a lagging re-sweep can't resurface it. A failure surfaces a toast and keeps the row.
+ * Accept ONE proposal (the D3 one-tap accept): apply { token, personId, answers } through the SAME
+ * repository seam as the website poll (info-textback-apply, which branches token → __dunbarApplyInfoAnswer
+ * vs token-less → __dunbarApplyInfoAnswerToPerson), then drop the row and remember the value so a lagging
+ * re-sweep can't resurface it. A failure surfaces a toast and keeps the row.
  */
 async function acceptInfoTextback(proposal, itemEl) {
   let res = null;
   try {
-    res = await window.dunbar.infoTextbackApply({ token: proposal.token, answers: proposal.answers });
+    res = await window.dunbar.infoTextbackApply({
+      token: proposal.token,
+      personId: proposal.personId,
+      answers: proposal.answers,
+    });
   } catch (err) {
     res = { ok: false, error: err && err.message ? err.message : String(err) };
   }
