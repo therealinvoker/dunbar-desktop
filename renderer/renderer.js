@@ -3031,16 +3031,31 @@ const REVIEW_TOAST_KEY = 'info-review';
 let reviewToastSuppressedKey = '';
 
 /** Open the matched friend's detail card (the per-field Accept/Reject surface) — the app's own
- *  /person/<id> SidePanel drawer. We do NOT front the drawer OVER the Assistant: a <webview> is an
- *  opaque, full-window layer, so lifting it above the Assistant lifts the WHOLE embedded app. The
- *  drawer paints on top, but its dimmed backdrop shows whatever app tab was underneath (Circles),
- *  never the Assistant — there's no way to keep the Assistant visible behind the drawer scrim without
- *  re-rendering the friend card as native chrome DOM (out of scope). So we take the approved fallback:
- *  CLOSE the Assistant chrome view and navigate the app to /person/<id>, landing the user on the
- *  friend's detail drawer presented normally over the app (exactly as reaching it from any tab).
- *  Falls back to a plain navigate if the close hook isn't wired yet (pre-init). */
+ *  friend-detail SidePanel drawer — as a DRAWER-ONLY OVERLAY presented OVER the Assistant, so the
+ *  Assistant stays visible behind the drawer's dim scrim (rather than dropping the user onto the
+ *  underlying app tab).
+ *
+ *  A <webview> can't paint above sibling chrome DOM, so we lift the WHOLE app webview above the
+ *  Assistant via the existing `assistant-fronted` machinery. What keeps the Assistant visible BEHIND
+ *  the drawer is the app's dedicated `/person-overlay/<id>` route: it renders ONLY the friend drawer +
+ *  scrim on a TRANSPARENT page, so the webview composites transparently and the Assistant chrome shows
+ *  THROUGH the transparent regions (verified with a spike: an Electron <webview> whose guest page has a
+ *  transparent html/body lets the DOM behind the webview element show through). Dismissing the drawer
+ *  (scrim / ✕ / Escape / router.back) lowers the webview and reveals the Assistant again.
+ *
+ *  Falls back to the previous behavior — CLOSE the Assistant and navigate the app to /person/<id>,
+ *  landing on the friend drawer presented normally over the app — when the fronting hook isn't wired
+ *  yet (pre-init) or the webview isn't ready. */
 function openPersonCardFromReview(personId) {
   if (!personId) return;
+  // Preferred: front the transparent drawer-only overlay OVER the Assistant. The hook returns true
+  // once the front is actually armed (webview ready); a falsy return drops us to the fallback below.
+  if (
+    typeof window.__dunbarFrontPersonOverlay === 'function' &&
+    window.__dunbarFrontPersonOverlay(personId)
+  ) {
+    return;
+  }
   if (typeof window.__dunbarCloseAssistant === 'function') window.__dunbarCloseAssistant();
   if (typeof window.__dunbarNavigateApp === 'function') {
     window.__dunbarNavigateApp(`/person/${encodeURIComponent(personId)}`);
@@ -4233,8 +4248,8 @@ renderSectionFromCache();
   function closeAssistant() {
     if (!els.assistantView) return;
     // Any exit from the Assistant page (a nav-tab click, a nudge deep link) also ends an in-flight
-    // fronted presentation (/request-info OR /person/<id>): stop the watcher and drop the webview back
-    // beneath the page so we never leave the app view lifted with no Assistant behind it.
+    // fronted presentation (/request-info OR /person-overlay/<id>): stop the watcher and drop the webview
+    // back beneath the page so we never leave the app view lifted with no Assistant behind it.
     endAssistantFront();
     els.assistantView.hidden = true;
     setAppViewOccluded(false);
@@ -4244,9 +4259,9 @@ renderSectionFromCache();
   }
   // Host-side hook (QA parity with __dunbarOpenConnect/__dunbarOpenSync).
   window.__dunbarOpenAssistant = openAssistant;
-  // Host-side hook so external flows (or QA) can dismiss the Assistant chrome view. The suggested-update
-  // review rows use it to close the Assistant before navigating to the friend card (see
-  // openPersonCardFromReview) — fronting the drawer over the Assistant is infeasible for a webview.
+  // Host-side hook so external flows (or QA) can dismiss the Assistant chrome view. Also the FALLBACK
+  // path for the suggested-update review rows: when the transparent drawer-only overlay can't be fronted
+  // (webview not ready), openPersonCardFromReview closes the Assistant and navigates to the friend card.
   window.__dunbarCloseAssistant = closeAssistant;
 
   // Load + persist the selector scaffolding once (provider / review mode / scan scope).
@@ -4356,11 +4371,22 @@ renderSectionFromCache();
   function openAssistantRequestInfo() {
     openAssistantFrontedRoute('/request-info', (path) => path.endsWith('/request-info'));
   }
-  // NOTE: the "Suggested updates" review rows intentionally do NOT front /person/<id> over the
-  // Assistant. Fronting lifts the opaque app <webview> above the overlay, so the friend drawer's scrim
-  // shows whatever app tab is underneath (Circles) rather than the Assistant — infeasible to fix
-  // without native chrome DOM. Those rows close the Assistant and navigate the app to the friend card
-  // normally instead (see openPersonCardFromReview). openAssistantFrontedRoute stays for request-info.
+  // "Suggested updates" review rows: present the friend detail as a DRAWER-ONLY overlay OVER the
+  // Assistant. Fronts the app's dedicated `/person-overlay/<id>` route — which renders ONLY the friend
+  // drawer + scrim on a TRANSPARENT page — so the webview composites transparently and the Assistant
+  // chrome shows THROUGH the drawer's dim scrim (rather than the underlying tab). Dismissing lowers the
+  // webview and reveals the Assistant again, exactly like the request-info flow. Returns true once the
+  // front is armed (webview ready) so the module-scope caller (openPersonCardFromReview) knows the
+  // overlay path was taken; a falsy return lets it fall back to close-Assistant + navigate /person/<id>.
+  function frontPersonOverlay(personId) {
+    if (!personId || !appWebview || !appWebviewReady) return false;
+    openAssistantFrontedRoute(
+      `/person-overlay/${encodeURIComponent(personId)}`,
+      (path) => path.includes('/person-overlay'),
+    );
+    return true;
+  }
+  window.__dunbarFrontPersonOverlay = frontPersonOverlay;
   if (els.assistantRequestInfo) {
     els.assistantRequestInfo.addEventListener('click', () => {
       openAssistantRequestInfo();

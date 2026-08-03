@@ -268,8 +268,8 @@ body {
    and the rail. Stop painting the webview while Assistant is open so the Assistant composites over the
    SAME under-window vibrancy the other tabs' chrome does (visibility keeps the guest mounted/running).
    The assistant-fronted flows lift the webview on top (assistant-fronted) to show an app drawer
-   (/request-info OR /person/<id>) — that more-specific selector re-reveals it so the drawer still
-   paints over the Assistant. */
+   (/request-info OR the transparent drawer-only /person-overlay/<id>) — that more-specific selector
+   re-reveals it so the drawer still paints over the Assistant. */
 #view-app.occluded-by-chrome {
   visibility: hidden;
 }
@@ -302,12 +302,15 @@ body {
 }
 
 /* Fronted-from-Assistant: while an app SidePanel drawer is presented from the Assistant view — either
-   /request-info (the "Request information" card) or /person/<id> (a "Suggested updates" review row) —
-   the embedded app <webview> is lifted above the Assistant overlay (z-index:100) so its own drawer
-   paints OVER the Assistant view (a <webview> can't paint above sibling chrome DOM otherwise). The
-   Assistant view stays open beneath it — see openAssistantFrontedRoute() in renderer.js — so
-   dismissing the drawer reveals the Assistant again rather than the underlying tab. Kept below the
-   email modal (200), info pop (300) and toasts (400) so those still layer on top. */
+   /request-info (the "Request information" card) or the transparent drawer-only /person-overlay/<id>
+   (a "Suggested updates" review row) — the embedded app <webview> is lifted above the Assistant overlay
+   (z-index:100) so its own drawer paints OVER the Assistant view (a <webview> can't paint above sibling
+   chrome DOM otherwise). For /person-overlay the guest page is TRANSPARENT except the drawer + scrim, so
+   the Assistant chrome shows THROUGH the webview behind the scrim (the webview containers are already
+   background:transparent, see #view-app/.app-frame). The Assistant view stays open beneath it — see
+   openAssistantFrontedRoute() in renderer.js — so dismissing the drawer reveals the Assistant again
+   rather than the underlying tab. Kept below the email modal (200), info pop (300) and toasts (400) so
+   those still layer on top. */
 #view-app.assistant-fronted {
   z-index: 150;
 }
