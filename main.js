@@ -56,6 +56,7 @@ const mcpWriteBridge = require('./lib/mcpWriteBridge');
 const infoReplySweep = require('./lib/infoReplySweep');
 const infoAnswerModel = require('./lib/infoAnswerModel');
 const vcardSweep = require('./lib/vcardSweep');
+const infoHandledSignature = require('./lib/infoHandledSignature');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const windowState = require('./lib/windowState');
@@ -1889,6 +1890,11 @@ ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
       },
     });
 
+    // Stamp each proposal with its STABLE per-field handled signatures (token + field + normalized
+    // value) so the desktop chrome's accept/dismiss + sweep filter compare the same strings — a merged
+    // re-sweep can't resurface an already-handled value. Additive: the app-view payload ignores it.
+    for (const p of proposals) p.fieldSignatures = infoHandledSignature.proposalFieldSignatures(p);
+
     // Deliver the proposals to the app-view review surface (toast → friend card). The IPC return is
     // kept for back-compat / the renderer's cadence trigger, but the app card is now the single
     // surface that reviews + applies.
@@ -1936,6 +1942,10 @@ ipcMain.handle('info-vcard-sweep', async (_event, opts = {}) => {
         else if (d.event === 'proposals') dlog(`[vcard] proposals with changed fields: ${d.count}`);
       },
     });
+
+    // Stamp per-field handled signatures (token-less here → the signature's token segment is empty)
+    // so the desktop chrome de-dupe stays stable across re-sweeps. Additive; the app payload ignores it.
+    for (const p of proposals) p.fieldSignatures = infoHandledSignature.proposalFieldSignatures(p);
 
     // Deliver token-less suggestions to the app-view review surface (identical shape to text-back, minus
     // the token — Accept applies them via the person-scoped repository seam).

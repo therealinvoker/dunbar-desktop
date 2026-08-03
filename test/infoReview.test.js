@@ -1,23 +1,29 @@
 'use strict';
 
 // Unit tests for renderer/infoReview.js — the PURE decision logic behind the desktop "Suggested
-// updates" review flow (Option A): signatures, handled-filtering + de-dupe, the field-/friend-aware
-// toast copy, and the show/hide decision (incl. the manual-dismiss latch). No DOM/IPC is exercised.
+// updates" review flow (Option A): PER-FIELD handled-filtering + de-dupe, the field-/friend-aware toast
+// copy, and the show/hide decision (incl. the manual-dismiss latch). No DOM/IPC is exercised.
+//
+// Proposals are stamped with the real main-side `fieldSignatures` map (via lib/infoHandledSignature)
+// so these tests exercise the ACTUAL production de-dupe path, including stability across the merged
+// proposal shape from 7bf1ed5.
 
 const test = require('node:test');
 const assert = require('node:assert');
 
 const {
-  proposalSignature,
+  fieldSignatureOf,
+  proposalHandledSignatures,
   pendingReviewProposals,
   proposalsKey,
   reviewToastCopy,
   computeReviewToast,
 } = require('../renderer/infoReview');
+const { proposalFieldSignatures } = require('../lib/infoHandledSignature');
 
-/** A text-back proposal (has a token) for `personId`, filling `fields` with `answers`. */
+/** A text-back proposal (has a token) with main's per-field signatures stamped, like the real sweep. */
 function proposal(over = {}) {
-  return {
+  const base = {
     token: 't1',
     personId: 'p1',
     fields: ['mailing_address'],
@@ -25,35 +31,84 @@ function proposal(over = {}) {
     reply: { handle: '+14155550100' },
     ...over,
   };
+  base.fieldSignatures = proposalFieldSignatures(base);
+  return base;
 }
 
-test('proposalSignature is stable per token + value and changes with the value', () => {
-  const a = proposalSignature(proposal());
-  const same = proposalSignature(proposal());
-  const changed = proposalSignature(proposal({ answers: { mailing_address: '2 Other Rd' } }));
-
-  assert.equal(a, same);
-  assert.notEqual(a, changed);
-});
-
-test('proposalSignature normalizes birthday objects', () => {
-  const sig = proposalSignature(
-    proposal({ fields: ['birthday'], answers: { birthday: { month: 3, day: 4, year: 1990 } } }),
+test('fieldSignatureOf prefers the stamped map, falls back when absent', () => {
+  const p = proposal();
+  const stamped = fieldSignatureOf(p, 'mailing_address');
+  const bare = fieldSignatureOf(
+    { token: 't1', fields: ['mailing_address'], answers: { mailing_address: 'x' } },
+    'mailing_address',
   );
 
-  assert.match(sig, /birthday=3\/4\/1990/);
+  assert.equal(stamped, p.fieldSignatures.mailing_address);
+  assert.match(bare, /^t1::mailing_address=/); // degraded fallback still keyed on token+field+value
 });
 
-test('pendingReviewProposals drops handled + de-dupes by signature', () => {
+test('pendingReviewProposals drops a handled FIELD and de-dupes by per-field signature', () => {
   const p = proposal();
   const dup = proposal();
-  const handled = proposal({ token: 't2', answers: { mailing_address: 'handled value' } });
-  const dismissed = new Set([proposalSignature(handled)]);
+  const dismissed = new Set(Object.values(p.fieldSignatures));
 
-  const pending = pendingReviewProposals([p, dup, handled], { dismissed });
+  const pending = pendingReviewProposals([p, dup], { dismissed });
+
+  assert.equal(pending.length, 0); // both share the one (handled) field signature
+});
+
+test('merged re-sweep: an accepted field stays hidden while a NEW field in the same proposal surfaces', () => {
+  // The user accepted just the address (pre-merge single-field proposal).
+  const accepted = proposal();
+  const dismissed = new Set(Object.values(accepted.fieldSignatures));
+
+  // 7bf1ed5 merged shape: the same request now unions in a birthday, and the address was re-extracted
+  // with different punctuation/casing — its signature must still match the accepted one.
+  const merged = proposal({
+    fields: ['mailing_address', 'birthday'],
+    answers: { mailing_address: '1 new rd reno nv 89501', birthday: { month: 3, day: 4 } },
+  });
+
+  const pending = pendingReviewProposals([merged], { dismissed });
 
   assert.equal(pending.length, 1);
-  assert.equal(pending[0], p);
+  assert.deepEqual(pending[0].fields, ['birthday'], 'only the new field survives');
+  assert.equal(pending[0].answers.mailing_address, undefined, 'the accepted field is dropped');
+  assert.equal(pending[0].answers.birthday.day, 4);
+  assert.equal(pending[0].personId, 'p1', 'reduced clone keeps identity/context');
+});
+
+test('accept-then-resweep: the same proposal is not shown again', () => {
+  const p = proposal({ name: 'Sam' });
+  const dismissed = new Set(proposalHandledSignatures(p)); // Accept remembers these
+
+  const decision = computeReviewToast([proposal({ name: 'Sam' })], { dismissed });
+
+  assert.equal(decision.cleared, true);
+  assert.equal(decision.show, false);
+  assert.equal(decision.pending.length, 0);
+});
+
+test('dismiss-then-resweep: a dismissed value is not shown again', () => {
+  const p = proposal({ name: 'Sam' });
+  const dismissed = new Set(proposalHandledSignatures(p)); // Dismiss remembers the same per-field sigs
+
+  const decision = computeReviewToast([proposal({ name: 'Sam' })], { dismissed });
+
+  assert.equal(decision.cleared, true);
+  assert.equal(decision.show, false);
+});
+
+test('a NEW/corrected value for a handled field still surfaces', () => {
+  const v1 = proposal({ answers: { mailing_address: '1 New Rd' } });
+  const dismissed = new Set(Object.values(v1.fieldSignatures));
+
+  const v2 = proposal({ answers: { mailing_address: '2 Corrected Ave' } });
+  const decision = computeReviewToast([v2], { dismissed });
+
+  assert.equal(decision.show, true);
+  assert.equal(decision.pending.length, 1);
+  assert.equal(decision.pending[0].answers.mailing_address, '2 Corrected Ave');
 });
 
 test('reviewToastCopy: one friend, one field → field-aware title', () => {
@@ -95,20 +150,9 @@ test('computeReviewToast shows when proposals are pending', () => {
   assert.equal(decision.title, 'Address update from Sam');
 });
 
-test('computeReviewToast clears when nothing is pending (all handled)', () => {
-  const p = proposal();
-  const dismissed = new Set([proposalSignature(p)]);
-
-  const decision = computeReviewToast([p], { dismissed });
-
-  assert.equal(decision.cleared, true);
-  assert.equal(decision.show, false);
-  assert.equal(decision.pending.length, 0);
-});
-
-test('computeReviewToast suppresses a manually-dismissed set but re-shows a new one', () => {
+test('computeReviewToast suppresses a manually-dismissed set but re-shows a grown one', () => {
   const first = [proposal({ name: 'Sam' })];
-  const firstKey = proposalsKey(pendingReviewProposals(first), proposalSignature);
+  const firstKey = proposalsKey(pendingReviewProposals(first));
 
   const suppressed = computeReviewToast(first, { suppressedKey: firstKey });
   assert.equal(suppressed.show, false, 'same set stays dismissed');

@@ -2975,23 +2975,13 @@ function saveTextbackDismissed(set) {
   }
 }
 
-/** Mark a proposal's exact value as handled (dismissed or applied) so it won't resurface. */
+/** Mark a proposal's handled FIELDS (dismissed or applied) so those values never resurface. Records a
+ *  PER-FIELD signature (token + field + normalized value, stamped by main), so a later merged re-sweep
+ *  that unions in a new field can't change the accepted/dismissed field's signature and resurface it. */
 function rememberTextbackHandled(proposal) {
   const set = loadTextbackDismissed();
-  set.add(textbackProposalSignature(proposal));
+  for (const sig of window.DunbarInfoReview.proposalHandledSignatures(proposal)) set.add(sig);
   saveTextbackDismissed(set);
-}
-
-/** Serialize one answer value stably for the dedupe signature. Delegates to the shared pure module
- *  (renderer/infoReview.js) so the renderer, the toast decision, and the tests share ONE impl. */
-function serializeTextbackAnswer(field, value) {
-  return window.DunbarInfoReview.serializeAnswer(field, value);
-}
-
-/** A stable signature keyed on the token + the exact extracted value(s): a NEW value resurfaces, the
- *  SAME dismissed/applied value does not. Delegates to the shared pure module. */
-function textbackProposalSignature(proposal) {
-  return window.DunbarInfoReview.proposalSignature(proposal);
 }
 
 /** The friend's display label: the enriched `name` (resolved from the desktop mirror at sweep time),
@@ -3103,7 +3093,6 @@ function applyInfoReviewProposals(proposals) {
   const decision = window.DunbarInfoReview.computeReviewToast(proposals, {
     dismissed: loadTextbackDismissed(),
     suppressedKey: reviewToastSuppressedKey,
-    signatureOf: textbackProposalSignature,
   });
   if (decision.cleared) {
     hideInfoTextback();

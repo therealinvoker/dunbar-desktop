@@ -3,10 +3,15 @@
 // The sweep (main `info-textback-sweep` + `info-vcard-sweep`) yields proposals — a friend + the
 // field(s) they shared (texted-back answer OR a shared vCard). This module owns the SIDE-EFFECT-FREE
 // parts of surfacing them in the desktop chrome:
-//   - a STABLE per-proposal signature (token + exact value[s]) so a handled value never resurfaces,
-//   - filtering out already-handled proposals + de-duping,
+//   - PER-FIELD handled filtering (so an accepted/dismissed value never resurfaces) + de-duping,
 //   - the field-/friend-aware COPY for the persistent review toast, and
 //   - the show/hide DECISION (incl. the manual-dismiss latch so ✕ sticks for the same pending set).
+//
+// Handled signatures are STABLE PER FIELD (token + field + normalized value). Main computes them with
+// the real `normalizeForGrounding` (lib/infoHandledSignature.js) and stamps each proposal's
+// `fieldSignatures` map; this module reads those strings so a MERGED re-sweep (union of fields, a new
+// `reply`, or a formatting-only re-extraction) can't change a field's signature and resurface it. When
+// the map is absent (defensive; main always stamps it) it degrades to a trimmed/lowercased fallback.
 //
 // It is intentionally free of DOM/IPC so it can be unit-tested under `node --test`. renderer.js wires
 // these results to `showToast` / the `#assistant-textback` list; this file decides WHAT to show.
@@ -26,7 +31,9 @@
     phone: 'phone number',
   };
 
-  /** Serialize one answer value stably for the dedupe signature (birthday → "m/d[/y]"). */
+  /** Degraded fallback serialization for a field value, used ONLY when a proposal arrives without its
+   *  main-computed `fieldSignatures` map. Main normally stamps the stable (normalizeForGrounding)
+   *  signature; this keeps de-dupe working (not resurfacing everything) if that map is ever missing. */
   function serializeAnswer(field, value) {
     if (field === 'birthday' && value && typeof value === 'object') {
       return `${value.month}/${value.day}${value.year != null ? `/${value.year}` : ''}`;
@@ -35,17 +42,22 @@
   }
 
   /**
-   * A stable signature keyed on the request token + the exact extracted value(s): a NEW value
-   * resurfaces, the SAME dismissed/applied value does not. vCard proposals have no token → the token
-   * segment is empty, which is fine (the value segment still disambiguates).
+   * The STABLE handled signature for ONE field of a proposal. Prefers the main-stamped
+   * `proposal.fieldSignatures[field]` (token + field + normalizeForGrounding(value)); falls back to a
+   * token+field+trimmed-value string only when that map is absent.
    */
-  function proposalSignature(proposal) {
+  function fieldSignatureOf(proposal, field) {
+    const map = proposal && proposal.fieldSignatures;
+    if (map && typeof map === 'object' && typeof map[field] === 'string' && map[field]) return map[field];
     const token = String((proposal && proposal.token) || '');
-    const answers = (proposal && proposal.answers) || {};
-    const parts = Object.keys(answers)
-      .sort()
-      .map((k) => `${k}=${serializeAnswer(k, answers[k])}`);
-    return `${token}::${parts.join(';')}`;
+    const value = proposal && proposal.answers ? proposal.answers[field] : null;
+    return `${token}::${field}=${serializeAnswer(field, value)}`;
+  }
+
+  /** Every per-field handled signature carried by a proposal (one per field with a value). */
+  function proposalHandledSignatures(proposal) {
+    const fields = Array.isArray(proposal && proposal.fields) ? proposal.fields : [];
+    return fields.map((f) => fieldSignatureOf(proposal, f));
   }
 
   /** Join a list into "a", "a and b", or "a, b and c". */
@@ -85,34 +97,56 @@
   }
 
   /**
-   * Drop falsy + already-handled proposals and de-dupe by signature, so the list + toast reflect only
-   * genuinely-pending suggestions.
+   * Filter proposals to only genuinely-unresolved FIELDS: drop any field whose handled signature is in
+   * the dismissed/applied set (or already seen this pass), and drop a proposal entirely once no fields
+   * remain. A proposal that keeps only SOME fields is returned as a reduced clone (only the surviving
+   * field(s) + their answers/signatures), so a merged proposal with one handled + one new field shows
+   * ONLY the new field. This is what makes an already accepted/dismissed value never resurface while a
+   * genuinely new/corrected value still does.
    * @param {Array} proposals
-   * @param {{ dismissed?: Set<string>, signatureOf?: (p:any)=>string }} [opts]
+   * @param {{ dismissed?: Set<string>|string[] }} [opts]
    */
   function pendingReviewProposals(proposals, opts) {
     const options = opts || {};
-    const signatureOf = typeof options.signatureOf === 'function' ? options.signatureOf : proposalSignature;
     const dismissed = options.dismissed instanceof Set ? options.dismissed : new Set(options.dismissed || []);
     const seen = new Set();
     const out = [];
     for (const p of Array.isArray(proposals) ? proposals : []) {
       if (!p) continue;
-      const sig = signatureOf(p);
-      if (dismissed.has(sig) || seen.has(sig)) continue;
-      seen.add(sig);
-      out.push(p);
+      const fields = Array.isArray(p.fields) ? p.fields : [];
+      const surviving = [];
+      for (const f of fields) {
+        const sig = fieldSignatureOf(p, f);
+        if (dismissed.has(sig) || seen.has(sig)) continue;
+        seen.add(sig);
+        surviving.push(f);
+      }
+      if (!surviving.length) continue;
+      if (surviving.length === fields.length) {
+        out.push(p);
+        continue;
+      }
+      // Reduced clone: keep only the surviving field(s) so the row/toast reflect the new value(s) only.
+      const answers = {};
+      const fieldSignatures = {};
+      for (const f of surviving) {
+        if (p.answers && f in p.answers) answers[f] = p.answers[f];
+        if (p.fieldSignatures && p.fieldSignatures[f]) fieldSignatures[f] = p.fieldSignatures[f];
+      }
+      out.push({ ...p, fields: surviving, answers, fieldSignatures });
     }
     return out;
   }
 
-  /** A stable key for a SET of pending proposals (for the manual-dismiss latch). */
-  function proposalsKey(proposals, signatureOf) {
-    const sigOf = typeof signatureOf === 'function' ? signatureOf : proposalSignature;
-    return (Array.isArray(proposals) ? proposals : [])
-      .map(sigOf)
-      .sort()
-      .join('|');
+  /** A stable key for a SET of pending proposals (for the manual-dismiss latch): the sorted union of
+   *  every surviving field's handled signature. Adding a NEW field/value changes the key (so a new
+   *  suggestion re-raises a dismissed toast); resolving fields shrinks it. */
+  function proposalsKey(proposals) {
+    const sigs = [];
+    for (const p of Array.isArray(proposals) ? proposals : []) {
+      for (const s of proposalHandledSignatures(p)) sigs.push(s);
+    }
+    return sigs.sort().join('|');
   }
 
   /**
@@ -158,12 +192,11 @@
    */
   function computeReviewToast(proposals, opts) {
     const options = opts || {};
-    const signatureOf = typeof options.signatureOf === 'function' ? options.signatureOf : proposalSignature;
-    const pending = pendingReviewProposals(proposals, { dismissed: options.dismissed, signatureOf });
+    const pending = pendingReviewProposals(proposals, { dismissed: options.dismissed });
     if (!pending.length) {
       return { show: false, cleared: true, key: '', title: '', body: '', pending };
     }
-    const key = proposalsKey(pending, signatureOf);
+    const key = proposalsKey(pending);
     const copy = reviewToastCopy(pending);
     const suppressed = Boolean(options.suppressedKey) && options.suppressedKey === key;
     return { show: !suppressed, cleared: false, key, title: copy.title, body: copy.body, pending };
@@ -172,7 +205,8 @@
   return {
     INFO_FIELD_NOUN,
     serializeAnswer,
-    proposalSignature,
+    fieldSignatureOf,
+    proposalHandledSignatures,
     joinList,
     fieldNouns,
     fieldsPhrase,
