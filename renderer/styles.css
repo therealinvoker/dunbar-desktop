@@ -2379,6 +2379,9 @@ body {
   align-items: center;
   gap: var(--space-sm);
   flex: 0 0 auto;
+  /* The item is `align-items: flex-start` (so the avatar hugs the first line); center the actions
+     against the full two-line body height instead of pinning them to the top. */
+  align-self: center;
 }
 
 .assistant-textback-dismiss {
