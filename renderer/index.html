@@ -526,16 +526,48 @@
                    the button so assistive tech announces WHY it's disabled. -->
               <section class="panel">
                 <div class="assistant-actions">
-                  <button id="assistant-discover" class="btn primary" type="button" disabled
-                          aria-describedby="assistant-discover-hint">
-                    Discover relationships
-                  </button>
-                  <button id="assistant-request-info" class="btn secondary" type="button"
-                          aria-label="Request information">
-                    Request information…
-                  </button>
+                  <!-- Search entry: a descriptive label above the (gated) primary action. The button
+                       keeps id="assistant-discover", its disabled gating (Apple Intelligence + Full Disk
+                       Access) and its handler/job wiring — only the visible label + aria-label changed to
+                       "Search". aria-describedby still ties the gating hint AND the description to the
+                       button so assistive tech announces both what it does and (when disabled) why. -->
+                  <div class="assistant-action">
+                    <p class="assistant-action-desc" id="assistant-discover-desc">
+                      Search Messages and WhatsApp for Birthdays and Family relationships
+                    </p>
+                    <button id="assistant-discover" class="btn primary" type="button" disabled
+                            aria-label="Search"
+                            aria-describedby="assistant-discover-desc assistant-discover-hint">
+                      Search
+                    </button>
+                    <span id="assistant-discover-hint" class="hint"></span>
+                  </div>
+                  <!-- Assistant Request entry: the request-info affordance. Keeps id="assistant-request-info"
+                       and its openAssistantRequestInfo() click handler. Presented as the AssistantSparkle
+                       glyph (the SAME 4-point-star SVG the left-rail "Assistant" nav item uses) + the label
+                       "Assistant Request" with a trailing chevron to signal it opens a drawer. -->
+                  <div class="assistant-action">
+                    <p class="assistant-action-desc" id="assistant-request-info-desc">
+                      Request information…
+                    </p>
+                    <button id="assistant-request-info" class="btn secondary assistant-request-btn" type="button"
+                            aria-label="Assistant Request"
+                            aria-describedby="assistant-request-info-desc">
+                      <svg class="assistant-request-sparkle" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+                        <path
+                          d="M10 2.2l1.8 4.1 4.1 1.8-4.1 1.8L10 14l-1.8-4.1L4.1 8.1l4.1-1.8L10 2.2z"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.5"
+                          stroke-linejoin="round"
+                        />
+                        <circle cx="15.6" cy="14.6" r="1.5" fill="currentColor" />
+                      </svg>
+                      <span class="assistant-request-label">Assistant Request</span>
+                      <span class="assistant-request-chevron" aria-hidden="true">›</span>
+                    </button>
+                  </div>
                 </div>
-                <span id="assistant-discover-hint" class="hint"></span>
               </section>
 
               <!-- Discover results (WS-E). Hidden until a job starts. Shows a determinate progress

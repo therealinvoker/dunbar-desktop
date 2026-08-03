@@ -1905,17 +1905,72 @@ body {
   color: var(--c-muted);
 }
 
-/* Action row: Discover (primary, gated) beside Request information (secondary). */
+/* Actions: a clean VERTICAL list of labeled entries (a description line + its control), not two bare
+   buttons in a row. `align-items: flex-start` keeps the single-button variants of this container
+   (Cancel / Start over in the results panels below) at their natural width, left-aligned — visually
+   unchanged from the old row layout — while the multi-part `.assistant-action` blocks stretch to the
+   panel width via `align-self: stretch`. */
 .assistant-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-md);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-lg);
 }
 
+/* One labeled entry: the descriptive line stacked above its control. */
+.assistant-action {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+
+/* Descriptive label above each control — reads as body copy, not a heading. */
+.assistant-action-desc {
+  margin: 0;
+  color: var(--c-ink);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+/* The "Assistant Request" control reads as a full-width list row that opens a drawer: the sparkle
+   glyph + label sit at the left and the chevron is pushed to the far right (margin-left:auto). */
+.assistant-request-btn {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  text-align: left;
+}
+
+.assistant-request-sparkle {
+  flex: 0 0 auto;
+  color: var(--c-accent);
+}
+
+.assistant-request-label {
+  flex: 1 1 auto;
+}
+
+.assistant-request-chevron {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--c-muted);
+}
+
+/* Gating reason under the Search button. It now sits inside the `.assistant-action` flex column, which
+   already supplies the vertical rhythm (gap), so it carries no extra top margin; when the prereqs are
+   met renderer.js clears its text, and `:empty` drops it from the flow so no phantom gap remains. */
 #assistant-discover-hint {
   display: block;
-  margin-top: var(--space-sm);
+  margin-top: 0;
+}
+
+#assistant-discover-hint:empty {
+  display: none;
 }
 
 /* ── Discover results: progress + review list (WS-E) ─────────────────────────────────────────── */
