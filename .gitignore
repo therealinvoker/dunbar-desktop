@@ -13,3 +13,7 @@ native/mlx-runner/.build/
 native/mlx-runner/dist/
 # xcodebuild scratch created for the SwiftPM package (schemes/config); not source.
 native/mlx-runner/.swiftpm/
+# Local secrets — Apple notarization creds (APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID)
+# sourced by `npm run dist:mac`. NEVER commit these.
+.env
+.env.*
