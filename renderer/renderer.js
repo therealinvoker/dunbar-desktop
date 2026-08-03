@@ -237,7 +237,6 @@ const els = {
   assistantTextback: document.getElementById('assistant-textback'),
   assistantTextbackSummary: document.getElementById('assistant-textback-summary'),
   assistantTextbackList: document.getElementById('assistant-textback-list'),
-  assistantTextbackDismissAll: document.getElementById('assistant-textback-dismiss-all'),
   assistantNavtab: document.querySelector('.navtab[data-view="assistant"]'),
 };
 
@@ -2909,8 +2908,8 @@ async function startAssistantDiscover() {
 // repository seam as the website poll) or DISMISS it. It runs ONLY on an existing cadence (the Discover
 // run + Assistant view open), never on its own timer, and shows ONLY when Path 2 is available
 // (Full Disk Access + an on-device model, per app-capabilities — the chrome-renderer equivalent of the
-// app-view's window.__dunbarCapabilities) AND the user hasn't chosen "Don't ask again". Only the
-// extracted value is ever shown — never the raw reply text.
+// app-view's window.__dunbarCapabilities). Only the extracted value is ever shown — never the raw
+// reply text.
 
 const INFO_MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -2931,29 +2930,10 @@ const INFO_FIELD_PILL = {
   phone: 'Phone',
 };
 
-// "Don't ask again" (global) + per-value dismissals persist in the STABLE Electron chrome origin's
-// localStorage (durable here, unlike the ephemeral app <webview>) — same store the Assistant accordion
-// uses. A dismissed/applied value's signature is remembered so it never resurfaces on a later sweep.
-const TEXTBACK_DONT_ASK_KEY = 'dunbar.textbackDontAsk';
+// Per-value dismissals persist in the STABLE Electron chrome origin's localStorage (durable here,
+// unlike the ephemeral app <webview>) — same store the Assistant accordion uses. A dismissed/applied
+// value's signature is remembered so it never resurfaces on a later sweep.
 const TEXTBACK_DISMISSED_KEY = 'dunbar.textbackDismissed';
-
-/** Whether the user chose "Don't ask again" for texted-back answers (best-effort read). */
-function textbackDontAsk() {
-  try {
-    return window.localStorage.getItem(TEXTBACK_DONT_ASK_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-/** Persist the "Don't ask again" choice (best-effort). */
-function setTextbackDontAsk(on) {
-  try {
-    window.localStorage.setItem(TEXTBACK_DONT_ASK_KEY, String(Boolean(on)));
-  } catch {
-    /* persistence is best-effort; the hidden panel is still correct this session */
-  }
-}
 
 /** The set of dismissed/applied proposal signatures (so a handled value never resurfaces). */
 function loadTextbackDismissed() {
@@ -3035,7 +3015,7 @@ function updateTextbackSummary() {
     : `${n} friends shared updated info. Open each to review and accept the ones that look right.`;
 }
 
-/** Hide + empty the review card (gate miss, all handled, or "Don't ask again"). */
+/** Hide + empty the review card (gate miss or all handled). */
 function hideInfoTextback() {
   if (els.assistantTextback) els.assistantTextback.hidden = true;
   if (els.assistantTextbackList) els.assistantTextbackList.replaceChildren();
@@ -3127,17 +3107,11 @@ function applyInfoReviewProposals(proposals) {
  * list above "Discover relationships". Main STILL pushes the same proposals into the app view (so the
  * friend-card "Suggested updates" section — reached by clicking a row — remains the per-field
  * Accept/Reject surface); here we additionally consume the sweeps' RETURN so the chrome owns the
- * toast + list. Gating order:
- *   1. "Don't ask again" set             → clear the surface, do nothing.
- *   2. capabilities (FDA + LLM + switch) → do nothing if missing (mirrors __dunbarCapabilities).
- * Never throws — any failure is swallowed (main also independently gates + delivers to the app).
+ * toast + list. Gating: capabilities (FDA + LLM + switch) → do nothing if missing (mirrors
+ * __dunbarCapabilities). Never throws — any failure is swallowed (main also independently gates +
+ * delivers to the app).
  */
 async function runInfoTextbackSweep(trigger = 'unknown') {
-  if (textbackDontAsk()) {
-    hideInfoTextback();
-    dismissToast(REVIEW_TOAST_KEY);
-    return;
-  }
   // Path-2 gate: Full Disk Access + an available on-device model (+ the master switch). This is the
   // chrome-renderer counterpart of the app-view's window.__dunbarCapabilities (same app-capabilities IPC).
   let caps = null;
@@ -4244,7 +4218,7 @@ renderSectionFromCache();
     ensureAssistantProgressSub();
     window.dunbar.assistantJobState().then(renderAssistantJob).catch(() => {});
     // Surface any texted-back answers on the SAME view-open cadence as the prereq re-probe (no new
-    // timer). It self-gates on Path-2 capabilities + the "Don't ask again" preference.
+    // timer). It self-gates on Path-2 capabilities.
     runInfoTextbackSweep('assistant-open');
   }
   function closeAssistant() {
@@ -4305,19 +4279,6 @@ renderSectionFromCache();
   };
   if (els.assistantClearScan) els.assistantClearScan.addEventListener('click', clearAssistantScan);
   if (els.assistantErrorClear) els.assistantErrorClear.addEventListener('click', clearAssistantScan);
-  // Text-back "Don't ask again": persist the opt-out and hide the card for good on this Mac. Confirm
-  // with a calm toast so the choice reads as taken (there's no re-enable affordance in the chrome).
-  if (els.assistantTextbackDismissAll) {
-    els.assistantTextbackDismissAll.addEventListener('click', () => {
-      setTextbackDontAsk(true);
-      hideInfoTextback();
-      showToast({
-        key: 'assistant',
-        title: 'Won’t ask again',
-        body: 'Dunbar won’t surface texted-back answers here again on this Mac.',
-      });
-    });
-  }
   // Subscribe to background job progress so the view updates live even while it's open.
   ensureAssistantProgressSub();
 

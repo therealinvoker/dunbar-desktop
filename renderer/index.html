@@ -507,10 +507,9 @@
                    row's own Accept applies the value in place, Dismiss drops it. Populated by
                    runInfoTextbackSweep() on the EXISTING Discover-run / view-open cadence (no new
                    timer) and mirrored by a persistent bottom-right review toast. Hidden unless Path 2 is
-                   available (FDA + on-device model per app-capabilities) AND the user hasn't chosen
-                   "Don't ask again". The list is a labelled group; the summary is a polite live region.
-                   chat.db access is read-only (guaranteed in main). "Don't ask again" hides it for good
-                   on this Mac. -->
+                   available (FDA + on-device model per app-capabilities). The list is a labelled group;
+                   the summary is a polite live region. chat.db access is read-only (guaranteed in
+                   main). -->
               <section class="panel assistant-textback" id="assistant-textback" hidden>
                 <h2 id="assistant-textback-heading">Suggested updates</h2>
                 <p class="panel-intro" id="assistant-textback-summary" role="status" aria-live="polite"></p>
@@ -520,11 +519,6 @@
                   role="group"
                   aria-labelledby="assistant-textback-heading"
                 ></div>
-                <div class="assistant-actions">
-                  <button id="assistant-textback-dismiss-all" class="btn small secondary" type="button">
-                    Don’t ask again
-                  </button>
-                </div>
               </section>
 
               <!-- Actions. Discover is DISABLED until both requirements are met (Apple Intelligence
