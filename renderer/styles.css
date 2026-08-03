@@ -1978,10 +1978,27 @@ body {
   line-height: 1.4;
 }
 
-/* The "Assistant Request" control reads as a full-width list row that opens a drawer: the sparkle
-   glyph + label sit at the left and the chevron is pushed to the far right (margin-left:auto). */
+/* The two lead action cards (Search + Assistant Request) sit SIDE BY SIDE as equal-width columns
+   rather than stacked. The row carries the panel bottom-rhythm; the panels drop their own margin so
+   the gap between them stays even, and `min-width: 0` lets the long Search copy wrap instead of
+   forcing the columns unequal. */
+.assistant-action-cards {
+  display: flex;
+  gap: var(--space-lg);
+  align-items: stretch;
+  margin-bottom: var(--space-lg);
+}
+
+.assistant-action-cards > .panel {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+/* The "Assistant Request" control opens a drawer: the sparkle glyph + label + a trailing chevron.
+   Sized to its content and left-aligned within the card (like the Search button) rather than
+   stretched to the full card width. */
 .assistant-request-btn {
-  align-self: stretch;
   display: flex;
   align-items: center;
   gap: var(--space-sm);
@@ -1994,12 +2011,11 @@ body {
 }
 
 .assistant-request-label {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
 }
 
 .assistant-request-chevron {
   flex: 0 0 auto;
-  margin-left: auto;
   font-size: 20px;
   line-height: 1;
   color: var(--c-muted);
