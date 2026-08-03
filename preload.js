@@ -155,7 +155,8 @@ contextBridge.exposeInMainWorld('dunbar', {
    * { ok, proposals:[{ token, personId, fields, answers, reply }] } or { ok:false, reason|error,
    * proposals:[] }. Gated in main on FDA + provider + the master switch. Never rejects.
    */
-  infoTextbackSweep: (trigger) => ipcRenderer.invoke('info-textback-sweep', { trigger }),
+  infoTextbackSweep: (opts) =>
+    ipcRenderer.invoke('info-textback-sweep', typeof opts === 'string' ? { trigger: opts } : opts || {}),
 
   /**
    * Share-My-Info (vCard): scan chat.db READ-ONLY for shared contact-card attachments a friend sent,
@@ -164,7 +165,8 @@ contextBridge.exposeInMainWorld('dunbar', {
    * is structured). Returns { ok, proposals:[{ personId, fields, answers, reply }] } | { ok:false,
    * reason|error, proposals:[] }. Never rejects.
    */
-  infoVcardSweep: (trigger) => ipcRenderer.invoke('info-vcard-sweep', { trigger }),
+  infoVcardSweep: (opts) =>
+    ipcRenderer.invoke('info-vcard-sweep', typeof opts === 'string' ? { trigger: opts } : opts || {}),
 
   /**
    * Text-back (WS-F): apply ONE reviewed proposal (the one-tap accept) through the SAME repository seam

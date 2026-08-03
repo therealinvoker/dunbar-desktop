@@ -141,6 +141,16 @@ test('reviewToastCopy: several friends → count-aware title (no stacking)', () 
   assert.match(copy.body, /2 friends/);
 });
 
+test('reviewToastCopy: several proposals for the SAME friend count as ONE friend (distinct people)', () => {
+  const copy = reviewToastCopy([
+    proposal({ token: 't1', personId: 'p1', name: 'Sam', fields: ['mailing_address'], answers: { mailing_address: '1 New Rd' } }),
+    proposal({ token: 't2', personId: 'p1', name: 'Sam', fields: ['email'], answers: { email: 'sam@x.com' } }),
+  ]);
+
+  assert.equal(copy.title, 'Updated info from Sam', 'one friend, not "2 suggested updates"');
+  assert.match(copy.body, /address and email/);
+});
+
 test('computeReviewToast shows when proposals are pending', () => {
   const decision = computeReviewToast([proposal({ name: 'Sam' })]);
 

@@ -3151,10 +3151,14 @@ async function runInfoTextbackSweep(trigger = 'unknown') {
 
   const collected = [];
 
+  // Thread the persisted accept/dismiss signatures into the sweep so main can filter the app-view
+  // payload (not just the chrome list) — the app card must respect a desktop-side accept/dismiss too.
+  const dismissed = [...loadTextbackDismissed()];
+
   // Share-My-Info (vCard) sweep: a shared contact card is STRUCTURED, so it runs with NO LLM. Its
   // RETURN carries the token-less proposals (changed fields) — collect them for the chrome review list.
   try {
-    const res = await window.dunbar.infoVcardSweep(trigger);
+    const res = await window.dunbar.infoVcardSweep({ trigger, dismissed });
     if (res && res.ok && Array.isArray(res.proposals)) collected.push(...res.proposals);
   } catch {
     /* best-effort — a renderer-side hiccup just means fewer rows this pass */
@@ -3164,7 +3168,7 @@ async function runInfoTextbackSweep(trigger = 'unknown') {
   // carries the tokened proposals (answers to pending requests).
   if (caps.llm) {
     try {
-      const res = await window.dunbar.infoTextbackSweep(trigger);
+      const res = await window.dunbar.infoTextbackSweep({ trigger, dismissed });
       if (res && res.ok && Array.isArray(res.proposals)) collected.push(...res.proposals);
     } catch {
       /* best-effort */

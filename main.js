@@ -57,6 +57,7 @@ const infoReplySweep = require('./lib/infoReplySweep');
 const infoAnswerModel = require('./lib/infoAnswerModel');
 const vcardSweep = require('./lib/vcardSweep');
 const infoHandledSignature = require('./lib/infoHandledSignature');
+const { filterProposalsForReview } = require('./lib/infoProposalFilter');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const windowState = require('./lib/windowState');
@@ -1804,6 +1805,46 @@ async function pushInfoSuggestionsToApp(proposals) {
   }
 }
 
+/**
+ * personId → the person's CURRENT info fields, keyed by PROPOSAL field name, read from the desktop
+ * mirror (the same source the vCard sweep uses for its changed-only proposals). Lets the sweep filter
+ * drop a proposal whose value already equals what's stored (a no-op). Best-effort: an empty map just
+ * means no no-op filtering this pass.
+ */
+function currentInfoFieldsByPerson() {
+  const map = new Map();
+  try {
+    for (const person of appdb.listPeopleForVcardMatch()) {
+      const c = person.current || {};
+      map.set(person.personId, {
+        mailing_address: c.mailingAddress || '',
+        email: c.email || '',
+        phone: c.phone || '',
+        birthday: c.birthday || null,
+      });
+    }
+  } catch {
+    /* best-effort */
+  }
+  return map;
+}
+
+/**
+ * Stamp per-field handled signatures, then run the SOURCE-OF-TRUTH filter (drop no-ops + already
+ * handled/dismissed fields + cross-token duplicates) so BOTH review surfaces — the desktop chrome
+ * toast/list AND the app-view friend card — are derived from the SAME actionable set and can never
+ * disagree. `opts.dismissed` is the renderer's persisted accept/dismiss signature set, threaded through
+ * the sweep so the app payload respects a desktop-side accept/dismiss too.
+ */
+function prepareReviewProposals(proposals, opts) {
+  const list = Array.isArray(proposals) ? proposals : [];
+  for (const p of list) p.fieldSignatures = infoHandledSignature.proposalFieldSignatures(p);
+  return filterProposalsForReview(list, {
+    currentByPerson: currentInfoFieldsByPerson(),
+    dismissed: Array.isArray(opts && opts.dismissed) ? opts.dismissed : [],
+  });
+}
+
 ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
   const trigger = opts && typeof opts.trigger === 'string' && opts.trigger ? opts.trigger : 'unknown';
   dlog(`[textback] sweep invoked (trigger=${trigger})`);
@@ -1890,17 +1931,16 @@ ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
       },
     });
 
-    // Stamp each proposal with its STABLE per-field handled signatures (token + field + normalized
-    // value) so the desktop chrome's accept/dismiss + sweep filter compare the same strings — a merged
-    // re-sweep can't resurface an already-handled value. Additive: the app-view payload ignores it.
-    for (const p of proposals) p.fieldSignatures = infoHandledSignature.proposalFieldSignatures(p);
+    // Filter at the SOURCE (no-op + handled/dismissed + cross-token de-dup) so the app-view friend card
+    // and the desktop chrome list/toast get the SAME actionable set — the app payload is no longer the
+    // raw, unfiltered proposals (which had surfaced no-ops and same-address-twice duplicates).
+    const filtered = prepareReviewProposals(proposals, opts);
 
-    // Deliver the proposals to the app-view review surface (toast → friend card). The IPC return is
-    // kept for back-compat / the renderer's cadence trigger, but the app card is now the single
-    // surface that reviews + applies.
-    await pushInfoSuggestionsToApp(proposals);
-    dlog(`[textback] proposals pushed to app view: ${proposals.length}`);
-    return { ok: true, proposals };
+    // Deliver the FILTERED proposals to the app-view review surface (toast → friend card). The IPC
+    // return carries the same filtered set for the chrome list, so the two surfaces can't disagree.
+    await pushInfoSuggestionsToApp(filtered);
+    dlog(`[textback] proposals pushed to app view: ${filtered.length} (of ${proposals.length} swept)`);
+    return { ok: true, proposals: filtered };
   } catch (err) {
     // Genuine error logging — NOT gated behind DUNBAR_DEBUG (only fires on an actual exception).
     console.log(`[textback] sweep error: ${describeError(err)}`);
@@ -1943,15 +1983,16 @@ ipcMain.handle('info-vcard-sweep', async (_event, opts = {}) => {
       },
     });
 
-    // Stamp per-field handled signatures (token-less here → the signature's token segment is empty)
-    // so the desktop chrome de-dupe stays stable across re-sweeps. Additive; the app payload ignores it.
-    for (const p of proposals) p.fieldSignatures = infoHandledSignature.proposalFieldSignatures(p);
+    // Same source-of-truth filter as the text-back path (no-op + handled/dismissed + cross-token
+    // de-dup). vCard already proposes only changed fields, but this also drops anything the user already
+    // accepted/dismissed and collapses duplicates, keeping the app card and chrome list in lockstep.
+    const filtered = prepareReviewProposals(proposals, opts);
 
     // Deliver token-less suggestions to the app-view review surface (identical shape to text-back, minus
     // the token — Accept applies them via the person-scoped repository seam).
-    await pushInfoSuggestionsToApp(proposals);
-    dlog(`[vcard] proposals pushed to app view: ${proposals.length}`);
-    return { ok: true, proposals };
+    await pushInfoSuggestionsToApp(filtered);
+    dlog(`[vcard] proposals pushed to app view: ${filtered.length} (of ${proposals.length} swept)`);
+    return { ok: true, proposals: filtered };
   } catch (err) {
     // Genuine error logging — NOT gated behind DUNBAR_DEBUG (only fires on an actual exception).
     console.log(`[vcard] sweep error: ${describeError(err)}`);
