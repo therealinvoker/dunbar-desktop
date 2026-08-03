@@ -538,10 +538,20 @@
                   <p class="assistant-action-desc" id="assistant-discover-desc">
                     Search Messages and WhatsApp for Birthdays and Family relationships
                   </p>
-                  <button id="assistant-discover" class="btn primary" type="button" disabled
-                          aria-label="Search"
+                  <button id="assistant-discover" class="btn primary assistant-request-btn" type="button" disabled
+                          aria-label="Assistant Search"
                           aria-describedby="assistant-discover-desc assistant-discover-hint">
-                    Search
+                    <svg class="assistant-search-sparkle" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+                      <path
+                        d="M10 2.2l1.8 4.1 4.1 1.8-4.1 1.8L10 14l-1.8-4.1L4.1 8.1l4.1-1.8L10 2.2z"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                        stroke-linejoin="round"
+                      />
+                      <circle cx="15.6" cy="14.6" r="1.5" fill="currentColor" />
+                    </svg>
+                    <span class="assistant-request-label">Assistant Search</span>
                   </button>
                   <span id="assistant-discover-hint" class="hint"></span>
                 </div>

@@ -1995,9 +1995,9 @@ body {
   margin-bottom: 0;
 }
 
-/* The "Assistant Request" control opens a drawer: the sparkle glyph + label + a trailing chevron.
-   Sized to its content and left-aligned within the card (like the Search button) rather than
-   stretched to the full card width. */
+/* Shared layout for the two lead CTAs (Assistant Search + Assistant Request): a leading sparkle glyph
+   + label (Assistant Request also carries a trailing chevron). Sized to its content and left-aligned
+   within the card rather than stretched to the full card width. */
 .assistant-request-btn {
   display: flex;
   align-items: center;
@@ -2008,6 +2008,13 @@ body {
 .assistant-request-sparkle {
   flex: 0 0 auto;
   color: var(--c-accent);
+}
+
+/* Assistant Search sits on the primary (accent-filled) button, so its sparkle inherits the button's
+   own foreground (white) via currentColor rather than the accent tint used on the secondary Request
+   button — an accent-on-accent glyph would vanish. */
+.assistant-search-sparkle {
+  flex: 0 0 auto;
 }
 
 .assistant-request-label {
