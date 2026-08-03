@@ -4335,7 +4335,14 @@ renderSectionFromCache();
   // (guest route satisfies `matchFn`), lift the webview above the Assistant overlay. Leaves the
   // Assistant view open (do NOT closeAssistant) so it stays the active context and the Assistant navtab
   // stays lit. A dismiss (route no longer matches, after we've seen it open) tears the fronting down.
-  function openAssistantFrontedRoute(route, matchFn) {
+  //
+  // `readyCheck` (optional) is an async predicate queried on the guest: when provided, the webview is
+  // lifted ONLY after BOTH `matchFn(path)` passes AND `readyCheck()` resolves true. The drawer-only
+  // /person-overlay uses this so we lift only after the guest has PAINTED its transparent background
+  // (double rAF → window.__dunbarOverlayReady) — lifting on the route match alone flashes one frame of
+  // the prior tab (Circles) through the still-opaque webview. Flows without a readyCheck (e.g.
+  // /request-info) lift on the route match exactly as before — no behavior change.
+  function openAssistantFrontedRoute(route, matchFn, readyCheck) {
     if (!appWebview || !appWebviewReady) return;
     assistantFrontActive = true;
     assistantFrontSeenOpen = false;
@@ -4349,12 +4356,27 @@ renderSectionFromCache();
       if (!assistantFrontActive || !appWebview || !appWebviewReady) return;
       appWebview
         .executeJavaScript('(window.__dunbarPathname || (location && location.pathname) || "")')
-        .then((path) => {
+        .then(async (path) => {
           if (!assistantFrontActive) return;
           const onRoute = typeof path === 'string' && typeof assistantFrontMatch === 'function' && assistantFrontMatch(path);
           if (onRoute) {
             // Drawer is mounted → lift the webview above the Assistant overlay so it shows over it.
             if (!assistantFrontSeenOpen) {
+              // Gate the lift on the optional readiness handshake so the webview stays occluded
+              // (occluded-by-chrome hides it) until the guest reports it has painted transparent —
+              // no readyCheck lifts immediately (prior behavior). A failing/throwing query just
+              // means "not ready yet"; keep polling and try again on the next tick.
+              if (typeof readyCheck === 'function') {
+                let ready = false;
+                try {
+                  ready = await readyCheck();
+                } catch {
+                  ready = false;
+                }
+                // Re-check state after the await: a dismiss or a concurrent tick may have raced ahead.
+                if (!assistantFrontActive || assistantFrontSeenOpen) return;
+                if (!ready) return;
+              }
               assistantFrontSeenOpen = true;
               if (viewApp) viewApp.classList.add('assistant-fronted');
             }
@@ -4383,6 +4405,9 @@ renderSectionFromCache();
     openAssistantFrontedRoute(
       `/person-overlay/${encodeURIComponent(personId)}`,
       (path) => path.includes('/person-overlay'),
+      // Readiness handshake: only lift once the guest overlay has painted its transparent background
+      // (the route sets window.__dunbarOverlayReady after a double rAF). A throw/false = "not yet".
+      () => appWebview.executeJavaScript('(window.__dunbarOverlayReady === true)'),
     );
     return true;
   }
