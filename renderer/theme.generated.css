@@ -22,6 +22,7 @@
   --c-sage-ink: #2E6E3D;
   --c-danger: #E23B3B;
   --c-danger-wash: #FBE0E0;
+  --c-amber: #D98324;
   --c-watermark: #F4F4F4;
   --c-border: rgba(20,22,26,0.08);
   --c-border-strong: rgba(20,22,26,0.14);
@@ -72,6 +73,7 @@
     --c-sage-ink: #BFE4C7;
     --c-danger: #F0685A;
     --c-danger-wash: #2A1B1A;
+    --c-amber: #E8A24D;
     --c-watermark: #191D24;
     --c-border: rgba(255,255,255,0.1);
     --c-border-strong: rgba(255,255,255,0.16);
@@ -101,6 +103,7 @@
   --c-sage-ink: #BFE4C7;
   --c-danger: #F0685A;
   --c-danger-wash: #2A1B1A;
+  --c-amber: #E8A24D;
   --c-watermark: #191D24;
   --c-border: rgba(255,255,255,0.1);
   --c-border-strong: rgba(255,255,255,0.16);
