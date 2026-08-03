@@ -4526,10 +4526,23 @@ renderSectionFromCache();
         .catch(() => {});
     }, 120);
   }
-  // Request-info card (WS-F): present the app's /request-info SidePanel over the Assistant. No readyCheck
-  // / no priming → lifts on the route match exactly as before (unchanged behavior).
+  // Assistant Request card: present the request-info assistant as a DRAWER-ONLY overlay OVER the
+  // Assistant — the SAME flash-free treatment as the person overlay. Fronts the app's dedicated
+  // `/request-info-overlay` route (a TRANSPARENT presentation of the exact same request-info form) so
+  // the webview composites transparently and the Assistant shows THROUGH the drawer's scrim. This is
+  // DISTINCT from the plain `/request-info` route the app opens IN-APP (friend card CTA), which stays
+  // OPAQUE with its tab behind it — only this overlay route is transparent + primed. Uses the same
+  // prime-then-reveal (open) + readiness gate + early-dismiss (hide-then-lower) machinery as
+  // frontPersonOverlay via `prime: true` + `readyCheck`.
   function openAssistantRequestInfo() {
-    openAssistantFrontedRoute('/request-info', (path) => path.endsWith('/request-info'));
+    openAssistantFrontedRoute(
+      '/request-info-overlay',
+      (path) => path.includes('/request-info-overlay'),
+      {
+        readyCheck: () => appWebview.executeJavaScript('(window.__dunbarOverlayReady === true)'),
+        prime: true,
+      },
+    );
   }
   // "Suggested updates" review rows: present the friend detail as a DRAWER-ONLY overlay OVER the
   // Assistant. Fronts the app's dedicated `/person-overlay/<id>` route — which renders ONLY the friend
