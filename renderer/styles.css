@@ -315,6 +315,20 @@ body {
   z-index: 150;
 }
 
+/* Prime-then-reveal (person-overlay only): the transient state where the webview is lifted ON TOP of the
+   Assistant but VISUALLY invisible via opacity:0 (NOT visibility:hidden — opacity:0 still COMPOSITES, so
+   the guest keeps painting and its requestAnimationFrame keeps firing). This lets the guest actually
+   paint the transparent overlay while the user sees nothing, so when renderer.js drops this class the
+   first visible frame is the already-painted overlay rather than a stale frame of the prior tab (Circles).
+   pointer-events:none guards against interacting with the invisible layer mid-prime. Must win over the
+   `visibility:visible` re-reveal above (it does — opacity is orthogonal to visibility, and the guest is
+   visible to the compositor so it paints). See openAssistantFrontedRoute()/revealAfterPaint() in
+   renderer.js. Only person-overlay adds this class; /request-info never primes. */
+#view-app.assistant-front-priming {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .overlay-panel {
   width: 100%;
   height: 100%;

@@ -4076,6 +4076,9 @@ renderSectionFromCache();
   let assistantFrontSeenOpen = false;
   let assistantFrontWatch = null;
   let assistantFrontMatch = null;
+  // Pending "reveal after paint" timer for the prime-then-reveal person-overlay flow (see
+  // openAssistantFrontedRoute). Cleared on teardown so a dismiss mid-prime can't reveal late.
+  let assistantFrontRevealTimer = null;
   // The app <webview>'s last-reported route (group-stripped), cached so closeAssistant can re-light
   // the correct app tab immediately without waiting for the next 700ms poll.
   let currentPath = '';
@@ -4321,40 +4324,80 @@ renderSectionFromCache();
       clearInterval(assistantFrontWatch);
       assistantFrontWatch = null;
     }
+    if (assistantFrontRevealTimer) {
+      clearTimeout(assistantFrontRevealTimer);
+      assistantFrontRevealTimer = null;
+    }
   }
   // Tear down a fronted presentation: stop the watcher, clear state, and lower the webview. Safe to
-  // call when nothing is active (idempotent) — closeAssistant() calls it unconditionally.
+  // call when nothing is active (idempotent) — closeAssistant() calls it unconditionally. Also drops
+  // the transient priming class so a torn-down prime never leaves the webview stuck invisible.
   function endAssistantFront() {
     stopAssistantFrontWatch();
     assistantFrontActive = false;
     assistantFrontSeenOpen = false;
     assistantFrontMatch = null;
-    if (viewApp) viewApp.classList.remove('assistant-fronted');
+    if (viewApp) viewApp.classList.remove('assistant-fronted', 'assistant-front-priming');
   }
   // Generalized fronting driver: navigate the embedded app to `route` and, once its drawer is mounted
   // (guest route satisfies `matchFn`), lift the webview above the Assistant overlay. Leaves the
   // Assistant view open (do NOT closeAssistant) so it stays the active context and the Assistant navtab
   // stays lit. A dismiss (route no longer matches, after we've seen it open) tears the fronting down.
   //
-  // `readyCheck` (optional) is an async predicate queried on the guest: when provided, the webview is
-  // lifted once `matchFn(path)` passes AND EITHER `readyCheck()` resolves true OR a short safety budget
-  // (FRONT_READY_TIMEOUT_MS) has elapsed since the route first matched. The drawer-only /person-overlay
-  // uses this so we normally lift only after the guest signals it has committed its transparent overlay
-  // DOM (window.__dunbarOverlayReady) — but the timeout GUARANTEES the drawer always appears even if the
-  // signal never arrives (correctness first; flash-avoidance second). Flows without a readyCheck (e.g.
-  // /request-info) lift on the route match exactly as before — no behavior change.
+  // `options.readyCheck` (optional) is an async predicate queried on the guest: when provided, the lift
+  // is armed once `matchFn(path)` passes AND EITHER `readyCheck()` resolves true OR a short safety budget
+  // (FRONT_READY_TIMEOUT_MS) has elapsed since the route first matched — the timeout GUARANTEES the
+  // drawer always appears even if the signal never arrives (correctness first).
+  //
+  // `options.prime` (optional) enables PRIME-THEN-REVEAL for the transparent drawer-only /person-overlay.
+  // The occluded webview (`visibility:hidden`) can't PAINT while hidden, so simply un-hiding it shows the
+  // compositor's last frame (the prior tab, Circles) for a frame before it repaints — the flash. Instead
+  // we first lift it ON TOP but INVISIBLE via `assistant-front-priming` (opacity:0, which still composites
+  // so the guest actually paints the transparent overlay), wait for a real paint (guest double rAF — now
+  // safe, the guest is paintable at opacity:0), THEN drop the priming class so the first VISIBLE frame is
+  // the already-painted overlay, never Circles. A reveal timeout (FRONT_REVEAL_TIMEOUT_MS from route
+  // match) guarantees we always reveal. Flows without options (e.g. /request-info) lift on the route match
+  // exactly as before — no behavior change.
   const FRONT_READY_TIMEOUT_MS = 400;
-  function openAssistantFrontedRoute(route, matchFn, readyCheck) {
+  const FRONT_REVEAL_TIMEOUT_MS = 600;
+  function openAssistantFrontedRoute(route, matchFn, options) {
     if (!appWebview || !appWebviewReady) return;
+    const readyCheck = options && options.readyCheck;
+    const prime = !!(options && options.prime);
     assistantFrontActive = true;
     assistantFrontSeenOpen = false;
     assistantFrontMatch = matchFn;
     navigateApp(route);
+    // Confirm the guest has PAINTED the (opacity:0) primed overlay via a double rAF, then reveal by
+    // dropping the priming class. Hard-capped so we always reveal even if the paint signal never lands.
+    const revealAfterPaint = (matchedAt) => {
+      const reveal = () => {
+        if (assistantFrontRevealTimer) {
+          clearTimeout(assistantFrontRevealTimer);
+          assistantFrontRevealTimer = null;
+        }
+        if (assistantFrontActive && viewApp) viewApp.classList.remove('assistant-front-priming');
+      };
+      const budgetLeft = Math.max(0, FRONT_REVEAL_TIMEOUT_MS - (Date.now() - matchedAt));
+      assistantFrontRevealTimer = setTimeout(reveal, budgetLeft);
+      if (!appWebview || !appWebviewReady) {
+        reveal();
+        return;
+      }
+      // executeJavaScript resolves with the awaited value of a returned Promise, so this settles only
+      // after two animation frames have actually fired in the guest (i.e. it painted at opacity:0).
+      appWebview
+        .executeJavaScript(
+          'new Promise(function(res){requestAnimationFrame(function(){requestAnimationFrame(function(){res(true);});});})',
+        )
+        .then(() => reveal())
+        .catch(() => reveal());
+    };
     // Poll the guest route faster than the 700ms shell poll so the raise (on mount) and the reveal
     // (on dismiss) feel immediate rather than laggy. The webview publishes its route on
     // `window.__dunbarPathname`, exactly like pollGuestState reads for the tab highlight.
     stopAssistantFrontWatch();
-    let matchedAt = 0; // set when the route first matches, so the readyCheck budget is measured from there
+    let matchedAt = 0; // set when the route first matches, so the readiness budget is measured from there
     assistantFrontWatch = setInterval(() => {
       if (!assistantFrontActive || !appWebview || !appWebviewReady) return;
       appWebview
@@ -4386,7 +4429,16 @@ renderSectionFromCache();
                 if (!ready && !timedOut) return;
               }
               assistantFrontSeenOpen = true;
-              if (viewApp) viewApp.classList.add('assistant-fronted');
+              if (viewApp) {
+                if (prime) {
+                  // Lift ON TOP but INVISIBLE (opacity:0 still composites → guest paints), then reveal
+                  // after a confirmed paint so no stale Circles frame is ever shown.
+                  viewApp.classList.add('assistant-fronted', 'assistant-front-priming');
+                  revealAfterPaint(matchedAt || Date.now());
+                } else {
+                  viewApp.classList.add('assistant-fronted');
+                }
+              }
             }
             return;
           }
@@ -4397,7 +4449,8 @@ renderSectionFromCache();
         .catch(() => {});
     }, 120);
   }
-  // Request-info card (WS-F): present the app's /request-info SidePanel over the Assistant.
+  // Request-info card (WS-F): present the app's /request-info SidePanel over the Assistant. No readyCheck
+  // / no priming → lifts on the route match exactly as before (unchanged behavior).
   function openAssistantRequestInfo() {
     openAssistantFrontedRoute('/request-info', (path) => path.endsWith('/request-info'));
   }
@@ -4413,11 +4466,16 @@ renderSectionFromCache();
     openAssistantFrontedRoute(
       `/person-overlay/${encodeURIComponent(personId)}`,
       (path) => path.includes('/person-overlay'),
-      // Readiness handshake: prefer lifting once the guest overlay has COMMITTED its transparent DOM
-      // (the route sets window.__dunbarOverlayReady in a useEffect — commit-based, so it fires even
-      // while the webview is occluded, unlike rAF). A throw/false = "not yet"; the driver's safety
-      // timeout lifts anyway if the signal never arrives, so the drawer always appears.
-      () => appWebview.executeJavaScript('(window.__dunbarOverlayReady === true)'),
+      {
+        // Arm the lift once the guest overlay has COMMITTED its transparent DOM (the route sets
+        // window.__dunbarOverlayReady in a useEffect — commit-based, so it fires even while the webview
+        // is occluded, unlike rAF). A throw/false = "not yet"; the driver's readiness timeout arms
+        // anyway if the signal never arrives, so the drawer always appears.
+        readyCheck: () => appWebview.executeJavaScript('(window.__dunbarOverlayReady === true)'),
+        // Prime-then-reveal: lift invisibly (opacity:0) so the guest paints the transparent overlay,
+        // then reveal after a confirmed paint — the first visible frame is the overlay, not Circles.
+        prime: true,
+      },
     );
     return true;
   }
