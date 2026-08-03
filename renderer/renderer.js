@@ -3030,18 +3030,18 @@ const REVIEW_TOAST_KEY = 'info-review';
 // re-raise the toast on the next sweep. A genuinely NEW/changed set (different key) re-shows.
 let reviewToastSuppressedKey = '';
 
-/** Open the matched friend's detail card (the per-field Accept/Reject surface) OVER the Assistant. The
- *  friend card is the app's own /person/<id> SidePanel drawer (same web presentation as /request-info),
- *  so we KEEP the Assistant view open and front the app <webview> above it once the drawer mounts —
- *  mirroring the Request-information card. Dismissing the drawer (scrim / ✕ / Escape / router.back())
- *  drops the webview back beneath the overlay, returning to the Assistant rather than the Where tab.
- *  Falls back to a plain navigate only if the fronting hook isn't wired yet (pre-init). */
+/** Open the matched friend's detail card (the per-field Accept/Reject surface) — the app's own
+ *  /person/<id> SidePanel drawer. We do NOT front the drawer OVER the Assistant: a <webview> is an
+ *  opaque, full-window layer, so lifting it above the Assistant lifts the WHOLE embedded app. The
+ *  drawer paints on top, but its dimmed backdrop shows whatever app tab was underneath (Circles),
+ *  never the Assistant — there's no way to keep the Assistant visible behind the drawer scrim without
+ *  re-rendering the friend card as native chrome DOM (out of scope). So we take the approved fallback:
+ *  CLOSE the Assistant chrome view and navigate the app to /person/<id>, landing the user on the
+ *  friend's detail drawer presented normally over the app (exactly as reaching it from any tab).
+ *  Falls back to a plain navigate if the close hook isn't wired yet (pre-init). */
 function openPersonCardFromReview(personId) {
   if (!personId) return;
-  if (typeof window.__dunbarOpenAssistantPersonDetail === 'function') {
-    window.__dunbarOpenAssistantPersonDetail(personId);
-    return;
-  }
+  if (typeof window.__dunbarCloseAssistant === 'function') window.__dunbarCloseAssistant();
   if (typeof window.__dunbarNavigateApp === 'function') {
     window.__dunbarNavigateApp(`/person/${encodeURIComponent(personId)}`);
   }
@@ -4244,8 +4244,9 @@ renderSectionFromCache();
   }
   // Host-side hook (QA parity with __dunbarOpenConnect/__dunbarOpenSync).
   window.__dunbarOpenAssistant = openAssistant;
-  // Host-side hook so external flows (or QA) can dismiss the Assistant chrome view. Suggestion rows no
-  // longer close the Assistant — they front the friend drawer OVER it (see openAssistantPersonDetail).
+  // Host-side hook so external flows (or QA) can dismiss the Assistant chrome view. The suggested-update
+  // review rows use it to close the Assistant before navigating to the friend card (see
+  // openPersonCardFromReview) — fronting the drawer over the Assistant is infeasible for a webview.
   window.__dunbarCloseAssistant = closeAssistant;
 
   // Load + persist the selector scaffolding once (provider / review mode / scan scope).
@@ -4355,18 +4356,11 @@ renderSectionFromCache();
   function openAssistantRequestInfo() {
     openAssistantFrontedRoute('/request-info', (path) => path.endsWith('/request-info'));
   }
-  // "Suggested updates" review row: present the friend's /person/<id> SidePanel (the per-field
-  // Accept/Reject card) over the Assistant, mirroring the request-info flow. Exposed on window so the
-  // module-scope review flow (openPersonCardFromReview) can front the drawer instead of navigating the
-  // occluded webview (which stranded the user on the Where tab).
-  function openAssistantPersonDetail(personId) {
-    if (!personId) return;
-    openAssistantFrontedRoute(
-      `/person/${encodeURIComponent(personId)}`,
-      (path) => path.includes('/person/'),
-    );
-  }
-  window.__dunbarOpenAssistantPersonDetail = openAssistantPersonDetail;
+  // NOTE: the "Suggested updates" review rows intentionally do NOT front /person/<id> over the
+  // Assistant. Fronting lifts the opaque app <webview> above the overlay, so the friend drawer's scrim
+  // shows whatever app tab is underneath (Circles) rather than the Assistant — infeasible to fix
+  // without native chrome DOM. Those rows close the Assistant and navigate the app to the friend card
+  // normally instead (see openPersonCardFromReview). openAssistantFrontedRoute stays for request-info.
   if (els.assistantRequestInfo) {
     els.assistantRequestInfo.addEventListener('click', () => {
       openAssistantRequestInfo();
