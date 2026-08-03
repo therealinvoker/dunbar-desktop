@@ -29,10 +29,48 @@ test('extractPhone: normalizes to +digits with a country code, else national dig
   assert.strictEqual(extractPhone('too short 12345'), null);
 });
 
-test('extractBirthday: reuses parseDate; attaches a year when present; no cue required', () => {
+test('extractBirthday: parses common shapes; attaches a year when present; no cue required', () => {
   assert.deepStrictEqual(extractBirthday('March 3'), { month: 3, day: 3 });
   assert.deepStrictEqual(extractBirthday('my birthday is 3/3/1990'), { month: 3, day: 3, year: 1990 });
+  assert.deepStrictEqual(extractBirthday('22nd of august'), { month: 8, day: 22 });
   assert.strictEqual(extractBirthday('no date at all'), null);
+});
+
+test('extractBirthday: handles INFORMAL / abbreviated shapes → Dec 30 1974 (the reported repro)', () => {
+  // The reported bug: "My birthday is dec 30/74" produced no birthday because the 2-digit year was
+  // dropped (only 19xx/20xx were recognized). Every equivalent shape must now yield Dec 30 1974.
+  const dec30_1974 = { month: 12, day: 30, year: 1974 };
+  assert.deepStrictEqual(extractBirthday('My birthday is dec 30/74'), dec30_1974);
+  assert.deepStrictEqual(extractBirthday('dec 30/74'), dec30_1974);
+  assert.deepStrictEqual(extractBirthday("Dec 30 '74"), dec30_1974);
+  assert.deepStrictEqual(extractBirthday('dec 30 74'), dec30_1974);
+  assert.deepStrictEqual(extractBirthday('30 dec 74'), dec30_1974);
+  assert.deepStrictEqual(extractBirthday('30 December 1974'), dec30_1974); // day-first, NOT "Dec 19"
+  assert.deepStrictEqual(extractBirthday('30th of December 1974'), dec30_1974);
+  assert.deepStrictEqual(extractBirthday('December 30, 1974'), dec30_1974);
+  assert.deepStrictEqual(extractBirthday('Dec 30, 1974'), dec30_1974);
+  assert.deepStrictEqual(extractBirthday('12/30/74'), dec30_1974);
+  assert.deepStrictEqual(extractBirthday('12/30/1974'), dec30_1974);
+  assert.deepStrictEqual(extractBirthday('12-30-1974'), dec30_1974);
+});
+
+test('extractBirthday: accepts a year-less birthday (the app stores year as nullable)', () => {
+  assert.deepStrictEqual(extractBirthday('dec 30'), { month: 12, day: 30 });
+  assert.deepStrictEqual(extractBirthday('December 30'), { month: 12, day: 30 });
+  assert.deepStrictEqual(extractBirthday('12/30'), { month: 12, day: 30 });
+});
+
+test('extractBirthday: 2-digit year pivot maps a would-be-future year to the 1900s', () => {
+  // "74" can't be 2074, so it's 1974; a low 2-digit year (e.g. "05") reads as the 2000s.
+  assert.deepStrictEqual(extractBirthday('jan 1 74'), { month: 1, day: 1, year: 1974 });
+  assert.deepStrictEqual(extractBirthday('jan 1 05'), { month: 1, day: 1, year: 2005 });
+});
+
+test('extractBirthday: rejects invalid / ambiguous dates (no false positives)', () => {
+  assert.strictEqual(extractBirthday('13/40'), null); // month 13 / day 40 out of range → not swapped
+  assert.strictEqual(extractBirthday('see you at 30'), null); // a bare number is not a date
+  assert.strictEqual(extractBirthday('born in 1974'), null); // a lone year is not a month/day
+  assert.strictEqual(extractBirthday('call me 30 mins before'), null); // number after a non-month word
 });
 
 // ---------------------------------------------------------------- no-LLM fallback (deterministic parser)
@@ -177,6 +215,39 @@ test('extractInfoAnswers (FM-primary): birthday prefers the model when grounded 
   assert.deepStrictEqual(structured.answers.birthday, { month: 6, day: 14 });
   assert.deepStrictEqual(stringForm.answers.birthday, { month: 3, day: 14 });
   assert.deepStrictEqual(withYear.answers.birthday, { month: 3, day: 3, year: 1990 });
+});
+
+test('extractInfoAnswers (repro): "My birthday is dec 30/74" → Dec 30 1974 on the no-model fallback', () => {
+  const { answers, fields, dropped } = extractInfoAnswers('My birthday is dec 30/74', ['birthday'], null);
+
+  assert.deepStrictEqual(answers.birthday, { month: 12, day: 30, year: 1974 });
+  assert.deepStrictEqual(fields, ['birthday']);
+  assert.deepStrictEqual(dropped, {});
+});
+
+test('extractInfoAnswers (FM-primary): a 2-digit model year is expanded, not discarded', () => {
+  const structured = extractInfoAnswers(
+    'My birthday is dec 30/74',
+    ['birthday'],
+    { birthday: { month: 12, day: 30, year: 74 } },
+  );
+  const stringForm = extractInfoAnswers('My birthday is dec 30/74', ['birthday'], { birthday: 'dec 30/74' });
+
+  assert.deepStrictEqual(structured.answers.birthday, { month: 12, day: 30, year: 1974 });
+  assert.deepStrictEqual(stringForm.answers.birthday, { month: 12, day: 30, year: 1974 });
+});
+
+test('extractInfoAnswers (FM-primary): a mangled model birthday falls back to the parsed reply', () => {
+  // The model misread "30/74" and returned an out-of-range day; rather than drop the field we parse
+  // the friend's own words (grounded by construction) and still surface Dec 30 1974.
+  const { answers, dropped } = extractInfoAnswers(
+    'My birthday is dec 30/74',
+    ['birthday'],
+    { birthday: { month: 12, day: 74 } },
+  );
+
+  assert.deepStrictEqual(answers.birthday, { month: 12, day: 30, year: 1974 });
+  assert.ok(!('birthday' in dropped));
 });
 
 test('extractInfoAnswers (grounding): drops a model birthday NOT present in the reply', () => {
