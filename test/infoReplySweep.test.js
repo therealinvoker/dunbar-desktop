@@ -139,6 +139,72 @@ test('buildInfoAnswerProposals: an LLM guess flows through validation into a pro
   assert.deepStrictEqual(proposals[0].answers.birthday, { month: 6, day: 14 });
 });
 
+test('buildInfoAnswerProposals: threads message identity (rowid/timestampMs/handle) to the extractor as meta', async () => {
+  // The extractor contract is `extractModel(text, fields, meta)` — meta is passed ADDITIVELY so a
+  // caching wrapper can key on message identity. A plain (text, fields) extractor ignores it (proven by
+  // every other test), but here we assert the third arg is present and correct.
+  const requests = [
+    { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['mailing_address'], handles: ['4155550100'] },
+  ];
+  const replies = [
+    { rowid: 4242, handle: '4155550100', text: '123 Main St, Austin TX', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+  ];
+  const metas = [];
+  const fakeModel = async (text, fields, meta) => {
+    metas.push(meta);
+    return { mailing_address: '123 Main St, Austin TX' };
+  };
+
+  await buildInfoAnswerProposals({ replies, requests, extractModel: fakeModel });
+
+  assert.strictEqual(metas.length, 1);
+  assert.deepStrictEqual(metas[0], { rowid: 4242, timestampMs: 1_000_000 + DAY, handle: '4155550100' });
+});
+
+test('buildInfoAnswerProposals: a caching extractor yields IDENTICAL proposals to the raw extractor, but re-models nothing on the 2nd sweep', async () => {
+  // End-to-end proof the cache is a pure efficiency layer: cold-cache proposals == raw-extractor
+  // proposals, and a warm-cache second sweep produces the SAME proposals without re-calling the model.
+  const infoExtractCache = require('../lib/infoExtractCache');
+  const os2 = require('node:os');
+  const path2 = require('node:path');
+  const fs2 = require('node:fs');
+  infoExtractCache.configure(path2.join(fs2.mkdtempSync(path2.join(os2.tmpdir(), 'dunbar-sweep-cache-')), 'c.json'));
+
+  const requests = [
+    { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['mailing_address', 'birthday'], handles: ['4155550100'] },
+  ];
+  const replies = [
+    { rowid: 1, handle: '4155550100', text: 'my address is 123 Main St, Austin TX 78701', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+    { rowid: 2, handle: '4155550100', text: 'oh and my birthday is March 3', timestampMs: 1_000_000 + 2 * DAY, isFromMe: 0 },
+  ];
+
+  let rawCalls = 0;
+  const rawModel = async (text) => {
+    rawCalls += 1;
+    return addressLikeModel(text);
+  };
+  const rawProposals = await buildInfoAnswerProposals({ replies, requests, extractModel: rawModel });
+
+  let cachedCalls = 0;
+  const countingBase = async (text) => {
+    cachedCalls += 1;
+    return addressLikeModel(text);
+  };
+  const cachingExtractor = infoExtractCache.createCachingExtractor({
+    extractModel: countingBase,
+    identity: { providerId: 'mlx' },
+  });
+
+  const cold = await buildInfoAnswerProposals({ replies, requests, extractModel: cachingExtractor });
+  const warm = await buildInfoAnswerProposals({ replies, requests, extractModel: cachingExtractor });
+
+  assert.deepStrictEqual(cold, rawProposals, 'cold-cache proposals match the raw extractor exactly');
+  assert.deepStrictEqual(warm, rawProposals, 'warm-cache proposals are identical — behavior is unchanged');
+  assert.strictEqual(cachedCalls, rawCalls, 'the first sweep calls the model the same number of times as raw');
+  assert.strictEqual(cachedCalls, 2, 'both distinct messages are modeled once on the cold sweep');
+  // The warm sweep added NO further model calls (still 2 total) → the redundant re-model is eliminated.
+});
+
 test('buildInfoAnswerProposals: a hallucinated model value is dropped by re-validation', async () => {
   const requests = [
     { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['email'], handles: ['4155550100'] },

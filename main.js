@@ -55,6 +55,7 @@ const mcpClientConfig = require('./lib/mcpClientConfig');
 const mcpWriteBridge = require('./lib/mcpWriteBridge');
 const infoReplySweep = require('./lib/infoReplySweep');
 const infoAnswerModel = require('./lib/infoAnswerModel');
+const infoExtractCache = require('./lib/infoExtractCache');
 const vcardSweep = require('./lib/vcardSweep');
 const infoHandledSignature = require('./lib/infoHandledSignature');
 const { filterProposalsForReview } = require('./lib/infoProposalFilter');
@@ -1174,6 +1175,9 @@ app.whenReady().then(async () => {
   // Point the Contacts write-back state at its desktop-local JSON file (toggle + per-person watermark;
   // Mac-only, DELIBERATELY not the synced settings table). Safe to call before any read.
   contactsWritebackState.configure(path.join(app.getPath('userData'), 'contacts-writeback.json'));
+  // Point the per-message text-back extraction cache at its desktop-local JSON file (Mac-only, never
+  // synced). This memoizes the LLM `extractModel` so an unactioned ask isn't re-modeled every sweep.
+  infoExtractCache.configure(path.join(app.getPath('userData'), 'info-extract-cache.json'));
   // Now that the shared DB is up, match the chrome to the app's saved in-app theme preference (the DB
   // may already carry a light/dark choice from a prior run or a sync). Live toggles update it later
   // over the `set-chrome-theme` IPC.
@@ -1894,9 +1898,22 @@ ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
       return { ok: true, proposals: [] };
     }
 
-    // Build the reply extractor for the selected provider (info-response prompt/schema) and thread it
-    // through the sweep. No extractor → no proposals (the sweep's own no-LLM guard).
-    const extractModel = infoAnswerModel.createInfoExtractor({ providerId, config });
+    // Build the reply extractor for the selected provider (info-response prompt/schema) and wrap it in
+    // the PERSISTENT per-message cache so the model runs at most ONCE per (message, requested-fields,
+    // model-identity): an unactioned/dismissed ask is no longer re-modeled every sweep. The wrapper is
+    // a pure efficiency layer — proposals are still rebuilt/filtered every sweep from the full scan, so
+    // an unactioned suggestion survives an app relaunch (the app suggestion store is in-memory). No
+    // extractor → no proposals (the sweep's own no-LLM guard); a null base passes through unchanged.
+    const baseExtractor = infoAnswerModel.createInfoExtractor({ providerId, config });
+    const extractModel = infoExtractCache.createCachingExtractor({
+      extractModel: baseExtractor,
+      identity: { providerId, model: config && config.model },
+      // NON-PII: a cache HIT short-circuits the model — surface it so DUNBAR_DEBUG shows a reused
+      // extraction instead of a fresh `model extract:` call (counts/flags only, never bodies/values).
+      onDiag: (d) => {
+        if (d && d.cached) dlog('[textback] model extract: cached=true (reused prior extraction, no model call)');
+      },
+    });
 
     const replies = infoReplySweep.scanInfoReplies({ sinceMs: Date.now() - TEXT_BACK_WINDOW_MS });
     dlog(`[textback] inbound chat.db replies scanned in ${TEXT_BACK_WINDOW_MS / 86400000}d window: ${replies.length}`);
