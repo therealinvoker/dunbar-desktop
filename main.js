@@ -65,6 +65,7 @@ const windowState = require('./lib/windowState');
 const { isMailComposeUrl } = require('./lib/mailCompose');
 const { performRelayFetch } = require('./lib/relayFetch');
 const { forwardGeocode } = require('./lib/forwardGeocode');
+const googleCalendarOauth = require('./lib/googleCalendarOauth');
 const contactsWrite = require('./lib/contactsWrite');
 const contactsWritebackState = require('./lib/contactsWritebackState');
 const contactsWriteback = require('./lib/contactsWriteback');
@@ -2818,6 +2819,27 @@ ipcMain.handle('relay-fetch', async (_event, req = {}) => performRelayFetch(req)
 ipcMain.handle('forward-geocode', async (_event, query) =>
   forwardGeocode(typeof query === 'string' ? query : ''),
 );
+
+// Desktop Google Calendar OAuth (Authorization Code + PKCE over a loopback listener). The app view
+// calls this via `window.__dunbarDesktop.connectGoogleCalendar()` (installed in preload-app.js) when
+// the user taps "Connect Google Calendar" on desktop, where the app's own expo-auth-session flow can't
+// run (iOS custom-scheme redirect + window.open popup — neither works in the <webview>). We open
+// Google's consent screen in the SYSTEM browser (shell.openExternal), capture the redirect on
+// 127.0.0.1:<ephemeral-port>, and exchange the code for tokens in-process. Returns
+// { ok, accessToken, refreshToken, expiresIn } — the app then runs its EXISTING importGoogleCalendar +
+// saveCalendarRefreshToken path. Always resolves (never throws): a cancel/deny/timeout/error comes back
+// as { ok:false, error }. No secrets are ever logged.
+ipcMain.handle('gcal-connect', async () => {
+  try {
+    const tokens = await googleCalendarOauth.connectGoogleCalendar({
+      openUrl: (url) => shell.openExternal(url),
+      log: dlog,
+    });
+    return { ok: true, ...tokens };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
 
 // Provider presets (Gmail/iCloud/Outlook) for the Email connect form: host/port/secure only — never
 // any credential. Lets the renderer prefill the form while staying provider-agnostic.

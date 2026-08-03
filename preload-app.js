@@ -258,6 +258,27 @@ globalThis.__dunbarSyncContactsWriteback = function syncContactsWriteback(person
   }
 };
 
+// ── Desktop Google Calendar OAuth bridge ─────────────────────────────────────────────────────────
+// The app's "Connect Google Calendar" onPress uses expo-auth-session, which cannot run inside this
+// <webview> (the iOS client's reversed-client-id custom-scheme redirect isn't valid on web, and the
+// consent screen is opened via window.open, which our popup-less <webview> drops). On desktop the app
+// detects this bridge (`window.__dunbarDesktop?.connectGoogleCalendar`) and calls it INSTEAD of
+// promptAsync; main runs the loopback + PKCE Authorization-Code flow in the system browser and resolves
+// { ok, accessToken, refreshToken, expiresIn }. The app then runs its SAME existing success path
+// (importGoogleCalendar → saveCalendarRefreshToken → …). Async (invoke, never sendSync) so the
+// user-scale consent flow can't block the sql.js IPC channel. Always resolves (never rejects): a
+// cancel/deny/timeout/error comes back as { ok:false, error }. Absent off-desktop so the app-side
+// desktop branch is simply skipped on mobile / standalone web.
+globalThis.__dunbarDesktop = {
+  connectGoogleCalendar() {
+    try {
+      return ipcRenderer.invoke('gcal-connect');
+    } catch (err) {
+      return Promise.resolve({ ok: false, error: String(err) });
+    }
+  },
+};
+
 // ── Immediate guest→host signal (webview ipc-message) ────────────────────────────────────────────
 // A synchronous, EVENT-based channel (not polling) so the host renderer can react to a guest event the
 // instant it fires. Used by dunbar-app's /person-overlay route (web) to announce that the drawer is
