@@ -4337,11 +4337,13 @@ renderSectionFromCache();
   // stays lit. A dismiss (route no longer matches, after we've seen it open) tears the fronting down.
   //
   // `readyCheck` (optional) is an async predicate queried on the guest: when provided, the webview is
-  // lifted ONLY after BOTH `matchFn(path)` passes AND `readyCheck()` resolves true. The drawer-only
-  // /person-overlay uses this so we lift only after the guest has PAINTED its transparent background
-  // (double rAF → window.__dunbarOverlayReady) — lifting on the route match alone flashes one frame of
-  // the prior tab (Circles) through the still-opaque webview. Flows without a readyCheck (e.g.
+  // lifted once `matchFn(path)` passes AND EITHER `readyCheck()` resolves true OR a short safety budget
+  // (FRONT_READY_TIMEOUT_MS) has elapsed since the route first matched. The drawer-only /person-overlay
+  // uses this so we normally lift only after the guest signals it has committed its transparent overlay
+  // DOM (window.__dunbarOverlayReady) — but the timeout GUARANTEES the drawer always appears even if the
+  // signal never arrives (correctness first; flash-avoidance second). Flows without a readyCheck (e.g.
   // /request-info) lift on the route match exactly as before — no behavior change.
+  const FRONT_READY_TIMEOUT_MS = 400;
   function openAssistantFrontedRoute(route, matchFn, readyCheck) {
     if (!appWebview || !appWebviewReady) return;
     assistantFrontActive = true;
@@ -4352,6 +4354,7 @@ renderSectionFromCache();
     // (on dismiss) feel immediate rather than laggy. The webview publishes its route on
     // `window.__dunbarPathname`, exactly like pollGuestState reads for the tab highlight.
     stopAssistantFrontWatch();
+    let matchedAt = 0; // set when the route first matches, so the readyCheck budget is measured from there
     assistantFrontWatch = setInterval(() => {
       if (!assistantFrontActive || !appWebview || !appWebviewReady) return;
       appWebview
@@ -4362,10 +4365,14 @@ renderSectionFromCache();
           if (onRoute) {
             // Drawer is mounted → lift the webview above the Assistant overlay so it shows over it.
             if (!assistantFrontSeenOpen) {
+              if (!matchedAt) matchedAt = Date.now();
               // Gate the lift on the optional readiness handshake so the webview stays occluded
-              // (occluded-by-chrome hides it) until the guest reports it has painted transparent —
-              // no readyCheck lifts immediately (prior behavior). A failing/throwing query just
-              // means "not ready yet"; keep polling and try again on the next tick.
+              // (occluded-by-chrome hides it) until the guest reports it committed the transparent
+              // overlay. A failing/throwing query just means "not ready yet". CRITICAL: the webview
+              // is occluded (visibility:hidden) until we lift, so the guest can't PAINT while we wait
+              // — the readiness signal must be commit-based, not paint/rAF-based (which Chromium
+              // throttles while hidden). As a hard safety net, once the budget elapses we lift anyway
+              // (falls back to the pre-handshake route-match behavior) so the drawer ALWAYS appears.
               if (typeof readyCheck === 'function') {
                 let ready = false;
                 try {
@@ -4375,7 +4382,8 @@ renderSectionFromCache();
                 }
                 // Re-check state after the await: a dismiss or a concurrent tick may have raced ahead.
                 if (!assistantFrontActive || assistantFrontSeenOpen) return;
-                if (!ready) return;
+                const timedOut = Date.now() - matchedAt >= FRONT_READY_TIMEOUT_MS;
+                if (!ready && !timedOut) return;
               }
               assistantFrontSeenOpen = true;
               if (viewApp) viewApp.classList.add('assistant-fronted');
@@ -4405,8 +4413,10 @@ renderSectionFromCache();
     openAssistantFrontedRoute(
       `/person-overlay/${encodeURIComponent(personId)}`,
       (path) => path.includes('/person-overlay'),
-      // Readiness handshake: only lift once the guest overlay has painted its transparent background
-      // (the route sets window.__dunbarOverlayReady after a double rAF). A throw/false = "not yet".
+      // Readiness handshake: prefer lifting once the guest overlay has COMMITTED its transparent DOM
+      // (the route sets window.__dunbarOverlayReady in a useEffect — commit-based, so it fires even
+      // while the webview is occluded, unlike rAF). A throw/false = "not yet"; the driver's safety
+      // timeout lifts anyway if the signal never arrives, so the drawer always appears.
       () => appWebview.executeJavaScript('(window.__dunbarOverlayReady === true)'),
     );
     return true;
