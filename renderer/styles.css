@@ -1250,6 +1250,14 @@ body {
 
 .toast {
   pointer-events: auto;
+  /* Shrink to the card's own content (a compact pill) instead of stretching to the region's width:
+     the region is a column flex whose default `align-items: stretch` otherwise blows every toast out
+     to the full 620px. `fit-content` keeps short messages (e.g. the review pill) tight; the region's
+     clamped width caps long copy so it still wraps reasonably. Progress/readout toasts opt back into
+     full width below (their bar needs the room). */
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
   display: flex;
   align-items: flex-start;
   gap: var(--space-md);
@@ -1264,6 +1272,15 @@ body {
      separation from whatever it covers, so the toast carries its own lift in both schemes. */
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   transition: opacity 160ms ease, transform 160ms ease;
+}
+
+/* Toasts carrying a progress bar (phone-sync `.toast--progress`, or the LinkedIn import readout whose
+   `.toast-progress` sub-bar sits under a single-line tally) need the full region width so the bar and
+   readout keep their room — opt them back out of the shrink-to-fit above. */
+.toast--progress,
+.toast:has(.toast-progress) {
+  align-self: stretch;
+  width: auto;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -2355,12 +2372,18 @@ body {
 }
 
 .assistant-textback-dismiss {
+  /* inline-flex + a fixed line-height give the link-style Dismiss a deterministic box height so the
+     row's `align-items: center` optically centers it against the taller primary Accept button — no
+     baseline mismatch from the two controls' differing intrinsic heights. */
+  display: inline-flex;
+  align-items: center;
   margin: 0;
   padding: 0;
   border: none;
   background: none;
   color: var(--c-muted);
   font-size: 11.5px;
+  line-height: 1.2;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
