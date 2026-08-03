@@ -258,6 +258,22 @@ globalThis.__dunbarSyncContactsWriteback = function syncContactsWriteback(person
   }
 };
 
+// ── Immediate guest→host signal (webview ipc-message) ────────────────────────────────────────────
+// A synchronous, EVENT-based channel (not polling) so the host renderer can react to a guest event the
+// instant it fires. Used by dunbar-app's /person-overlay route (web) to announce that the drawer is
+// starting to dismiss (React Navigation `beforeRemove`) BEFORE the underlying tab (Circles) repaints
+// inside the still-fronted webview — the host hides the webview immediately (opacity:0) so no Circles
+// frame flashes over the Assistant. `ipcRenderer.sendToHost` targets the embedding <webview> host page,
+// which listens via `wv.addEventListener('ipc-message', …)` (see mountAppView in renderer.js). The
+// polled `window.__dunbarOverlayDismissing` flag remains the fallback if this bridge is ever missing.
+globalThis.__dunbarNotifyHost = function notifyHost(message) {
+  try {
+    ipcRenderer.sendToHost('dunbar-guest', String(message == null ? '' : message));
+  } catch {
+    /* host bridge unavailable — the polled __dunbarOverlayDismissing flag still covers it */
+  }
+};
+
 // ── External URL schemes (Text / Call / Email / Maps) ────────────────────────────────────────────
 // The app's "Text" action calls react-native-web's Linking.openURL('sms:…'), which dispatches via
 // `window.open(...)`. Our host embeds the app in a <webview> WITHOUT `allowpopups`, so Chromium drops

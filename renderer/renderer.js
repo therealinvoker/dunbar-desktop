@@ -4079,6 +4079,17 @@ renderSectionFromCache();
   // Pending "reveal after paint" timer for the prime-then-reveal person-overlay flow (see
   // openAssistantFrontedRoute). Cleared on teardown so a dismiss mid-prime can't reveal late.
   let assistantFrontRevealTimer = null;
+  // True while the ACTIVE front is a primed /person-overlay (prime-then-reveal on open, hide-then-lower
+  // on dismiss). /request-info fronts leave this false so they keep their unchanged lift-on-route-match
+  // behavior. Reset by endAssistantFront.
+  let assistantFrontPrimed = false;
+  // True once a primed front has begun dismissing (app signalled via ipc-message 'overlay-dismissing'
+  // or the polled __dunbarOverlayDismissing flag). Makes the hide-then-lower idempotent — the first
+  // signal hides the webview (opacity:0) and any later signal is a no-op until the next front.
+  let assistantFrontDismissing = false;
+  // Fallback timer that completes the lower (endAssistantFront) after the immediate hide, so the webview
+  // never stays stuck fronted-but-invisible if the route-leave poll misses the teardown.
+  let assistantFrontDismissTimer = null;
   // The app <webview>'s last-reported route (group-stripped), cached so closeAssistant can re-light
   // the correct app tab immediately without waiting for the next 700ms poll.
   let currentPath = '';
@@ -4328,6 +4339,10 @@ renderSectionFromCache();
       clearTimeout(assistantFrontRevealTimer);
       assistantFrontRevealTimer = null;
     }
+    if (assistantFrontDismissTimer) {
+      clearTimeout(assistantFrontDismissTimer);
+      assistantFrontDismissTimer = null;
+    }
   }
   // Tear down a fronted presentation: stop the watcher, clear state, and lower the webview. Safe to
   // call when nothing is active (idempotent) — closeAssistant() calls it unconditionally. Also drops
@@ -4337,7 +4352,35 @@ renderSectionFromCache();
     assistantFrontActive = false;
     assistantFrontSeenOpen = false;
     assistantFrontMatch = null;
+    assistantFrontPrimed = false;
+    assistantFrontDismissing = false;
     if (viewApp) viewApp.classList.remove('assistant-fronted', 'assistant-front-priming');
+  }
+  // Hide-then-lower teardown for a primed /person-overlay front, driven by the app's EARLY dismiss
+  // signal (the ipc-message 'overlay-dismissing' from beforeRemove, or the polled
+  // __dunbarOverlayDismissing flag) — which fires BEFORE the back navigation repaints the underlying
+  // tab (Circles) inside the still-fronted webview. Ordering matters and is guaranteed here:
+  //   1. HIDE NOW — add `assistant-front-priming` (opacity:0) so the webview goes invisible instantly;
+  //      the Assistant behind shows through and any imminent Circles repaint is never seen. (opacity:0
+  //      still composites, so this is a clean instant hide with no transition.)
+  //   2. LOWER NEXT TICK — endAssistantFront removes `assistant-fronted` (→ occluded/visibility:hidden),
+  //      clears the priming class + timers, and resets state, so the webview ends fully lowered, opaque
+  //      and ready for its next normal use.
+  // Only acts for an active, primed front and is idempotent (first signal wins). Inert for /request-info
+  // (never primed) so that flow is completely unchanged. A hard fallback also lowers via the deferred
+  // timer even if this is somehow re-entered, so the webview never stays stuck invisible.
+  function beginPrimedFrontDismiss() {
+    if (!assistantFrontActive || !assistantFrontPrimed || assistantFrontDismissing) return;
+    assistantFrontDismissing = true;
+    // A late reveal must not un-hide us mid-dismiss.
+    if (assistantFrontRevealTimer) {
+      clearTimeout(assistantFrontRevealTimer);
+      assistantFrontRevealTimer = null;
+    }
+    if (viewApp) viewApp.classList.add('assistant-front-priming'); // HIDE (opacity:0) before Circles paints
+    // LOWER on the next macrotask so the opacity:0 hide is in effect first, then occlude/reset.
+    if (assistantFrontDismissTimer) clearTimeout(assistantFrontDismissTimer);
+    assistantFrontDismissTimer = setTimeout(endAssistantFront, 0);
   }
   // Generalized fronting driver: navigate the embedded app to `route` and, once its drawer is mounted
   // (guest route satisfies `matchFn`), lift the webview above the Assistant overlay. Leaves the
@@ -4367,6 +4410,8 @@ renderSectionFromCache();
     assistantFrontActive = true;
     assistantFrontSeenOpen = false;
     assistantFrontMatch = matchFn;
+    assistantFrontPrimed = prime;
+    assistantFrontDismissing = false;
     navigateApp(route);
     // Confirm the guest has PAINTED the (opacity:0) primed overlay via a double rAF, then reveal by
     // dropping the priming class. Hard-capped so we always reveal even if the paint signal never lands.
@@ -4398,12 +4443,38 @@ renderSectionFromCache();
     // `window.__dunbarPathname`, exactly like pollGuestState reads for the tab highlight.
     stopAssistantFrontWatch();
     let matchedAt = 0; // set when the route first matches, so the readiness budget is measured from there
+    // Primed (/person-overlay) fronts ALSO read the early dismiss flag the app sets in `beforeRemove`
+    // (window.__dunbarOverlayDismissing) so the poll can hide-then-lower even if the immediate
+    // ipc-message bridge is missed — a POLLED fallback for the event-based fast path. /request-info
+    // keeps the byte-for-byte path-only query (no behavior change).
+    const guestQuery = prime
+      ? 'JSON.stringify({p:(window.__dunbarPathname||(location&&location.pathname)||""),d:(window.__dunbarOverlayDismissing===true)})'
+      : '(window.__dunbarPathname || (location && location.pathname) || "")';
     assistantFrontWatch = setInterval(() => {
       if (!assistantFrontActive || !appWebview || !appWebviewReady) return;
       appWebview
-        .executeJavaScript('(window.__dunbarPathname || (location && location.pathname) || "")')
-        .then(async (path) => {
+        .executeJavaScript(guestQuery)
+        .then(async (raw) => {
           if (!assistantFrontActive) return;
+          let path = '';
+          let dismissing = false;
+          if (prime) {
+            try {
+              const parsed = JSON.parse(raw);
+              path = typeof parsed.p === 'string' ? parsed.p : '';
+              dismissing = parsed.d === true;
+            } catch {
+              path = '';
+            }
+          } else {
+            path = typeof raw === 'string' ? raw : '';
+          }
+          // Primed dismiss (polled fallback): the app flagged the drawer as dismissing before the
+          // route change lands — hide-then-lower now so no Circles frame flashes over the Assistant.
+          if (prime && assistantFrontSeenOpen && dismissing) {
+            beginPrimedFrontDismiss();
+            return;
+          }
           const onRoute = typeof path === 'string' && typeof assistantFrontMatch === 'function' && assistantFrontMatch(path);
           if (onRoute) {
             // Drawer is mounted → lift the webview above the Assistant overlay so it shows over it.
@@ -4443,8 +4514,14 @@ renderSectionFromCache();
             return;
           }
           // Route left the fronted drawer — but only treat it as a dismiss AFTER we've seen the drawer
-          // open, so an early tick that races ahead of the navigation doesn't tear down instantly.
-          if (assistantFrontSeenOpen) endAssistantFront();
+          // open, so an early tick that races ahead of the navigation doesn't tear down instantly. For a
+          // primed front the route change means Circles may already be repainting, so hide-then-lower
+          // (idempotent) rather than a plain lower, to cover the case where both the ipc-message and the
+          // dismissing flag were missed.
+          if (assistantFrontSeenOpen) {
+            if (prime) beginPrimedFrontDismiss();
+            else endAssistantFront();
+          }
         })
         .catch(() => {});
     }, 120);
@@ -4575,6 +4652,16 @@ renderSectionFromCache();
     });
     wv.addEventListener('did-fail-load', (e) => {
       if (loading) loading.textContent = `App view failed to load (${e.errorCode}). Is the build present?`;
+    });
+    // Immediate guest→host events (see preload-app.js `__dunbarNotifyHost`). The /person-overlay route
+    // fires 'overlay-dismissing' from React Navigation's beforeRemove, BEFORE the back navigation
+    // repaints Circles inside the still-fronted webview — react synchronously by hiding the webview
+    // (opacity:0) then lowering, so no Circles frame flashes over the Assistant. This is the fast path;
+    // the fronting watcher's polled __dunbarOverlayDismissing flag is the fallback.
+    wv.addEventListener('ipc-message', (e) => {
+      if (e.channel === 'dunbar-guest' && Array.isArray(e.args) && e.args[0] === 'overlay-dismissing') {
+        beginPrimedFrontDismiss();
+      }
     });
     const frame = document.getElementById('app-frame') || viewApp;
     frame.appendChild(wv);
