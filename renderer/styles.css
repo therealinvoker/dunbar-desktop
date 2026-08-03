@@ -1257,7 +1257,7 @@ body {
      to the full 620px. `fit-content` keeps short messages (e.g. the review pill) tight; the region's
      clamped width caps long copy so it still wraps reasonably. Progress/readout toasts opt back into
      full width below (their bar needs the room). */
-  align-self: flex-start;
+  align-self: flex-end;
   width: fit-content;
   max-width: 100%;
   display: flex;
@@ -1283,6 +1283,14 @@ body {
 .toast:has(.toast-progress) {
   align-self: stretch;
   width: auto;
+}
+
+/* The bottom-right stack hugs the right corner (`.toast` uses `align-self: flex-end` above). The
+   centered popup + bottom-center strip must stay centered within their regions, so re-center their
+   toasts rather than letting them ride the right edge. */
+.toast-region--center > .toast,
+.toast-region--bottom-center > .toast {
+  align-self: center;
 }
 
 @media (prefers-color-scheme: dark) {
