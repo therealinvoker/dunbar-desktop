@@ -89,7 +89,7 @@ embeds it via `extraResources` at **`Contents/Resources/fm-helper/fm-extractor`*
 | Purpose | Variable | Required | Notes |
 | --- | --- | --- | --- |
 | Signing identity | *(none)* | — | Auto-detected from login keychain (Developer ID Application). |
-| Signing override | `CSC_NAME` | optional | Exact identity name, e.g. `Developer ID Application: … (TEAMID)`. |
+| Signing override | `CSC_NAME` | optional | **Bare** identity name only, e.g. `Ryan Holmes (TEAMID)` — electron-builder **rejects** the `Developer ID Application:` prefix. |
 | Signing override | `CSC_LINK` / `CSC_KEY_PASSWORD` | optional | `.p12` path (or base64) + its password, for CI. |
 | Notarize (A) | `APPLE_ID` | method A | Apple ID email. |
 | Notarize (A) | `APPLE_APP_SPECIFIC_PASSWORD` | method A | App-specific password. |
