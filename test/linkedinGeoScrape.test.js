@@ -837,7 +837,7 @@ test('runGeoEnrichment: prefers a URL match over a name match when both resolve'
   assert.ok(!appdb._tags.some((t) => t.personId === 'pNAME'), 'name-only friend not tagged');
 });
 
-test('runGeoEnrichment: is idempotent — a re-run enriches nobody new (marker + deterministic tag)', async () => {
+test('runGeoEnrichment: is idempotent — a re-run enriches nobody new (self-idempotent tag write)', async () => {
   const appdb = fakeAppdb();
   const opts = {
     placeName: 'Vancouver',
@@ -856,6 +856,66 @@ test('runGeoEnrichment: is idempotent — a re-run enriches nobody new (marker +
   assert.strictEqual(second.enriched, 0, 'nobody newly enriched — idempotent');
   assert.strictEqual(second.skipped, 1);
   assert.strictEqual(appdb._tags.length, 2, 'no duplicate tags written');
+});
+
+test('runGeoEnrichment: RE-TAGS a friend whose location tag was REMOVED, on a re-scan (stale-marker regression)', async () => {
+  // THE REPORTED BUG: a friend (e.g. Noel Pullen) is enriched on a prior scan, the user then REMOVES the
+  // Whistler tag to re-test. A stale per-(person,place) linkedin_import_markers fingerprint used to
+  // short-circuit the write, so the re-scan matched them but re-tagged NOBODY (matched > 0, enriched 0
+  // — the live log). Idempotency now keys on the ACTUAL tag, so a matched friend whose tag is gone is
+  // re-written on re-scan.
+  const appdb = fakeAppdb();
+  // Simulate a prior successful run: the markers exist...
+  appdb.addLinkedinMarker(geo.geoEnrichmentFingerprint('p1', 'Vancouver'));
+  appdb.addLinkedinMarker(geo.geoEnrichmentFingerprint('p2', 'Vancouver'));
+  // ...but the user REMOVED the tags (person_tags is empty despite the surviving markers).
+  assert.strictEqual(appdb._tags.length, 0, 'precondition: tags removed, only the stale markers remain');
+
+  const summary = await geo.runGeoEnrichment({
+    placeName: 'Vancouver',
+    existingFriends: EXISTING_FRIENDS,
+    scrapePage: async () => FIXTURE,
+    appdb,
+    runExclusive,
+    sleep: noSleep,
+    maxPages: 1,
+  });
+
+  assert.strictEqual(summary.matched, 2, 'Ada + Grace matched again');
+  assert.strictEqual(summary.enriched, 2, 'both RE-TAGGED despite the stale markers');
+  assert.deepStrictEqual(
+    appdb._tags.sort((a, b) => a.personId.localeCompare(b.personId)),
+    [
+      { personId: 'p1', tag: 'Vancouver', source: 'linkedin' },
+      { personId: 'p2', tag: 'Vancouver', source: 'linkedin' },
+    ],
+    'the removed tags are written back on the re-scan',
+  );
+});
+
+test('runGeoEnrichment: surfaces unmatched in-geo people as new-in-place candidates (never auto-created)', async () => {
+  // Gap (b): the scan is matching-only, but the in-geo people who are NOT yet friends are the "new
+  // friends" the user wants to discover. They must be SURFACED (name + profile URL) so the caller can
+  // report/offer them — while the "never auto-create from a scrape" guarantee holds.
+  const appdb = fakeAppdb();
+  const summary = await geo.runGeoEnrichment({
+    placeName: 'Vancouver',
+    existingFriends: [{ personId: 'p1', name: 'Ada Lovelace' }], // only Ada is a friend
+    scrapePage: async () => FIXTURE,
+    appdb,
+    runExclusive,
+    sleep: noSleep,
+    maxPages: 1,
+  });
+
+  assert.strictEqual(summary.matched, 1, 'only Ada matched');
+  assert.strictEqual(summary.skipped, 2, 'Grace + Alan are not friends → skipped');
+
+  const names = summary.unmatched.map((u) => u.name).sort();
+  assert.deepStrictEqual(names, ['Alan Turing', 'Grace Hopper'], 'the two non-friends are surfaced');
+  const allHaveUrl = summary.unmatched.every((u) => /\/in\//.test(u.profileUrl));
+  assert.ok(allHaveUrl, 'each surfaced candidate carries a profile URL for a follow-up create');
+  assert.strictEqual(appdb._tags.length, 1, 'no contacts auto-created — only the matched friend tagged');
 });
 
 test('runGeoEnrichment: a LinkedIn scan overwrites ONLY a meeting-guess, never a manual location tag', async () => {
