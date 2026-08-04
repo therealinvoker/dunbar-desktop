@@ -588,6 +588,18 @@ body {
   background: var(--c-accent-wash);
 }
 
+/* The Google Calendar connected pill lists the connected account(s). Cap its width and ellipsis the
+   overflow so a long email — or a Google shared/group-calendar id (…@group.calendar.google.com) — can
+   never stretch or wrap the row. The full raw account list stays available via the badge's `title`
+   tooltip (set in renderGcalRow). `inline-block` is needed for text-overflow to apply to the span. */
+.source .badge.badge-accounts {
+  display: inline-block;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
 .source.disabled .label {
   color: var(--c-faint);
 }

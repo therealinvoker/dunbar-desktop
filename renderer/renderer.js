@@ -645,6 +645,14 @@ let emailPresets = null;
 let gcalBusy = false;
 let gcalConnected = false;
 let gcalStatusMessage = '';
+// The connected Google Calendar row's pill is driven by the PERSISTED connected-accounts marker (read
+// from main via `getGoogleCalendarStatus`), not just this session's connect result — so the row shows
+// "Connected/Reconnect…" after a reload/restart without re-authing (the connected flag itself is
+// in-memory, which is why it needs rehydrating on boot). `gcalAccountsLabel` is the compact pill text
+// (primary account + "+N more", shared-calendar ids shown friendly); `gcalAccountsTitle` is the full
+// raw list surfaced as the pill's hover tooltip so no detail is lost. See rehydrateGcalConnection.
+let gcalAccountsLabel = '';
+let gcalAccountsTitle = '';
 
 function badge(text, kind) {
   const span = document.createElement('span');
@@ -1226,8 +1234,17 @@ function renderGcalRow(src) {
   connectBtn.disabled = gcalBusy;
 
   const badges = [];
-  if (gcalConnected) badges.push(badge(gcalStatusMessage || 'Connected ✓', 'ok'));
-  else if (gcalStatusMessage) badges.push(badge(gcalStatusMessage, 'warn'));
+  if (gcalConnected) {
+    // Compact connected pill: the connected-accounts label (primary + "+N more", shared-calendar ids
+    // shown friendly), CSS-ellipsised so a long email / group id can't overflow or wrap the row. The
+    // full raw account list stays available on hover via `title`.
+    const connectedBadge = badge(gcalAccountsLabel || gcalStatusMessage || 'Connected ✓', 'ok');
+    connectedBadge.classList.add('badge-accounts');
+    if (gcalAccountsTitle) connectedBadge.title = gcalAccountsTitle;
+    badges.push(connectedBadge);
+  } else if (gcalStatusMessage) {
+    badges.push(badge(gcalStatusMessage, 'warn'));
+  }
 
   li.append(controlsGroup([connectBtn], badges));
   return li;
@@ -1265,8 +1282,17 @@ async function onConnectGcal() {
     }
     gcalConnected = true;
     const people = typeof res.people === 'number' ? res.people : 0;
-    gcalStatusMessage =
-      res.message || (people > 0 ? `${fmtCount(people)} people from meetings` : 'Connected ✓');
+    // The connected pill is driven by the compact connected-accounts summary, not the raw app message
+    // (which can be a long "N Google accounts · a@x, family…@group.calendar.google.com"). Re-read the
+    // freshly-persisted marker so the pill shows the same clean label a restart would. If the marker
+    // isn't readable yet (rare race), fall back to a compact label derived from this run's result.
+    gcalStatusMessage = '';
+    const refreshed = await refreshGcalStatus();
+    if (!refreshed) {
+      gcalConnected = true;
+      gcalAccountsLabel = compactGcalLabelFallback(res.email);
+      gcalAccountsTitle = typeof res.email === 'string' ? res.email : '';
+    }
     els.status.textContent = '';
     showToast({
       kind: 'success',
@@ -1290,6 +1316,53 @@ async function onConnectGcal() {
     gcalBusy = false;
     renderSources();
   }
+}
+
+/**
+ * A compact, never-ugly fallback pill label from a single connect result's account id — used only in
+ * the rare case the persisted marker isn't readable immediately after connect. A Google group/shared-
+ * calendar resource id (`…@group.calendar.google.com`) is a machine identifier, so it's shown as a
+ * friendly "Shared calendar" rather than the raw id; a real inbox is shown as-is. The normal path uses
+ * the main-computed label from refreshGcalStatus instead.
+ */
+function compactGcalLabelFallback(email) {
+  const value = typeof email === 'string' ? email.trim() : '';
+  if (!value) return 'Connected';
+  return value.toLowerCase().endsWith('@group.calendar.google.com') ? 'Shared calendar' : value;
+}
+
+/**
+ * Read the PERSISTED Google Calendar connected state from main and reflect it in module state
+ * (`gcalConnected` + the compact `gcalAccountsLabel` / `gcalAccountsTitle` pill). Returns true when a
+ * connection is on file. This is the seam that fixes the "connected state doesn't survive a reload"
+ * bug: the flag is otherwise in-memory only, so without reading the persisted marker the row always
+ * booted to "Connect…". Never throws — a read failure leaves the current state untouched and returns
+ * false. Does NOT itself re-render; callers decide when to repaint.
+ */
+async function refreshGcalStatus() {
+  try {
+    const status = await window.dunbar.getGoogleCalendarStatus();
+    if (status && status.connected) {
+      gcalConnected = true;
+      gcalAccountsLabel = status.label || 'Connected';
+      gcalAccountsTitle = status.title || '';
+      return true;
+    }
+  } catch {
+    // Best-effort rehydration — a read hiccup just leaves the row in its current (default) state.
+  }
+  return false;
+}
+
+/**
+ * Startup rehydration: if Google Calendar is already connected (a persisted refresh-token/connected-
+ * account marker exists), flip the row to its Connected/Reconnect… pill — with the compact accounts
+ * label + tooltip — instead of the default "Connect…" button, WITHOUT re-authing. Re-renders only when
+ * a connection is actually found so it never disturbs the not-connected default. Called once on boot.
+ */
+async function rehydrateGcalConnection() {
+  const connected = await refreshGcalStatus();
+  if (connected) renderSources();
 }
 
 function renderSources() {
@@ -4719,6 +4792,12 @@ renderSectionFromCache();
   // unlock the sources with no click. Reads no app-data while FDA is absent (see
   // syncPermissionsPassively), so this never fires the macOS "App Data" prompt on startup.
   syncPermissionsPassively();
+
+  // Rehydrate the Google Calendar row from the PERSISTED connected marker so a reload/restart shows
+  // Connected/Reconnect… (and the status-mirror checkbox stays checked) without re-authing — the
+  // connected flag is otherwise in-memory only. Reads the shared `settings` marker via main (appdb is
+  // ready before the window opens), independent of the app <webview> load.
+  rehydrateGcalConnection();
 
   mountAppView();
 

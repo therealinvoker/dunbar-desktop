@@ -216,6 +216,17 @@ contextBridge.exposeInMainWorld('dunbar', {
   connectGoogleCalendar: () => ipcRenderer.invoke('gcal-connect-import'),
 
   /**
+   * Read the PERSISTED Google Calendar connected state so the row rehydrates on startup (the renderer's
+   * connected flag is in-memory only, so without this a reload/restart reverts the row to "Connect…"
+   * even though the refresh token + connected-account marker are still on file). Reads the shared
+   * `settings` marker via main (the same table the app view wrote on connect) →
+   * { connected, count, label, title }. `label` is the compact pill text (primary account + "+N more",
+   * shared-calendar ids shown as a friendly name); `title` is the full raw list for the tooltip.
+   * Read-only; never rejects (a missing marker → { connected:false }).
+   */
+  getGoogleCalendarStatus: () => ipcRenderer.invoke('gcal-connection-status'),
+
+  /**
    * Contacts write-back (Phase B step 1). Read the "Let Dunbar update my Contacts" toggle + a fresh
    * Contacts write auth status → { enabled, authStatus }. authStatus is 'authorized'|'denied'|
    * 'restricted'|'notDetermined'|'unknown'|'helper-missing'|'error'.

@@ -76,6 +76,7 @@ const { performRelayFetch } = require('./lib/relayFetch');
 const { forwardGeocode } = require('./lib/forwardGeocode');
 const googleCalendarOauth = require('./lib/googleCalendarOauth');
 const { runGcalConnectImport } = require('./lib/gcalConnectImport');
+const { summarizeCalendarConnection } = require('./lib/calendarConnectedState');
 const contactsWrite = require('./lib/contactsWrite');
 const contactsWritebackState = require('./lib/contactsWritebackState');
 const contactsWriteback = require('./lib/contactsWriteback');
@@ -3264,6 +3265,24 @@ ipcMain.handle('gcal-connect-import', async () =>
     // logs instead of silently stopping after `token exchange ok`. Secret-free; forwards nothing.
     log: dlog,
   }),
+);
+
+// Persisted key for the Google Calendar "connected" marker in the shared `settings` table. This is
+// the EXACT key dunbar-app writes on a successful connect (repository.ts `CAL_CONNECTED_SETTING_KEY`
+// = 'connected_cal_google', via `serializeCalendarAccounts`). Mirrored here (main is plain Node and
+// can't import the app's TS) so the chrome can read the SAME marker back on startup. If the app-side
+// constant ever changes, mirror it here.
+const CAL_CONNECTED_SETTING_KEY = 'connected_cal_google';
+
+// Startup REHYDRATION for the desktop chrome's Google Calendar row. The renderer's connected flag is
+// in-memory only (falsy on every load), so after a reload/restart the row wrongly showed "Connect…"
+// even though the OAuth refresh token + connected-account marker were still on file. This reads that
+// SAME persisted marker from the shared `settings` table (the app view wrote it through this exact
+// appdb handle) and returns the compact { connected, count, label, title } the row paints — so the
+// pill rehydrates to Connected/Reconnect… with no re-auth. Read-only + tolerant (a missing marker →
+// { connected:false }). See lib/calendarConnectedState.js for the pure parse/format.
+ipcMain.handle('gcal-connection-status', async () =>
+  summarizeCalendarConnection(appdb.getSetting(CAL_CONNECTED_SETTING_KEY)),
 );
 
 // Provider presets (Gmail/iCloud/Outlook) for the Email connect form: host/port/secure only — never
