@@ -581,6 +581,76 @@ test('appdb: hydrateFromBytes PRESERVES the relay-only registry a peer DB would 
   assert.strictEqual(mapping, 'scX', 'the shared_circle_for mapping is kept — its registry row is present');
 });
 
+test('appdb: hydrateFromBytes UNIONs pooled contributions a peer DB lacks (both survive)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A PEER (phone) DB that has NO contributions for this circle (they never reached it). Capture those
+  // bytes to hydrate from — a naive full-DB replace would adopt this empty table and wipe BOTH rows.
+  const peerBytes = appdb.exportBytes();
+
+  // THIS device holds TWO contributions to the SAME shared circle (the reported "VCs had 2 friends").
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_contributions (id,shared_circle_id,contributor_id,name,updated_at,deleted) VALUES " +
+      "('vcs:me:friendA','vcs','me','Friend A',100,0),('vcs:me:friendB','vcs','me','Friend B',200,0)",
+  });
+
+  // Adopt the peer's bytes (the phone→desktop full-DB hydrate a normal sync converge runs).
+  appdb.hydrateFromBytes(peerBytes);
+
+  const rows = appdb
+    .handle({
+      op: 'all',
+      sql: "SELECT id, name FROM shared_circle_contributions WHERE shared_circle_id = 'vcs' AND deleted = 0 ORDER BY updated_at",
+    })
+    .rows;
+
+  assert.strictEqual(rows.length, 2, 'BOTH contributions survived the hydrate — neither older row was dropped');
+  assert.deepStrictEqual(
+    rows.map((r) => r.name),
+    ['Friend A', 'Friend B'],
+    'the older AND the most-recent contribution are both present',
+  );
+});
+
+test('appdb: hydrateFromBytes merges contributions row-level LWW (newer peer edit wins; local-only kept)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // The PEER carries a NEWER edit of Friend A (updated_at 300). Capture those bytes.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_contributions (id,shared_circle_id,contributor_id,name,updated_at,deleted) " +
+      "VALUES ('vcs:me:friendA','vcs','me','Friend A EDITED',300,0)",
+  });
+  const peerBytes = appdb.exportBytes();
+
+  // THIS device holds an OLDER copy of Friend A (100) plus a peer-absent Friend B (200).
+  appdb.handle({ op: 'run', sql: "UPDATE shared_circle_contributions SET name = 'Friend A', updated_at = 100 WHERE id = 'vcs:me:friendA'" });
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_contributions (id,shared_circle_id,contributor_id,name,updated_at,deleted) " +
+      "VALUES ('vcs:me:friendB','vcs','me','Friend B',200,0)",
+  });
+
+  appdb.hydrateFromBytes(peerBytes);
+
+  const a = appdb
+    .handle({ op: 'all', sql: "SELECT name, updated_at FROM shared_circle_contributions WHERE id = 'vcs:me:friendA'" })
+    .rows[0];
+  const b = appdb
+    .handle({ op: 'all', sql: "SELECT name FROM shared_circle_contributions WHERE id = 'vcs:me:friendB'" })
+    .rows[0];
+
+  assert.strictEqual(a.name, 'Friend A EDITED', 'the NEWER peer edit is not clobbered by the older local row');
+  assert.strictEqual(a.updated_at, 300, 'the winning row carries the newer updated_at (LWW)');
+  assert.ok(b, 'a contribution present only on THIS device still survives the union');
+});
+
 test('appdb: hydrateFromBytes PRUNES a shared_circle_for mapping with no registry row, keeps a backed one', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
