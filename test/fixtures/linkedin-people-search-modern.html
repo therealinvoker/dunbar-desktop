@@ -1,0 +1,65 @@
+<!--
+  Representative (trimmed) CURRENT-shape LinkedIn people-search results page. Unlike the legacy
+  fixture (linkedin-people-search.html), this markup has NONE of the old
+  `reusable-search__result-container` / `entity-result` container classes — the result containers use
+  obfuscated/rotating class names, and each person is rendered with TWO `/in/<slug>` anchors (the avatar
+  link + the name link). This exercises the layout-resilient, `/in/`-anchor-FIRST path in
+  lib/linkedinGeoScrape.scrapeResultCards (which must NOT depend on the container class names). If the
+  real live markup differs, capture it with DUNBAR_LINKEDIN_DUMP=1 and update this fixture.
+-->
+<html>
+  <body>
+    <div class="search-results-container">
+      <ul role="list">
+        <!-- Ada: avatar anchor carries an aria-label name; name anchor carries an aria-hidden span. -->
+        <li>
+          <div class="mb1 pjLXzaKKljFyBoiUtChJ">
+            <a class="Cln@aVATAR" href="https://www.linkedin.com/in/ada-lovelace?miniProfileUrn=urn%3Ali%3Afsd_profile%3A123&amp;trk=search" aria-label="Ada Lovelace" tabindex="-1" aria-hidden="true">
+              <div class="ivm-image-view-model"><img alt="" src="https://media.example/ada.jpg" /></div>
+            </a>
+            <span class="XyZnamewrap">
+              <a class="app-aware-link scale-down" href="https://www.linkedin.com/in/ada-lovelace?miniProfileUrn=urn%3Ali%3Afsd_profile%3A123&amp;trk=search">
+                <span dir="ltr"><span aria-hidden="true">Ada Lovelace</span><span class="visually-hidden">View Ada Lovelace&rsquo;s profile</span></span>
+              </a>
+            </span>
+            <div class="QwErtY">Mathematician at Analytical Engines</div>
+            <div class="AsDfGh">Vancouver, British Columbia, Canada</div>
+          </div>
+        </li>
+
+        <!-- Grace: avatar anchor has no text (image only); name anchor has the aria-hidden name. -->
+        <li>
+          <div class="mb1 zZxXcCvVbBnNmM">
+            <a class="Cln@aVATAR" href="https://www.linkedin.com/in/grace-hopper?trk=search" tabindex="-1" aria-hidden="true">
+              <div class="ivm-image-view-model"><img alt="" src="https://media.example/grace.jpg" /></div>
+            </a>
+            <span class="XyZnamewrap">
+              <a class="app-aware-link scale-down" href="https://www.linkedin.com/in/grace-hopper?trk=search">
+                <span dir="ltr"><span aria-hidden="true">Grace Hopper</span><span class="visually-hidden">View Grace Hopper&#39;s profile</span></span>
+              </a>
+            </span>
+            <div class="QwErtY">Rear Admiral &amp; Computer Scientist</div>
+          </div>
+        </li>
+
+        <!-- Alan: PATH-ONLY href, and the name is ONLY available via the anchor's aria-label (no
+             aria-hidden span, no visible name text) — exercises the aria-label fallback + absolutizing. -->
+        <li>
+          <div class="mb1 mMnNbBvVcCxXzZ">
+            <a class="app-aware-link" href="/in/alan-turing" aria-label="View Alan Turing&rsquo;s profile">
+              <span class="visually-hidden">View Alan Turing&rsquo;s profile</span>
+            </a>
+          </div>
+        </li>
+
+        <!-- A promoted / non-person block with a NON-/in/ anchor: must be skipped, never throw. -->
+        <li>
+          <div class="promo-upsell">
+            <a class="app-aware-link" href="https://www.linkedin.com/premium/products">Try Premium</a>
+            <div class="QwErtY">Upgrade to see more</div>
+          </div>
+        </li>
+      </ul>
+    </div>
+  </body>
+</html>

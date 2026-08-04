@@ -13,6 +13,12 @@ const path = require('node:path');
 const geo = require('../lib/linkedinGeoScrape');
 
 const FIXTURE = fs.readFileSync(path.join(__dirname, 'fixtures', 'linkedin-people-search.html'), 'utf8');
+// CURRENT-shape markup: obfuscated container classes + two `/in/` anchors per person, no legacy
+// `reusable-search__result-container` / `entity-result` classes — exercises the anchor-first path.
+const FIXTURE_MODERN = fs.readFileSync(
+  path.join(__dirname, 'fixtures', 'linkedin-people-search-modern.html'),
+  'utf8',
+);
 
 // ── resolvePlaceToGeoUrn ─────────────────────────────────────────────────────────────────────────
 
@@ -187,6 +193,27 @@ test('geoIdFromUrn: extracts from geo/fs_geo/fsd_geo/param/bare forms, else ""',
   assert.strictEqual(notGeo, '');
 });
 
+// ── isLinkedinAuthWallUrl ────────────────────────────────────────────────────────────────────────
+
+test('isLinkedinAuthWallUrl: flags login/checkpoint/authwall/uas landings, not signed-in pages', () => {
+  // Sign-in / verification walls — the honest "not authenticated" signal.
+  assert.strictEqual(geo.isLinkedinAuthWallUrl('https://www.linkedin.com/login'), true);
+  assert.strictEqual(geo.isLinkedinAuthWallUrl('https://www.linkedin.com/checkpoint/challenge/'), true);
+  assert.strictEqual(geo.isLinkedinAuthWallUrl('https://www.linkedin.com/authwall?trk=x'), true);
+  assert.strictEqual(geo.isLinkedinAuthWallUrl('https://www.linkedin.com/uas/login'), true);
+
+  // Signed-in destinations (LinkedIn redirects /login → these when a session exists) are NOT walls.
+  assert.strictEqual(geo.isLinkedinAuthWallUrl('https://www.linkedin.com/feed/'), false);
+  assert.strictEqual(
+    geo.isLinkedinAuthWallUrl('https://www.linkedin.com/search/results/people/?geoUrn=%5B"103366113"%5D'),
+    false,
+  );
+  // Blank / nullish inputs never look like a wall.
+  assert.strictEqual(geo.isLinkedinAuthWallUrl(''), false);
+  assert.strictEqual(geo.isLinkedinAuthWallUrl(null), false);
+  assert.strictEqual(geo.isLinkedinAuthWallUrl(undefined), false);
+});
+
 // ── buildPeopleSearchUrl ─────────────────────────────────────────────────────────────────────────
 
 test('buildPeopleSearchUrl: builds the known first-degree, geo-filtered faceted-search shape', () => {
@@ -232,6 +259,33 @@ test('scrapeResultCards: extracts name/headline/location/profileUrl from the fix
   assert.strictEqual(grace.location, 'Greater Vancouver Metropolitan Area');
   // A path-only href is made absolute.
   assert.strictEqual(alan.profileUrl, 'https://www.linkedin.com/in/alan-turing');
+});
+
+test('scrapeResultCards: extracts CURRENT-shape results via the /in/ anchor path (no legacy container classes)', () => {
+  // The modern fixture has NONE of the old container classes and renders two `/in/` anchors per person
+  // (avatar + name). The anchor-first strategy must still recover each person once, from the profile
+  // link + the name in its aria-hidden span / aria-label, and skip the non-/in/ promo anchor.
+  const cards = geo.scrapeResultCards(FIXTURE_MODERN);
+
+  assert.strictEqual(cards.length, 3, 'three people, deduped across the avatar + name anchors; promo skipped');
+
+  const names = cards.map((c) => c.name);
+  assert.deepStrictEqual(names, ['Ada Lovelace', 'Grace Hopper', 'Alan Turing']);
+
+  const urls = cards.map((c) => c.profileUrl);
+  assert.deepStrictEqual(urls, [
+    'https://www.linkedin.com/in/ada-lovelace', // tracking query stripped
+    'https://www.linkedin.com/in/grace-hopper',
+    'https://www.linkedin.com/in/alan-turing', // path-only href absolutized; name via aria-label
+  ]);
+});
+
+test('scrapeResultCards: falls back to the legacy container path when there are no /in/ anchors but old classes exist', () => {
+  // A page with the OLD container class but a NON-/in/ link only — the anchor-first path finds nothing,
+  // so the class-based fallback runs. With no profile anchor it yields [] (never throws).
+  const legacyNoProfile =
+    '<li class="reusable-search__result-container"><a href="https://www.linkedin.com/company/acme">Acme</a></li>';
+  assert.deepStrictEqual(geo.scrapeResultCards(legacyNoProfile), []);
 });
 
 test('scrapeResultCards: returns [] (never throws) on unrecognized / empty markup', () => {
@@ -334,6 +388,48 @@ test('runGeoEnrichment: matches scraped people to friends, tags matches source:l
   // The plan carries the matched personId + location value for a possible app-side follow-up write.
   assert.deepStrictEqual(summary.plan.map((p) => p.personId).sort(), ['p1', 'p2']);
   assert.ok(summary.plan.every((p) => p.location === 'Vancouver'));
+});
+
+test('runGeoEnrichment: matches a scraped person by normalized profileUrl even when the name differs', async () => {
+  const appdb = fakeAppdb();
+  // The friend's stored name would NOT name-match the scraped card ("Ada Lovelace"), but their stored
+  // LinkedIn profile URL does — so the URL match resolves them.
+  const summary = await geo.runGeoEnrichment({
+    placeName: 'Vancouver',
+    existingFriends: [
+      { personId: 'pURL', name: 'Ada L. (work)', linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' },
+    ],
+    scrapePage: async () => FIXTURE,
+    appdb,
+    runExclusive,
+    sleep: noSleep,
+    maxPages: 1,
+  });
+
+  assert.strictEqual(summary.matched, 1, 'matched Ada by URL despite the name mismatch');
+  assert.deepStrictEqual(appdb._tags, [{ personId: 'pURL', tag: 'Vancouver', source: 'linkedin' }]);
+});
+
+test('runGeoEnrichment: prefers a URL match over a name match when both resolve', async () => {
+  const appdb = fakeAppdb();
+  // Two friends could claim the scraped "Ada Lovelace": one by URL (name differs), one by name (no URL).
+  // The URL match is more precise and must win — the name-only friend must NOT be tagged.
+  const summary = await geo.runGeoEnrichment({
+    placeName: 'Vancouver',
+    existingFriends: [
+      { personId: 'pURL', name: 'Different Person', linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' },
+      { personId: 'pNAME', name: 'Ada Lovelace' },
+    ],
+    scrapePage: async () => FIXTURE,
+    appdb,
+    runExclusive,
+    sleep: noSleep,
+    maxPages: 1,
+  });
+
+  assert.strictEqual(summary.matched, 1);
+  assert.deepStrictEqual(summary.plan.map((p) => p.personId), ['pURL'], 'URL match preferred');
+  assert.ok(!appdb._tags.some((t) => t.personId === 'pNAME'), 'name-only friend not tagged');
 });
 
 test('runGeoEnrichment: is idempotent — a re-run enriches nobody new (marker + deterministic tag)', async () => {

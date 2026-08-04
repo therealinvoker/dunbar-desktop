@@ -6,6 +6,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, nativeImage, Menu, clipboard } = require('electron');
 const QRCode = require('qrcode');
 const { autoUpdater } = require('electron-updater');
@@ -2360,38 +2361,190 @@ async function linkedinFetchJson(win, url) {
   }
 }
 
+/** Small awaitable delay used by the results-render poll below. */
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Navigate the isolated window to `url` and return the page HTML for lib/linkedinGeoScrape to parse.
- * If LinkedIn presents a login / checkpoint / auth-wall, SHOW the window (so the user can sign in or
- * solve the CAPTCHA), flag `state.needsAuth`, and throw so the orchestrator stops this search cleanly.
+ * Resolve when the (now-visible) LinkedIn window navigates OFF an auth wall onto a signed-in page —
+ * i.e. the user finished signing in / solving the CAPTCHA — or `timeoutMs` elapses, or the user closes
+ * the window. Returns true only when we land on a signed-in linkedin.com URL. Listens on the nav events
+ * AND polls (LinkedIn's post-login redirect chain is client-side and doesn't always emit did-navigate).
+ */
+function waitForSignIn(win, timeoutMs = 180000) {
+  return new Promise((resolve) => {
+    if (!win || win.isDestroyed()) return resolve(false);
+    const contents = win.webContents;
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearInterval(poll);
+      if (!contents.isDestroyed()) {
+        contents.removeListener('did-navigate', onNav);
+        contents.removeListener('did-navigate-in-page', onNav);
+        contents.removeListener('did-stop-loading', onNav);
+      }
+      if (!win.isDestroyed()) win.removeListener('closed', onClosed);
+      resolve(val);
+    };
+    const check = () => {
+      if (win.isDestroyed() || contents.isDestroyed()) return finish(false);
+      const cur = contents.getURL();
+      if (isLinkedinUrl(cur) && !linkedinGeoScrape.isLinkedinAuthWallUrl(cur)) finish(true);
+    };
+    const onNav = () => check();
+    const onClosed = () => finish(false);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    const poll = setInterval(check, 750);
+    contents.on('did-navigate', onNav);
+    contents.on('did-navigate-in-page', onNav);
+    contents.on('did-stop-loading', onNav);
+    win.on('closed', onClosed);
+    check(); // in case we're already signed in by the time we start waiting
+  });
+}
+
+/**
+ * Reveal the (otherwise headless) LinkedIn window so the user can sign in, wait until they navigate off
+ * the auth wall, then HIDE it again and continue headlessly. Flags `state.needsAuth` while the wall is
+ * up and clears it on success. Returns true when authentication completed, false on timeout / close.
+ */
+async function revealForSignIn(win, state) {
+  if (!win || win.isDestroyed()) return false;
+  if (state) state.needsAuth = true;
+  if (!win.isVisible()) win.show();
+  win.focus();
+  const signedIn = await waitForSignIn(win);
+  if (signedIn) {
+    if (state) state.needsAuth = false;
+    if (!win.isDestroyed() && win.isVisible()) win.hide();
+  }
+  return signedIn;
+}
+
+/**
+ * Make sure the isolated window is on a signed-in linkedin.com origin BEFORE the search runs. Loads the
+ * feed (a cheap authed page); if a valid persisted session exists the window stays HIDDEN and the user
+ * sees nothing. Only an actual auth wall reveals the window for a one-time sign-in (then re-hides it).
+ * A non-wall, non-linkedin landing (a transient network hiccup) is treated as inconclusive → proceed
+ * headlessly and let the per-page scrape surface a wall if the session is truly missing. Returns
+ * `{ ok, needsAuth }`.
+ */
+async function ensureLinkedinSignedIn(win, state) {
+  if (!win || win.isDestroyed()) return { ok: false, needsAuth: false };
+  const contents = win.webContents;
+  try {
+    await loadUrlAndWait(contents, 'https://www.linkedin.com/feed/');
+  } catch {
+    // A feed-load hiccup isn't fatal — resolution/scrape retry, and a real wall is caught per-page.
+  }
+  const landed = contents.getURL();
+  if (!linkedinGeoScrape.isLinkedinAuthWallUrl(landed)) return { ok: true, needsAuth: false };
+  const signedIn = await revealForSignIn(win, state);
+  return { ok: signedIn, needsAuth: !signedIn };
+}
+
+/**
+ * Poll (bounded) for a signal that LinkedIn's client-rendered results have PAINTED before we snapshot
+ * the DOM — a profile anchor `a[href*="/in/"]` or a plausible result container. This is the fix for the
+ * old "snapshot at did-stop-loading, before React paints" empty-scrape bug. Always resolves (true when
+ * a signal appeared, false at the time cap) so the caller can safely snapshot whatever is present.
+ */
+async function waitForResultsRendered(contents, { timeoutMs = 8000, intervalMs = 250 } = {}) {
+  const probe = `(() => { try {
+    if (document.querySelector('a[href*="/in/"]')) return true;
+    if (document.querySelector('.reusable-search__result-container, .entity-result, [data-chameleon-result-urn], .search-results-container li')) return true;
+    return false;
+  } catch (e) { return false; } })()`;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    let ready = false;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      ready = await contents.executeJavaScript(probe, true);
+    } catch {
+      ready = false;
+    }
+    if (ready) return true;
+    // eslint-disable-next-line no-await-in-loop
+    await delay(intervalMs);
+  }
+  return false;
+}
+
+/** True when the LinkedIn HTML dump is enabled (DUNBAR_LINKEDIN_DUMP truthy, or the DUNBAR_DEBUG flag). */
+function isLinkedinDumpEnabled() {
+  const v = process.env.DUNBAR_LINKEDIN_DUMP;
+  const flagged = typeof v === 'string' && v !== '' && v !== '0' && v.toLowerCase() !== 'false';
+  return flagged || isDebugEnabled();
+}
+
+/**
+ * DEBUG-only: write the captured people-search `outerHTML` to a temp file and log the absolute path, so
+ * the user can run the flow signed-in and hand back the REAL markup for selector verification. OFF by
+ * default — gated behind DUNBAR_LINKEDIN_DUMP (or DUNBAR_DEBUG). Never throws.
+ */
+function maybeDumpLinkedinHtml(url, html) {
+  if (!html || !isLinkedinDumpEnabled()) return;
+  try {
+    const file = path.join(os.tmpdir(), `dunbar-linkedin-${Date.now()}.html`);
+    fs.writeFileSync(file, html, 'utf8');
+    console.log(
+      `[linkedin-geo] HTML dump (${html.length} bytes) for ${url} → ${file}`,
+    );
+  } catch (err) {
+    console.warn(`[linkedin-geo] HTML dump failed — ${err && err.message ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * Navigate the isolated (headless) window to `url` and return the fully-rendered page HTML for
+ * lib/linkedinGeoScrape to parse. If LinkedIn presents a login / checkpoint / auth-wall mid-run, REVEAL
+ * the window so the user can sign in, then re-hide it and re-load the target once authenticated; if the
+ * user abandons sign-in, throw so the orchestrator stops this search cleanly. Before snapshotting, POLL
+ * for a results signal so we capture the client-rendered React results, not the pre-paint shell.
  */
 async function scrapeLinkedinPage(win, url, state) {
   if (!win || win.isDestroyed()) throw new Error('LinkedIn window is not available');
   const contents = win.webContents;
   await loadUrlAndWait(contents, url);
-  const landed = contents.getURL();
-  if (/\/(login|checkpoint|authwall)|uas\/login/i.test(landed)) {
-    if (state) state.needsAuth = true;
-    if (!win.isVisible()) win.show();
-    win.focus();
-    throw new Error('LinkedIn needs sign-in or verification — the LinkedIn window has been opened so you can continue, then run the search again.');
+  let landed = contents.getURL();
+  if (linkedinGeoScrape.isLinkedinAuthWallUrl(landed)) {
+    const signedIn = await revealForSignIn(win, state);
+    if (!signedIn) {
+      throw new Error('LinkedIn needs sign-in or verification — sign in on the LinkedIn window, then run the search again.');
+    }
+    // Re-hidden and authenticated — re-load the target search URL headlessly.
+    await loadUrlAndWait(contents, url);
+    landed = contents.getURL();
+    if (linkedinGeoScrape.isLinkedinAuthWallUrl(landed)) {
+      throw new Error('LinkedIn still needs sign-in or verification — run the search again once signed in.');
+    }
   }
+  // Wait for the client-rendered results to paint before we snapshot (bounded; falls through at the cap).
+  await waitForResultsRendered(contents);
   const html = await contents.executeJavaScript(
     'document.documentElement ? document.documentElement.outerHTML : ""',
   );
-  return typeof html === 'string' ? html : '';
+  const out = typeof html === 'string' ? html : '';
+  maybeDumpLinkedinHtml(url, out);
+  return out;
 }
 
-// Open (and show) the isolated persist:linkedin surface so the user can sign in ONCE; the session then
-// persists across launches and is reused for every subsequent search. Resolves as soon as the login
-// page is loaded — it does NOT block waiting for the user to finish authenticating.
+// Ensure the isolated persist:linkedin session is signed in, reusing the ONE hidden window. When a
+// valid session already exists the user sees NO window (pure background); only a real auth wall reveals
+// a window for a one-time sign-in, which is then re-hidden the moment they land on a signed-in page.
+// Blocks until sign-in completes (or the user abandons it) so the app's `authenticated` flag is honest.
 ipcMain.handle('linkedin-geo-auth-open', async () => {
   try {
-    const win = ensureLinkedinGeoWindow({ show: true });
-    win.show();
-    win.focus();
-    await loadUrlAndWait(win.webContents, 'https://www.linkedin.com/login');
-    return { ok: true, authenticated: isLinkedinUrl(win.webContents.getURL()) };
+    const win = ensureLinkedinGeoWindow({ show: false });
+    const state = { needsAuth: false };
+    const auth = await ensureLinkedinSignedIn(win, state);
+    // `authenticated:false` when the user closed/abandoned the sign-in window → the app prompts them.
+    return { ok: true, authenticated: auth.ok && !state.needsAuth };
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err) };
   }
@@ -2413,13 +2566,16 @@ ipcMain.handle('linkedin-geo-search', async (_event, args) => {
   const state = { needsAuth: false };
   try {
     const win = ensureLinkedinGeoWindow({ show: false });
-    // Make sure we're on a linkedin.com origin first (so typeahead + scrape use the session cookies).
-    if (!isLinkedinUrl(win.webContents.getURL())) {
-      try {
-        await loadUrlAndWait(win.webContents, 'https://www.linkedin.com/feed/');
-      } catch {
-        // A feed-load hiccup isn't fatal — resolution falls back to the curated map + scrape retries.
-      }
+    // Make sure we're on a signed-in linkedin.com origin FIRST (so typeahead + scrape use the session
+    // cookies). Headless when a session exists; only a real auth wall reveals the window for a one-time
+    // sign-in (then re-hides it). If the user abandons sign-in, stop cleanly with needsAuth — no scrape.
+    const auth = await ensureLinkedinSignedIn(win, state);
+    if (!auth.ok) {
+      return {
+        error: 'LinkedIn needs sign-in or verification — sign in on the LinkedIn window, then run the search again.',
+        needsAuth: true,
+        canceled: false,
+      };
     }
     const summary = await linkedinGeoScrape.runGeoEnrichment({
       placeName,
@@ -2442,6 +2598,17 @@ ipcMain.handle('linkedin-geo-search', async (_event, args) => {
     return { error: err && err.message ? err.message : String(err), needsAuth: state.needsAuth };
   } finally {
     linkedinGeoSearchInFlight = false;
+    // Never leave an orphan VISIBLE window on the normal path — the whole search runs headless. When the
+    // run needs auth we intentionally keep the window up so the user can sign in and retry; otherwise
+    // re-hide it (the persist:linkedin session lives on disk, so hiding never loses the login).
+    if (
+      !state.needsAuth &&
+      linkedinGeoWindow &&
+      !linkedinGeoWindow.isDestroyed() &&
+      linkedinGeoWindow.isVisible()
+    ) {
+      linkedinGeoWindow.hide();
+    }
   }
 });
 
