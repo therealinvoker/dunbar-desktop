@@ -94,6 +94,26 @@ test('gcalConnectImport: success with a non-numeric people count defaults to 0',
   assert.deepStrictEqual(out, { ok: true, people: 0, email: undefined, message: undefined });
 });
 
+test('gcalConnectImport: a forward that never resolves times out with a clean error (no infinite hang)', async () => {
+  // Reproduces the "stuck on Connecting…" bug: OAuth succeeds but the app-view forward never settles.
+  // With a bounded timeoutMs the orchestrator resolves { ok:false } instead of hanging forever.
+  const logs = [];
+  const out = await runGcalConnectImport({
+    connect: async () => ({ accessToken: 'ya29.tok', refreshToken: '1//r' }),
+    forwardToApp: () => new Promise(() => {}), // never resolves
+    timeoutMs: 20,
+    log: (msg) => logs.push(msg),
+  });
+
+  assert.strictEqual(out.ok, false);
+  assert.match(out.error, /within 0s|didn’t finish importing/i);
+  // We logged the "importing…" step before the wait and the non-completion after it.
+  assert.ok(
+    logs.some((l) => /importing via the Dunbar window/i.test(l)),
+    'logs the post-token-exchange import step',
+  );
+});
+
 test('gcalConnectImport: throws if required deps are missing', async () => {
   await assert.rejects(() => runGcalConnectImport({ forwardToApp: async () => ({ ok: true }) }), /connect/);
   await assert.rejects(() => runGcalConnectImport({ connect: async () => ({}) }), /forwardToApp/);

@@ -3260,6 +3260,9 @@ ipcMain.handle('gcal-connect-import', async () =>
       }),
     forwardToApp: (accessToken, refreshToken) =>
       mcpWriteBridge.forwardWrite('connectGoogleCalendar', { accessToken, refreshToken }),
+    // Trace the post-token-exchange step (import via the app view) so a future hang is visible in the
+    // logs instead of silently stopping after `token exchange ok`. Secret-free; forwards nothing.
+    log: dlog,
   }),
 );
 

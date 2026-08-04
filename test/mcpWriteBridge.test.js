@@ -170,6 +170,37 @@ test('mcpWriteBridge: a non-object result becomes a structured error', async () 
   assert.match(out.error, /no result/i);
 });
 
+test('mcpWriteBridge: a hung app-view hook times out and does NOT wedge the write queue', async () => {
+  // A never-resolving executeJavaScript (the Google Calendar "stuck on Connecting…" root cause):
+  // without a bound this would hang forever INSIDE the runExclusive mutex, blocking every later
+  // write. With executeTimeoutMs the forward rejects → { ok:false }, and the queue must advance so a
+  // subsequent forward still runs.
+  const hung = {
+    scripts: [],
+    isDestroyed: () => false,
+    executeJavaScript: async (script) => {
+      hung.scripts.push(script);
+      return new Promise(() => {}); // never resolves
+    },
+  };
+  mcpWriteBridge.configure({ getAppViewContents: () => hung, executeTimeoutMs: 20 });
+
+  const timedOut = await mcpWriteBridge.forwardWrite('connectGoogleCalendar', { accessToken: 'a' });
+
+  assert.strictEqual(timedOut.ok, false);
+  assert.match(timedOut.error, /within \d+s|did not respond/i);
+
+  // The mutex advanced despite the hang — a following forward against a healthy view still resolves.
+  const healthy = fakeContents({ ok: true, id: 'p2', fields: [] });
+  mcpWriteBridge.configure({ getAppViewContents: () => healthy });
+  const after = await mcpWriteBridge.forwardWrite('create', { name: 'Ada' });
+
+  assert.strictEqual(after.ok, true);
+
+  // Restore a generous bound so later tests in this file aren't affected.
+  mcpWriteBridge.configure({ executeTimeoutMs: 120000 });
+});
+
 test('mcpWriteBridge: an unknown op is rejected cleanly', async () => {
   const contents = fakeContents({ ok: true });
   mcpWriteBridge.configure({ getAppViewContents: () => contents });
