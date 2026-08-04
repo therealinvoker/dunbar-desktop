@@ -19,6 +19,14 @@ const FIXTURE_MODERN = fs.readFileSync(
   path.join(__dirname, 'fixtures', 'linkedin-people-search-modern.html'),
   'utf8',
 );
+// A trimmed slice of a REAL current-markup dump (obfuscated hashed classes, no semantic result classes):
+// two genuine in-list results (each a `role="listitem"`, each also carrying a within-card mutual-
+// connections facepile), followed by a "People also viewed" aside whose profiles (incl. jowyang) are NOT
+// geo-filtered. Exercises the SCOPED results-list extraction that excludes aux modules + mutuals.
+const FIXTURE_AUX = fs.readFileSync(
+  path.join(__dirname, 'fixtures', 'linkedin-people-search-aux-modules.html'),
+  'utf8',
+);
 // A realistic CURRENT Voyager GraphQL geo-typeahead body: results nested under
 // `data.searchDashReusableTypeaheadByType.elements[]`, each carrying the geo urn on a nested
 // entityLockup (`target.entityUrn` / `target.trackingUrn`). First element = Whistler.
@@ -594,6 +602,37 @@ test('scrapeResultCards: extracts CURRENT-shape results via the /in/ anchor path
   ]);
 });
 
+test('scrapeResultCards: SCOPES to the results list — excludes aux-module + within-card mutual anchors', () => {
+  // Regression for the "tagged people who aren't in the city" bug: the obfuscated current markup has no
+  // semantic result classes, so the old anchor-first path grabbed EVERY /in/ anchor on the page — incl.
+  // the "People also viewed" aside (jowyang / Jeremiah Owyang, SF-based) and within-card mutual-connection
+  // facepiles — and falsely tagged them as in-geo. Extraction must now yield ONLY the primary results.
+  const cards = geo.scrapeResultCards(FIXTURE_AUX);
+
+  const names = cards.map((c) => c.name);
+  const urls = cards.map((c) => c.profileUrl);
+
+  assert.deepStrictEqual(names, ['Matt Ball', 'Scott McInnes'], 'only the two in-list results');
+  assert.deepStrictEqual(urls, [
+    'https://www.linkedin.com/in/matt-ball-450a352',
+    'https://www.linkedin.com/in/scottmcinnesceo',
+  ]);
+
+  // The aux-module profile (the reported false positive) is NEVER returned.
+  assert.ok(!urls.some((u) => /jowyang/i.test(u)), 'jowyang (People-also-viewed) excluded');
+  assert.ok(!names.some((n) => /owyang/i.test(n)), 'Jeremiah Owyang excluded by name too');
+  // Within-card mutual-connection profiles are excluded (only the card subject is kept).
+  const mutuals = ['dariomeli', 'noelpullen', 'michaelciebin', 'myzonemike'];
+  assert.ok(!urls.some((u) => mutuals.some((s) => u.includes(s))), 'within-card mutuals excluded');
+});
+
+test('scrapeByResultList: returns [] when the page has no role="listitem" (falls through to other paths)', () => {
+  // The legacy + modern fixtures carry no role="listitem", so the scoped path yields nothing and
+  // scrapeResultCards falls back — proving the scoped path is additive, not a regression.
+  assert.deepStrictEqual(geo.scrapeByResultList(FIXTURE), []);
+  assert.deepStrictEqual(geo.scrapeByResultList(FIXTURE_MODERN), []);
+});
+
 test('scrapeResultCards: falls back to the legacy container path when there are no /in/ anchors but old classes exist', () => {
   // A page with the OLD container class but a NON-/in/ link only — the anchor-first path finds nothing,
   // so the class-based fallback runs. With no profile anchor it yields [] (never throws).
@@ -702,6 +741,35 @@ test('runGeoEnrichment: matches scraped people to friends, tags matches source:l
   // The plan carries the matched personId + location value for a possible app-side follow-up write.
   assert.deepStrictEqual(summary.plan.map((p) => p.personId).sort(), ['p1', 'p2']);
   assert.ok(summary.plan.every((p) => p.location === 'Vancouver'));
+});
+
+test('runGeoEnrichment: does NOT tag an aux-module ("People also viewed") friend as in-city', async () => {
+  // The exact reported bug: Jeremiah Owyang (SF-based) appeared only in the Whistler page's aux modules,
+  // yet was tagged as a Whistler friend. With scoped extraction he must be SKIPPED, while a real in-list
+  // result who is a friend (Matt Ball) is still tagged.
+  const appdb = fakeAppdb();
+  const summary = await geo.runGeoEnrichment({
+    placeName: 'Whistler',
+    existingFriends: [
+      { personId: 'inlist', name: 'Matt Ball' },
+      { personId: 'aux', name: 'Jeremiah Owyang' }, // only in the People-also-viewed aside
+      { personId: 'mutual', name: 'Dario Meli' }, // only a within-card mutual-connection facepile link
+    ],
+    scrapePage: async () => FIXTURE_AUX,
+    appdb,
+    runExclusive,
+    sleep: noSleep,
+    maxPages: 1,
+  });
+
+  assert.strictEqual(summary.scraped, 2, 'only the two in-list results are scraped (aux + mutuals excluded)');
+  assert.deepStrictEqual(
+    appdb._tags,
+    [{ personId: 'inlist', tag: 'Whistler', source: 'linkedin' }],
+    'only the in-list friend is tagged',
+  );
+  assert.ok(!appdb._tags.some((t) => t.personId === 'aux'), 'the aux-module friend (Owyang) is NOT tagged');
+  assert.ok(!appdb._tags.some((t) => t.personId === 'mutual'), 'the within-card mutual friend is NOT tagged');
 });
 
 test('runGeoEnrichment: forwards + prefers the UI-driven Locations-filter resolver', async () => {
