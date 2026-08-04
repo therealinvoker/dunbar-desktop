@@ -74,6 +74,7 @@ const windowState = require('./lib/windowState');
 const { isMailComposeUrl } = require('./lib/mailCompose');
 const { performRelayFetch } = require('./lib/relayFetch');
 const { forwardGeocode } = require('./lib/forwardGeocode');
+const { reverseGeocode } = require('./lib/reverseGeocode');
 const googleCalendarOauth = require('./lib/googleCalendarOauth');
 const { runGcalConnectImport } = require('./lib/gcalConnectImport');
 const { summarizeCalendarConnection } = require('./lib/calendarConnectedState');
@@ -3320,6 +3321,18 @@ ipcMain.handle('relay-fetch', async (_event, req = {}) => performRelayFetch(req)
 // preload-app.js). Always resolves (never throws) — a failure comes back as null.
 ipcMain.handle('forward-geocode', async (_event, query) =>
   forwardGeocode(typeof query === 'string' ? query : ''),
+);
+
+// Reverse-geocode a Where coordinate to the RAW Nominatim `reverse` payload (or null) in the MAIN
+// process. The app view's default browser `fetch` to Nominatim's `/reverse` is BLOCKED inside the
+// <webview>: the renderer is a web origin, so Chromium enforces CORS and `/reverse` returns no
+// `Access-Control-Allow-Origin` header. Main uses Node `https` (not subject to browser CORS) with a
+// compliant User-Agent and the merged system CA set (see lib/reverseGeocode.js). The app's
+// `reverse-geocode.ts` calls this via `window.__dunbarReverseGeocode({ lat, lng })` (installed in
+// preload-app.js) and runs its own `parseReverseGeocode` on the returned payload. Always resolves
+// (never throws) — a failure comes back as null.
+ipcMain.handle('reverse-geocode', async (_event, coord) =>
+  reverseGeocode(coord && typeof coord === 'object' ? coord : {}),
 );
 
 // Desktop Google Calendar OAuth (Authorization Code + PKCE over a loopback listener). The app view

@@ -203,6 +203,25 @@ globalThis.__dunbarForwardGeocode = function forwardGeocode(query) {
   }
 };
 
+// ── Reverse-geocode bridge (Where rail coords→place name) ─────────────────────────────────────────
+// The Where rail turns a focused pin's / viewport's COORDINATE into place names. In this <webview> the
+// app's default browser `fetch` to Nominatim's `/reverse` is BLOCKED by CORS: the renderer is a web
+// origin and `/reverse` sends no `Access-Control-Allow-Origin` header, so every lookup fails and the
+// rail can't resolve a city. Route it through MAIN, which uses Node `https` (not subject to browser
+// CORS) with a compliant User-Agent + the merged system CA set. The app's `reverse-geocode.ts` picks
+// this up on the desktop shell (isDesktopShell() && !!window.__dunbarReverseGeocode) and prefers it
+// over `fetch`, then runs its OWN `parseReverseGeocode` on the raw payload. Always resolves (never
+// rejects) — a failure comes back as null, which the app treats exactly like a failed fetch.
+globalThis.__dunbarReverseGeocode = function reverseGeocode(coord) {
+  const lat = coord && typeof coord === 'object' ? coord.lat : undefined;
+  const lng = coord && typeof coord === 'object' ? coord.lng : undefined;
+  try {
+    return ipcRenderer.invoke('reverse-geocode', { lat, lng });
+  } catch {
+    return Promise.resolve(null);
+  }
+};
+
 // ── Request-info capabilities bridge (link vs. text-back) ─────────────────────────────────────────
 // The app's "Request updated information" flow branches on whether this Mac can auto-import a TEXTED
 // reply (Path 2): that needs Full Disk Access (to read chat.db) AND an available on-device LLM
