@@ -444,3 +444,81 @@ test('deepLink is null when no LAN address is available', async () => {
   srv.stop();
   await srv.done;
 });
+
+// ── STABLE PORT (persisted across desktop restarts) ──────────────────────────
+// Root cause of "the phone shows Syncing… but never pulls the desktop": the reusable server bound a
+// FRESH ephemeral port every launch, so a paired phone's stored `last_known_port` went stale on every
+// restart and the fast path hit a dead port — leaving mDNS as the sole recovery. Persisting + reusing a
+// stable port keeps that stored port valid, and an in-use fallback keeps the server from ever failing.
+
+/** Grab a currently-free port, then release it, so a test can ask the server to reuse that exact port. */
+function grabFreePort() {
+  return new Promise((resolve, reject) => {
+    const probe = http.createServer();
+    probe.on('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+test('startFullDbServer({ port }) binds EXACTLY the preferred port when it is free', async () => {
+  const preferred = await grabFreePort();
+
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    token: 'secret',
+    host: '127.0.0.1',
+    port: preferred,
+    reusable: true,
+  });
+
+  assert.equal(srv.port, preferred, 'reuses the persisted port so the phone’s stored port stays valid');
+  // The deep link reflects the actual (preferred) bound port.
+  assert.equal(new URLSearchParams(srv.deepLink.split('?')[1]).get('port'), String(preferred));
+
+  srv.stop();
+  assert.equal(await srv.done, 'stopped');
+});
+
+test('startFullDbServer({ port }) falls back to an ephemeral port when the preferred one is in use (never rejects)', async () => {
+  // First reusable server holds a port; a second start that PREFERS the same port must not reject —
+  // it quietly falls back to an OS-assigned free port so serve-at-boot always comes up.
+  const first = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+  const taken = first.port;
+
+  const second = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    token: 'secret',
+    host: '127.0.0.1',
+    port: taken,
+    reusable: true,
+  });
+
+  assert.notEqual(second.port, taken, 'did not bind the occupied port');
+  assert.ok(Number.isInteger(second.port) && second.port > 0, 'fell back to a real ephemeral port (no reject)');
+
+  first.stop();
+  await first.done;
+  second.stop();
+  await second.done;
+});
+
+test('startFullDbServer without a port keeps the legacy ephemeral behaviour', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  assert.ok(Number.isInteger(srv.port) && srv.port > 0, 'binds an OS-assigned port when none is preferred');
+
+  srv.stop();
+  await srv.done;
+});

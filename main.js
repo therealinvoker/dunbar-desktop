@@ -524,6 +524,37 @@ function getReusableSyncToken() {
   return reusableSyncToken;
 }
 
+/**
+ * The last port the reusable Sync-devices server bound, persisted at `userData/sync-server-port` so the
+ * server prefers the SAME port across desktop restarts. This is what keeps a paired phone's stored
+ * `last_known_port` valid after a restart: without it every launch minted a fresh ephemeral port, so the
+ * phone's fast path always hit a dead port and had to rely solely on mDNS to rediscover the Mac (and
+ * silently no-op'd when mDNS didn't resolve). Read lazily; a missing/malformed file just means "bind
+ * fresh and record it". Permission-free: only ever reads/writes Dunbar's own userData directory.
+ */
+function readPreferredSyncPort() {
+  try {
+    const saved = parseInt(fs.readFileSync(path.join(app.getPath('userData'), 'sync-server-port'), 'utf8').trim(), 10);
+    if (Number.isInteger(saved) && saved > 0) return saved;
+  } catch {
+    // no saved port yet (first run) or unreadable/malformed — bind fresh and record it below
+  }
+  return undefined;
+}
+
+/** Persist the reusable sync server's ACTUAL bound port so the next launch prefers it. Best-effort. */
+function writePreferredSyncPort(port) {
+  if (!Number.isInteger(port) || port <= 0) return;
+  try {
+    fs.writeFileSync(path.join(app.getPath('userData'), 'sync-server-port'), String(port), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  } catch {
+    // couldn't persist (harmless) — we may re-pick a port next launch, and mDNS still bridges the gap
+  }
+}
+
 /** Tear down the reusable Sync-devices server + its mDNS advertisement (idempotent; called on quit). */
 function closeReusableSyncServer() {
   stopReusableSyncAdvertisement();
@@ -563,6 +594,8 @@ function closeReusableSyncServer() {
  */
 async function ensureReusableSyncServer() {
   if (!reusableSyncServer) {
+    // Prefer the port we bound last launch so the phone's stored `last_known_port` survives a restart.
+    const preferredPort = readPreferredSyncPort();
     reusableSyncServer = await dbServe.startFullDbServer({
       getBytes: () => appdb.exportBytes(),
       getSnapshotJson: () => appdb.readSnapshotJson(),
@@ -573,8 +606,12 @@ async function ensureReusableSyncServer() {
         void runDesktopConverge(merger, 'reusable-sync');
       },
       token: getReusableSyncToken(),
+      port: preferredPort,
       reusable: true,
     });
+    // Persist the ACTUAL bound port (only when it changed) so the NEXT launch prefers the same one —
+    // e.g. first run, or after an EADDRINUSE fallback minted a fresh ephemeral port.
+    if (reusableSyncServer.port !== preferredPort) writePreferredSyncPort(reusableSyncServer.port);
     console.log(
       `[sync] reusable sync server listening on ${reusableSyncServer.host || '(no-lan)'}:${reusableSyncServer.port} token=${tokenTag(reusableSyncServer.token)}`,
     );
