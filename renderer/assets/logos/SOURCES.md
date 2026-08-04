@@ -21,7 +21,7 @@ brand-guideline compliance before shipping.
 | `gmail.svg`          | Gmail           | Email               |
 | `x.svg`              | X (Twitter)     | X (mobile only)     |
 | `linkedin.svg`       | LinkedIn        | LinkedIn            |
-| `googlecalendar.svg` | Google Calendar | Calendar            |
+| `googlecalendar.svg` | Google Calendar | Apple Calendar + Google Calendar |
 | `googlesheets.svg`   | Google Sheets   | Spreadsheet         |
 
 **System glyphs — generic (NOT Apple marks).** iMessage/SMS and Contacts have no Simple Icons entry
@@ -34,7 +34,8 @@ and Apple's marks are trademark-restricted, so these are neutral, SF-Symbols-sty
 | `contacts.svg` | Person         | Contacts       | Generic system glyph, not Apple's mark |
 | `phone.svg`    | Handset        | Phone calls    | Generic system glyph, not Apple's mark |
 
-**Note on Calendar:** the desktop "Calendar" row reads the Mac's (Apple) Calendar, but displays the
-Google Calendar mark as the representative calendar logo (a real, recognizable mark rather than a
-hand-drawn Apple calendar). Swap `calendar` in `SOURCE_LOGOS` to a neutral system glyph if a
-vendor-neutral calendar is preferred.
+**Note on Calendar:** there are two standalone calendar rows. The "Apple Calendar" row reads the
+Mac's (Apple) Calendar but displays the Google Calendar mark (a real, recognizable mark rather than a
+hand-drawn Apple calendar) in a sage tint; the "Google Calendar" row reuses the same mark in Google's
+blue. Swap `calendar` in `SOURCE_LOGOS` to a neutral system glyph if a vendor-neutral Apple-calendar
+mark is preferred.
