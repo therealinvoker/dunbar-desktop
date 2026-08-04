@@ -13,8 +13,10 @@
 //   - Calendar is an ACCORDION row (kind 'calendar-accordion') that expands to two sub-options:
 //       • Desktop — the existing local macOS Calendar store import (a `db` source under the hood,
 //         FDA-gated), keeping its checkbox/status/behavior unchanged.
-//       • Google Calendar — NOT implemented on desktop (gcal would need OAuth + Google app
-//         verification), so it renders as a disabled "Coming soon" sub-option. See renderCalendarRow.
+//       • Google Calendar — a real "Connect" button (NOT a batch checkbox): it runs the desktop
+//         loopback + PKCE OAuth in main and forwards the tokens to the app view's EXISTING
+//         importGoogleCalendar path, reusing the same flow the in-app connect uses (never a duplicate
+//         importer). See renderCalendarGcalOption / onConnectGcal.
 const CATALOG = [
   { id: 'imessage', label: 'iMessage / SMS', kind: 'db' },
   { id: 'whatsapp', label: 'WhatsApp', kind: 'db' },
@@ -620,6 +622,18 @@ let stagedEmailCreds = null;
 let emailSelected = false;
 // Cache of provider presets (host/port/secure only — no credentials) from main, loaded on demand.
 let emailPresets = null;
+// Google Calendar (gcal) connect state for the Calendar accordion's second sub-option. Unlike the
+// batch "check → Import" sources, Google Calendar connect is an INTERACTIVE OAuth action that imports
+// on its own (see renderCalendarGcalOption / onConnectGcal), so it carries a dedicated Connect button
+// rather than a checkbox in the batch. `gcalBusy` disables the button while the OAuth + import run;
+// `gcalConnected` + `gcalStatusMessage` drive the row's status pill after a run. Kept in module state
+// so a renderSources() rebuild (focus re-probe) doesn't drop the result.
+let gcalBusy = false;
+let gcalConnected = false;
+let gcalStatusMessage = '';
+// Whether the Calendar accordion is expanded. Persisted so a renderSources() rebuild (focus re-probe,
+// or the gcal Connect flow re-rendering the row) doesn't snap the accordion shut mid-interaction.
+let calendarAccordionOpen = false;
 
 function badge(text, kind) {
   const span = document.createElement('span');
@@ -740,8 +754,9 @@ async function onRequestSource(id) {
 /**
  * Enable the "Import to Dunbar" action once at least one row is actually SELECTED — i.e. any enabled
  * checkbox in the list is checked (DB sources auto-check when ready, archives/spreadsheet check once a
- * file is picked, Contacts is a manual opt-in). Disabled/"Coming soon" rows can't be checked, so they
- * never count. This drives the single batch import across every source in the card.
+ * file is picked, Contacts is a manual opt-in). Disabled rows can't be checked, so they never count;
+ * the Google Calendar sub-option has no checkbox at all (it connects via its own OAuth button, outside
+ * the batch). This drives the single batch import across every source in the card.
  */
 function setActionsEnabled() {
   const anySelected = [...els.sourceList.querySelectorAll('input[type="checkbox"]')].some(
@@ -1181,45 +1196,120 @@ function renderCalendarDesktopOption(src) {
 }
 
 /**
- * The Google Calendar (gcal) sub-option. INVESTIGATED: the desktop app has NO Google Calendar
- * import path — the only calendar source it wires is the local macOS Calendar store (see
- * lib/helper.js CalendarSource, which reads Calendar.sqlitedb). A real gcal import would need
- * Google OAuth + Google's app verification, which isn't built here, so we render a clearly DISABLED
- * "Coming soon" sub-option (checkbox disabled, no data-kind so it's never picked up by an import)
- * rather than a half-working OAuth flow.
+ * The Google Calendar (gcal) sub-option. WIRED: this runs the REAL desktop Google Calendar connect —
+ * the SAME capability the app view's own connect uses — via a dedicated "Connect" button (no checkbox
+ * in the batch, because connecting is an interactive OAuth that imports on its own). Clicking it calls
+ * `window.dunbar.connectGoogleCalendar()`, which in main runs the loopback + PKCE OAuth in the system
+ * browser (lib/googleCalendarOauth.js) and then forwards the tokens INTO the app view, where the
+ * EXISTING `importGoogleCalendar` + refresh-token persist + background-sync registration run against
+ * appdb (dunbar-app `DesktopCalendarConnectBridge` → `__dunbarConnectGoogleCalendar`). The import is
+ * NOT duplicated in the chrome. See onConnectGcal for the click flow + status/toast handling.
  */
 function renderCalendarGcalOption() {
   const li = document.createElement('li');
-  li.className = 'source suboption disabled';
+  li.className = 'source suboption';
 
-  const checkbox = document.createElement('input');
-  checkbox.type = 'checkbox';
-  checkbox.id = 'src-calendar-gcal';
-  checkbox.disabled = true; // never selectable — no desktop gcal import exists yet.
+  // No checkbox — Google Calendar connect isn't a batch "check → Import" source; a spacer keeps the
+  // label aligned under the checkboxed Desktop sub-option above.
+  const spacer = document.createElement('span');
+  spacer.setAttribute('aria-hidden', 'true');
+  spacer.style.flex = '0 0 auto';
+  spacer.style.width = '17px';
 
   const label = document.createElement('label');
   label.className = 'label';
-  label.setAttribute('for', checkbox.id);
   label.textContent = 'Google Calendar';
 
-  li.append(checkbox, label);
+  li.append(spacer, label);
   li.append(
     infoAffordance(
-      'Google Calendar import needs Google sign-in (OAuth) and Google’s app verification, which ' +
-        'the desktop app doesn’t support yet. Use the Desktop option above to import your Mac’s ' +
-        'Calendar in the meantime.',
+      'Connect Google Calendar with Google sign-in — this opens your browser to grant read-only ' +
+        'access. Dunbar reads your meetings to find the people you meet with and keeps them updated ' +
+        'in the background. Or use the Desktop option above to import your Mac’s Calendar instead.',
     ),
   );
-  li.append(controlsGroup([], [badge('Coming soon')]));
+
+  const connectBtn = button(
+    gcalBusy ? 'Connecting…' : gcalConnected ? 'Reconnect…' : 'Connect…',
+    'secondary',
+    onConnectGcal,
+  );
+  connectBtn.disabled = gcalBusy;
+
+  const badges = [];
+  if (gcalConnected) badges.push(badge(gcalStatusMessage || 'Connected ✓', 'ok'));
+  else if (gcalStatusMessage) badges.push(badge(gcalStatusMessage, 'warn'));
+
+  li.append(controlsGroup([connectBtn], badges));
   return li;
+}
+
+/**
+ * Run the Google Calendar connect from the accordion row's Connect button. Delegates the whole flow to
+ * main via `window.dunbar.connectGoogleCalendar()` (OAuth in the system browser → forward tokens to the
+ * app view's importer), then reflects the outcome with the panel's shared status + toast surfaces —
+ * exactly like the other rows. On a user cancel / denied consent / timeout, or when the app view isn't
+ * loaded yet, main resolves { ok:false, error } and we degrade gracefully (no crash, clear message,
+ * and NEVER "Coming soon"). On success we reload the app view so the imported meeting contacts show.
+ */
+async function onConnectGcal() {
+  if (gcalBusy) return;
+  gcalBusy = true;
+  gcalStatusMessage = '';
+  renderSources();
+  els.status.textContent = 'Opening Google to connect your Calendar…';
+  try {
+    const res = await window.dunbar.connectGoogleCalendar();
+    if (!res || !res.ok) {
+      // Cancel/deny/timeout, or the app view wasn't ready — soft, retry-oriented copy (mirrors how the
+      // in-app connect surfaces a failed/cancelled attempt). `res.error` is a diagnostic string.
+      gcalConnected = false;
+      gcalStatusMessage = 'Not connected';
+      els.status.textContent = '';
+      showToast({
+        kind: 'error',
+        key: 'gcal-connect',
+        title: 'Couldn’t connect Google Calendar',
+        body: 'Connecting was cancelled or didn’t finish. You can try again.',
+      });
+      return;
+    }
+    gcalConnected = true;
+    const people = typeof res.people === 'number' ? res.people : 0;
+    gcalStatusMessage =
+      res.message || (people > 0 ? `${fmtCount(people)} people from meetings` : 'Connected ✓');
+    els.status.textContent = '';
+    showToast({
+      kind: 'success',
+      key: 'gcal-connect',
+      title: 'Google Calendar connected',
+      body:
+        people > 0
+          ? `Sorted ${fmtCount(people)} people from your meetings.`
+          : 'Connected — no new meeting contacts this time.',
+    });
+    // The events were imported into the shared app DB inside the app view — reload it so Circles/Today
+    // reflect the new people, and reveal the post-import "Continue" affordance like the batch import.
+    reloadAppView();
+    revealPostImport();
+  } catch (err) {
+    // The bridge is designed to never reject, but guard anyway so the button always re-enables.
+    gcalConnected = false;
+    gcalStatusMessage = 'Not connected';
+    els.status.textContent = `Couldn’t connect Google Calendar: ${err && err.message ? err.message : err}`;
+  } finally {
+    gcalBusy = false;
+    renderSources();
+  }
 }
 
 /**
  * The Calendar row as a click-to-expand accordion. The header (a real <button>, keyboard- and
  * screen-reader-accessible via aria-expanded/aria-controls) toggles a sub-list of two options —
- * Desktop (local Mac Calendar) and Google Calendar (coming soon). Collapsed by default; the chevron
- * rotates on open. The Desktop checkbox lives inside (even while collapsed) so its existing
- * auto-select/import behavior is untouched.
+ * Desktop (local Mac Calendar) and Google Calendar (a real OAuth "Connect" button). Its open/closed
+ * state is persisted (calendarAccordionOpen) so a re-render doesn't collapse it mid-interaction. The
+ * Desktop checkbox lives inside (even while collapsed) so its existing auto-select/import behavior is
+ * untouched.
  */
 function renderCalendarRow(src) {
   const li = document.createElement('li');
@@ -1249,15 +1339,17 @@ function renderCalendarRow(src) {
   const options = document.createElement('ul');
   options.className = 'accordion-options';
   options.id = optionsId;
-  options.hidden = true;
   options.append(renderCalendarDesktopOption(src), renderCalendarGcalOption());
 
   const setOpen = (open) => {
+    calendarAccordionOpen = open;
     options.hidden = !open;
     header.setAttribute('aria-expanded', String(open));
     li.classList.toggle('open', open);
   };
-  header.addEventListener('click', () => setOpen(options.hidden));
+  // Restore the persisted open state so a re-render (e.g. the gcal Connect flow) doesn't collapse it.
+  setOpen(calendarAccordionOpen);
+  header.addEventListener('click', () => setOpen(!calendarAccordionOpen));
 
   li.append(header, options);
   return li;

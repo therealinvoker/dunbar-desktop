@@ -205,6 +205,17 @@ contextBridge.exposeInMainWorld('dunbar', {
   importContacts: () => ipcRenderer.invoke('import-contacts'),
 
   /**
+   * Connect Google Calendar from the batch-import panel's Google Calendar row (the real Connect
+   * button that replaced the disabled "Coming soon"). Runs the desktop loopback + PKCE OAuth in the
+   * SYSTEM browser and then forwards the tokens INTO the embedded app view, where the EXISTING
+   * `importGoogleCalendar` + refresh-token persist + background-sync registration run against appdb —
+   * the SAME app-side path the in-app connect uses, never a duplicate importer. Resolves the app
+   * view's normalized result → { ok:true, people, email?, message? } on success, or { ok:false, error }
+   * on a user cancel / denied consent / timeout, or when the app view isn't loaded yet. Never rejects.
+   */
+  connectGoogleCalendar: () => ipcRenderer.invoke('gcal-connect-import'),
+
+  /**
    * Contacts write-back (Phase B step 1). Read the "Let Dunbar update my Contacts" toggle + a fresh
    * Contacts write auth status → { enabled, authStatus }. authStatus is 'authorized'|'denied'|
    * 'restricted'|'notDetermined'|'unknown'|'helper-missing'|'error'.

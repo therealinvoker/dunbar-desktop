@@ -98,6 +98,39 @@ test('mcpWriteBridge: forwards listPendingInfoRequests to __dunbarListPendingInf
   assert.match(contents.scripts[0], /__dunbarListPendingInfoRequests/);
 });
 
+test('mcpWriteBridge: forwards connectGoogleCalendar to __dunbarConnectGoogleCalendar with tokens', async () => {
+  const contents = fakeContents({ ok: true, people: 3, email: 'me@example.com', message: 'Sorted 3 people from your meetings' });
+  mcpWriteBridge.configure({ getAppViewContents: () => contents });
+
+  const out = await mcpWriteBridge.forwardWrite('connectGoogleCalendar', {
+    accessToken: 'ya29.secret',
+    refreshToken: '1//refresh',
+  });
+
+  assert.deepStrictEqual(out, {
+    ok: true,
+    people: 3,
+    email: 'me@example.com',
+    message: 'Sorted 3 people from your meetings',
+  });
+  assert.match(contents.scripts[0], /__dunbarConnectGoogleCalendar/);
+  // Tokens are embedded as a JSON literal in the injected script (never logged).
+  assert.match(contents.scripts[0], /"accessToken":"ya29\.secret"/);
+  assert.match(contents.scripts[0], /"refreshToken":"1\/\/refresh"/);
+});
+
+test('mcpWriteBridge: connectGoogleCalendar surfaces the "bridge unavailable" guard when the hook is missing', async () => {
+  // Simulate an older embedded app build with no __dunbarConnectGoogleCalendar hook: the injected
+  // script's typeof-guard resolves the unavailable envelope, which the bridge passes straight through.
+  const contents = fakeContents({ ok: false, error: 'write bridge unavailable (app view not loaded or build is out of date)' });
+  mcpWriteBridge.configure({ getAppViewContents: () => contents });
+
+  const out = await mcpWriteBridge.forwardWrite('connectGoogleCalendar', { accessToken: 'a' });
+
+  assert.strictEqual(out.ok, false);
+  assert.match(out.error, /bridge unavailable/i);
+});
+
 test('mcpWriteBridge: returns a structured error when the app view is not attached', async () => {
   mcpWriteBridge.configure({ getAppViewContents: () => null });
 

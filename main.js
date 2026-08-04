@@ -75,6 +75,7 @@ const { isMailComposeUrl } = require('./lib/mailCompose');
 const { performRelayFetch } = require('./lib/relayFetch');
 const { forwardGeocode } = require('./lib/forwardGeocode');
 const googleCalendarOauth = require('./lib/googleCalendarOauth');
+const { runGcalConnectImport } = require('./lib/gcalConnectImport');
 const contactsWrite = require('./lib/contactsWrite');
 const contactsWritebackState = require('./lib/contactsWritebackState');
 const contactsWriteback = require('./lib/contactsWriteback');
@@ -3092,6 +3093,30 @@ ipcMain.handle('gcal-connect', async () => {
     return { ok: false, error: err && err.message ? err.message : String(err) };
   }
 });
+
+// Desktop CHROME "Connect Google Calendar" (the batch-import panel's Google Calendar row) — the
+// one-shot connect+import the disabled "Coming soon" sub-option was replaced with. Unlike the app
+// view's own connect (which drives `gcal-connect` from inside the <webview> and runs the import in
+// React state), the chrome renderer can't run the import itself (the importer + repository live in the
+// app view). So this handler orchestrates the whole flow in main: (1) run the SAME loopback + PKCE
+// OAuth as `gcal-connect`, then (2) forward the tokens INTO the app view through the shared write
+// bridge, where the REAL `importGoogleCalendar` + token-persist + background-sync path runs against
+// appdb (dunbar-app `DesktopCalendarConnectBridge` → `__dunbarConnectGoogleCalendar`). We never
+// duplicate the importer. Returns the app view's normalized result ({ ok, people, email, message }) or
+// a clean { ok:false, error } on cancel/deny/timeout OR when the app view isn't loaded yet (the bridge
+// resolves a "bridge unavailable" envelope rather than a false success). Never throws; no secrets or
+// tokens are ever logged (the OAuth logs are gated + secret-free; forwardWrite logs nothing).
+ipcMain.handle('gcal-connect-import', async () =>
+  runGcalConnectImport({
+    connect: () =>
+      googleCalendarOauth.connectGoogleCalendar({
+        openUrl: (url) => shell.openExternal(url),
+        log: dlog,
+      }),
+    forwardToApp: (accessToken, refreshToken) =>
+      mcpWriteBridge.forwardWrite('connectGoogleCalendar', { accessToken, refreshToken }),
+  }),
+);
 
 // Provider presets (Gmail/iCloud/Outlook) for the Email connect form: host/port/secure only — never
 // any credential. Lets the renderer prefill the form while staying provider-agnostic.
