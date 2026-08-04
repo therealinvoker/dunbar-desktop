@@ -201,7 +201,14 @@ function notifySyncCompletion(message, options) {
   }
 }
 
-async function runDesktopConverge(merger, source) {
+/**
+ * Backup → hydrate → success toast for a received phone DB, shared by the converge PULL
+ * ({@link runDesktopConverge}) and the durable PUSH ({@link runDesktopPush}). Computes before/after
+ * counts + the circle-assignment signature, saves the pre-hydrate backup, swaps the DB under the write
+ * mutex, re-applies the chrome theme, and reports the success message. THROWS on hydrate failure so the
+ * caller shows the single failure toast for the sync. `logLabel` keeps each entry-point's log wording.
+ */
+async function hydratePhoneDbBytes(bytes, logLabel) {
   let before = { people: 0, circles: 0, touchpoints: 0 };
   // Cheap circle-assignment checksum BEFORE hydrating. Compared to the post-hydrate value, it tells a
   // circle-reassignment-only sync (no row counts moved) apart from a genuine no-op — see syncNotify's
@@ -210,6 +217,68 @@ async function runDesktopConverge(merger, source) {
   try {
     before = appdb.summarize();
     beforeCircleSig = appdb.circleAssignmentSignature();
+  } catch {
+    // fall through with zeros — the hydrate log below still tells the story
+  }
+  // Capture the phone's UNTOUCHED database before any local processing sees it. hydrateFromBytes
+  // below migrates + overwrites the canonical DB, and the app's later repair pass rewrites
+  // last-contact dates that currently survive ONLY on the phone — this snapshot is the only way back.
+  // Synchronous and self-contained: it cannot throw, so a failed backup never blocks the sync.
+  phoneBackup.savePhoneSnapshot({ dir: phoneBackupDir(), bytes });
+  // Serialize the handle swap against any in-flight MCP write (shared mutex) so the sync can't swap
+  // the DB mid-write.
+  const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
+  // A sync can replace `theme_pref`, so re-match the chrome to whatever the merged DB now carries.
+  applyChromeThemeFromDb();
+  // Re-read the circle-assignment checksum on the freshly hydrated DB. A difference with no row-count
+  // delta is exactly the "someone moved circles" case; syncNotify gates the "Circles synced" copy on
+  // there being no count delta, so this signal can't mislabel an ordinary additive sync.
+  let afterCircleSig = beforeCircleSig;
+  try {
+    afterCircleSig = appdb.circleAssignmentSignature();
+  } catch {
+    // keep afterCircleSig == beforeCircleSig → treated as "no circle change"
+  }
+  const circlesChanged = afterCircleSig !== beforeCircleSig;
+  console.log(
+    `[sync] ${logLabel} hydrate OK · people ${before.people}→${counts.people} · circles ${before.circles}→${counts.circles} · touchpoints ${before.touchpoints}→${counts.touchpoints} · settings ${counts.settings} · circleSig ${circlesChanged ? 'changed' : 'unchanged'}`,
+  );
+  // Success confirmation that reports what actually changed (before → after). The renderer toast is the
+  // primary channel; the native banner only follows when the window isn't in front. `details` is the
+  // extension point for future circle-merge reporting (see git history) — empty for now.
+  const details = [];
+  const success = syncNotify.buildSyncSuccessMessage(before, counts, details, { circlesChanged });
+  const toastDelivered = pushSyncToast({ counts, before, summary: success.body, message: success });
+  notifySyncCompletion(success, { toastDelivered });
+  return counts;
+}
+
+/**
+ * Durable RETURN-LEG entry point: hydrate a phone DB the phone PUSHED to us (`POST /sync-push`). Wraps
+ * {@link hydratePhoneDbBytes} with a START log + non-fatal failure toast (mirroring runDesktopConverge's
+ * catch), and returns true/false so the `/sync-push` handler can answer the phone with the real outcome.
+ * The bytes are the phone's ALREADY-merged union, so this is a straight hydrate — no fetch, no pull.
+ */
+async function runDesktopPush(bytes, mergerLabel) {
+  console.log(`[sync] push START (reusable-push) from ${mergerLabel} · received ${bytes.length} bytes`);
+  try {
+    await hydratePhoneDbBytes(bytes, 'push');
+    return true;
+  } catch (err) {
+    console.error(
+      `[sync] push FAILED from ${mergerLabel} · code=${(err && err.code) || 'n/a'} · ${describeError(err)}`,
+    );
+    const failure = syncNotify.buildSyncFailureMessage(err);
+    const toastDelivered = pushSyncToast({ error: true, reason: failure.body, message: failure });
+    notifySyncCompletion(failure, { toastDelivered });
+    return false;
+  }
+}
+
+async function runDesktopConverge(merger, source) {
+  let before = { people: 0, circles: 0, touchpoints: 0 };
+  try {
+    before = appdb.summarize();
   } catch {
     // fall through with zeros — the fetch/hydrate logs below still tell the story
   }
@@ -237,44 +306,9 @@ async function runDesktopConverge(merger, source) {
       },
     });
     console.log(`[sync] converge received ${bytes.length} bytes from ${merger.host}:${merger.port}`);
-    // Capture the phone's UNTOUCHED database before any local processing sees it. hydrateFromBytes
-    // below migrates + overwrites the canonical DB, and the app's later repair pass rewrites
-    // last-contact dates that currently survive ONLY on the phone — this snapshot is the only way back.
-    // Synchronous and self-contained: it cannot throw, so a failed backup never blocks the sync.
-    phoneBackup.savePhoneSnapshot({ dir: phoneBackupDir(), bytes });
-    // Serialize the handle swap against any in-flight MCP write (shared mutex) so the sync can't swap
-    // the DB mid-write.
-    const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
-    // A sync can replace `theme_pref`, so re-match the chrome to whatever the merged DB now carries.
-    applyChromeThemeFromDb();
-    // Re-read the circle-assignment checksum on the freshly hydrated DB. A difference with no row-count
-    // delta is exactly the "someone moved circles" case; syncNotify gates the "Circles synced" copy on
-    // there being no count delta, so this signal can't mislabel an ordinary additive sync.
-    let afterCircleSig = beforeCircleSig;
-    try {
-      afterCircleSig = appdb.circleAssignmentSignature();
-    } catch {
-      // keep afterCircleSig == beforeCircleSig → treated as "no circle change"
-    }
-    const circlesChanged = afterCircleSig !== beforeCircleSig;
-    console.log(
-      `[sync] converge hydrate OK · people ${before.people}→${counts.people} · circles ${before.circles}→${counts.circles} · touchpoints ${before.touchpoints}→${counts.touchpoints} · settings ${counts.settings} · circleSig ${circlesChanged ? 'changed' : 'unchanged'}`,
-    );
-    // Push a success confirmation that reports what actually changed (before → after). The renderer
-    // toast is the primary channel (visible whether or not the Sync overlay is open); the native banner
-    // only follows when the window isn't in front. The app-view reloads so the message and the shown
-    // data stay consistent.
-    //
-    // ── EXTENSION POINT ───────────────────────────────────────────────────────────────────────────
-    // `details` is an ordered list of extra summary lines rendered under the counts headline (and
-    // flattened into the native banner's single line). Circle-merge reporting belongs HERE: build the
-    // line(s) from whatever the converge learned about circle assignments and pass them in, e.g.
-    //   const details = [describeCircleMerge(...)];
-    // Nothing downstream (syncNotify, the IPC payload, the toast) needs to change to carry them.
-    const details = [];
-    const success = syncNotify.buildSyncSuccessMessage(before, counts, details, { circlesChanged });
-    const toastDelivered = pushSyncToast({ counts, before, summary: success.body, message: success });
-    notifySyncCompletion(success, { toastDelivered });
+    // Shared backup → hydrate → success-toast path (identical to the durable PUSH). Throws on hydrate
+    // failure, caught below to show the single failure toast for the sync.
+    await hydratePhoneDbBytes(bytes, 'converge');
   } catch (err) {
     // Log the FULL error (code + message + stack) — this is exactly the line that was missing when
     // "nothing reached the desktop": a converge that ACKed but whose pull failed left no trace.
@@ -611,6 +645,11 @@ async function ensureReusableSyncServer() {
       onConverge: (merger) => {
         void runDesktopConverge(merger, 'reusable-sync');
       },
+      // Durable RETURN-LEG: the phone PUSHES its merged DB here (`POST /sync-push`) instead of us pulling
+      // it back — an OUTBOUND transfer the phone completes before iOS can suspend it, closing the
+      // reverse-direction gap where our pull got NOTHING. Hydrates via the SAME path as a pulled converge.
+      // Awaited so the phone's request resolves with the real hydrate outcome; failures are non-fatal.
+      onPush: (bytes, info) => runDesktopPush(bytes, (info && info.host) || 'phone'),
       token: getReusableSyncToken(),
       port: preferredPort,
       reusable: true,

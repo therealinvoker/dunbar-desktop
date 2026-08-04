@@ -21,6 +21,7 @@ const {
   parseConvergeParams,
   startFullDbServer,
   SYNC_CONVERGE_PATH,
+  SYNC_PUSH_PATH,
 } = require('../lib/dbServe');
 
 /** Run `fn` with `os.networkInterfaces()` stubbed to `ifaces`, restoring the real one afterwards. */
@@ -46,6 +47,28 @@ function get(port, pathAndQuery) {
         res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks) }));
       })
       .on('error', reject);
+  });
+}
+
+/** Minimal POST helper (raw body) returning { status, body:Buffer } — used for /sync-push. */
+function post(port, pathAndQuery, body) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: pathAndQuery,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': body.length },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks) }));
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
   });
 }
 
@@ -521,4 +544,151 @@ test('startFullDbServer without a port keeps the legacy ephemeral behaviour', as
 
   srv.stop();
   await srv.done;
+});
+
+// ── DURABLE RETURN-LEG: POST /sync-push (phone PUSHES its union outbound) ─────
+// The reverse-direction fix: instead of the desktop pulling the phone's union back (an INBOUND
+// connection the suspended phone can't answer — the observed `fetchFullDb … ETIMEDOUT ×3`), the phone
+// POSTs its whole DB here and we hydrate it via the SAME path a pulled converge uses.
+
+test('POST /sync-push with the matching token hands the body to onPush and returns 200 {ok:true}', async () => {
+  const received = [];
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    onPush: async (bytes) => {
+      received.push(bytes);
+    },
+    token: 'stable-session-token',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const payload = Buffer.from('SQLite format 3\u0000pushed-db-bytes');
+  const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=stable-session-token`, payload);
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(JSON.parse(res.body.toString('utf8')), { ok: true });
+  assert.equal(received.length, 1);
+  assert.deepEqual(received[0], payload); // hydrated the EXACT bytes the phone pushed
+  // Reusable: a push does NOT tear the server down — it stays live for the next sync.
+  assert.equal(await settledWithin(srv.done, 50), false);
+
+  srv.stop();
+  assert.equal(await srv.done, 'stopped');
+});
+
+test('POST /sync-push rejects a wrong token (403) and never calls onPush', async () => {
+  let called = false;
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    onPush: async () => {
+      called = true;
+    },
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=nope`, Buffer.from('SQLite format 3\u0000x'));
+
+  assert.equal(res.status, 403);
+  assert.equal(called, false);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('POST /sync-push is 404 without an onPush handler (older desktop → phone cleanly falls back to pull)', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":1,"people":[]}',
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=secret`, Buffer.from('SQLite format 3\u0000x'));
+
+  assert.equal(res.status, 404); // the phone reads this as "no push route" and falls back to /sync-converge
+
+  srv.stop();
+  await srv.done;
+});
+
+test('GET /sync-push is 404 even with an onPush handler (push is POST-only)', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    onPush: async () => {},
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const res = await get(srv.port, `${SYNC_PUSH_PATH}?token=secret`);
+
+  assert.equal(res.status, 404);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('POST /sync-push accepts a large (~17MB) body without truncation (no small body cap)', async () => {
+  let receivedLen = -1;
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    onPush: async (bytes) => {
+      receivedLen = bytes.length;
+    },
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  // 17MB body with the SQLite magic prefix — mirrors the real phone DB size the pull used to stall on.
+  const big = Buffer.alloc(17 * 1024 * 1024, 7);
+  Buffer.from('SQLite format 3\u0000').copy(big);
+  const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=secret`, big);
+
+  assert.equal(res.status, 200);
+  assert.equal(receivedLen, big.length, 'onPush received the whole body, not a truncated cap');
+
+  srv.stop();
+  await srv.done;
+});
+
+test('POST /sync-push hydrate failure is non-fatal: 500 to the phone, reusable server stays alive', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    onPush: async () => {
+      throw new Error('hydrate boom');
+    },
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=secret`, Buffer.from('SQLite format 3\u0000x'));
+
+  assert.equal(res.status, 500);
+  assert.deepEqual(JSON.parse(res.body.toString('utf8')), { ok: false });
+  // Non-fatal: a failed hydrate must NOT kill the reusable server (mirrors converge-failure handling).
+  assert.equal(await settledWithin(srv.done, 50), false);
+
+  srv.stop();
+  assert.equal(await srv.done, 'stopped');
+});
+
+test('single-use mode: a successful /sync-push tears the server down with reason "pushed"', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    onPush: async () => {},
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=secret`, Buffer.from('SQLite format 3\u0000x'));
+
+  assert.equal(res.status, 200);
+  assert.equal(await srv.done, 'pushed');
 });
