@@ -1182,25 +1182,39 @@ async function onPickLinkedin() {
  * persist + background-sync registration run against appdb (dunbar-app `DesktopCalendarConnectBridge`
  * → `__dunbarConnectGoogleCalendar`). The import is NOT duplicated in the chrome. See onConnectGcal.
  *
- * Reuses the shared `.source` row layout (logo + label + inline info + right-aligned controls) so it
- * matches the other top-level rows. A spacer fills the checkbox slot (there is no checkbox) so the
- * logo/label align with the checkboxed rows above/below it.
+ * Reuses the shared `.source` row layout (checkbox + logo + label + inline info + right-aligned
+ * controls) so it matches the other top-level rows. The leading checkbox is a STATUS MIRROR of the
+ * connected state — checked once Google Calendar is connected, unchecked before — and is DISABLED in
+ * both states, because connecting/disconnecting is governed by the interactive OAuth "Connect…" button
+ * (this row imports on connect and is NOT part of the batch `selectedDbSources()` selection). Keeping
+ * it disabled + free of `data-kind` means it can't be swept into `setActionsEnabled()` /
+ * `selectedDbSources()`, so the checkbox stays a purely visual consistency cue and never changes the
+ * import batch or the Connect/pill flow.
  */
 function renderGcalRow(src) {
   const li = document.createElement('li');
   li.className = 'source';
 
-  const spacer = document.createElement('span');
-  spacer.className = 'source-checkbox-spacer';
-  spacer.setAttribute('aria-hidden', 'true');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.id = `src-${src.id}`;
+  checkbox.dataset.sourceId = src.id;
+  // Reflects connected state; disabled because the Connect… button (not this checkbox) drives connect.
+  checkbox.checked = gcalConnected;
+  checkbox.disabled = true;
+  checkbox.setAttribute(
+    'aria-label',
+    gcalConnected ? 'Google Calendar connected' : 'Google Calendar not connected — use Connect to enable',
+  );
 
   const label = document.createElement('label');
   label.className = 'label';
+  label.setAttribute('for', checkbox.id);
   label.textContent = src.label;
 
   const logo = sourceLogo(src);
-  if (logo) li.append(spacer, logo, label);
-  else li.append(spacer, label);
+  if (logo) li.append(checkbox, logo, label);
+  else li.append(checkbox, label);
 
   if (src.steps) li.append(infoAffordance(src.steps));
 

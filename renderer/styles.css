@@ -598,14 +598,6 @@ body {
   opacity: 0.55;
 }
 
-/* The Google Calendar row is a checkbox-less "Connect" row (interactive OAuth, not a batch source).
-   This spacer fills the checkbox slot so its logo/label align with the checkboxed rows around it —
-   width matches the checkbox (.source input) above. */
-.source-checkbox-spacer {
-  flex: 0 0 auto;
-  width: 17px;
-}
-
 /* The single section-level Full Disk Access control (indicator OR grant button + note). */
 .fda-row {
   display: flex;
