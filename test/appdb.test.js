@@ -538,6 +538,104 @@ test('appdb: createSchema rewrites legacy contribution ids to the circle-scoped 
   assert.deepStrictEqual(idsAfterSecondRun, ['sc1:m1:local-1', 'sc2:m2:local-2'], 're-running the migration is a no-op');
 });
 
+test('appdb: hydrateFromBytes PRESERVES the relay-only registry a peer DB would wipe', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A PEER (phone) DB: it carries the synced `shared_circle_for:*` mapping (settings ride the snapshot)
+  // but an EMPTY relay registry (shared_circles/shared_circle_members are excluded from the snapshot, so
+  // the peer's copy holds only its own — here none). Capture those bytes to hydrate from.
+  appdb.setSetting('shared_circle_for:inner', 'scX');
+  const peerBytes = appdb.exportBytes();
+
+  // THIS device (desktop) additionally holds the registry for that shared circle — the circle_key +
+  // membership that only exist locally. A naive full-DB hydrate would drop them.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circles (id,name,created_by,created_at,my_role,circle_key,op_cursor) " +
+      "VALUES ('scX','Inner Pool','m1',0,'owner','deadbeefKEY',7)",
+  });
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_members (id,shared_circle_id,participant_id,display_name,public_key,role,joined_at) " +
+      "VALUES ('scX:m1','scX','m1','Me','pk-me','owner',0)",
+  });
+
+  // Adopt the peer's bytes (the phone→desktop full-DB hydrate that runs on a normal sync converge).
+  appdb.hydrateFromBytes(peerBytes);
+
+  const circle = appdb
+    .handle({ op: 'all', sql: 'SELECT circle_key, op_cursor FROM shared_circles WHERE id = ?', params: ['scX'] })
+    .rows[0];
+  const member = appdb
+    .handle({ op: 'all', sql: 'SELECT public_key FROM shared_circle_members WHERE id = ?', params: ['scX:m1'] })
+    .rows[0];
+  const mapping = appdb.getSetting('shared_circle_for:inner');
+
+  assert.ok(circle, 'registry row survived the hydrate (was NOT wiped by the peer bytes)');
+  assert.strictEqual(circle.circle_key, 'deadbeefKEY', 'the circle_key — stored nowhere else — is preserved');
+  assert.strictEqual(circle.op_cursor, 7, "this device's op cursor is preserved (local-wins)");
+  assert.ok(member, 'membership survived the hydrate');
+  assert.strictEqual(mapping, 'scX', 'the shared_circle_for mapping is kept — its registry row is present');
+});
+
+test('appdb: hydrateFromBytes PRUNES a shared_circle_for mapping with no registry row, keeps a backed one', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // ALREADY-DIVERGED state: a mapping whose shared circle has NO registry row (a past wipe left it
+  // stranded), alongside a healthy mapping whose registry row IS present.
+  appdb.setSetting('shared_circle_for:inner', 'ghost'); // orphaned — no shared_circles row
+  appdb.setSetting('shared_circle_for:close', 'scReal'); // backed by a real registry row
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circles (id,name,created_by,created_at,my_role,circle_key) " +
+      "VALUES ('scReal','Close Pool','m1',0,'owner','realKEY')",
+  });
+
+  // Any full-DB hydrate re-runs the prune. A self round-trip is enough to exercise it.
+  appdb.hydrateFromBytes(appdb.exportBytes());
+
+  const orphaned = appdb.getSetting('shared_circle_for:inner');
+  const backed = appdb.getSetting('shared_circle_for:close');
+  const registry = appdb
+    .handle({ op: 'all', sql: 'SELECT id FROM shared_circles WHERE id = ?', params: ['scReal'] })
+    .rows[0];
+
+  assert.strictEqual(orphaned, undefined, 'the mapping with no registry row is pruned');
+  assert.strictEqual(backed, 'scReal', 'the mapping whose registry row exists is kept');
+  assert.ok(registry, 'the backing registry row itself survives the hydrate');
+});
+
+test('appdb: reopening the DB prunes an already-diverged shared_circle_for mapping (self-heal on open)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Simulate the ALREADY-diverged live state: a mapping whose registry was wiped by a PAST (pre-fix)
+  // sync, alongside a healthy mapping whose registry row is present.
+  appdb.setSetting('shared_circle_for:inner', 'ghost'); // orphaned — no shared_circles row
+  appdb.setSetting('shared_circle_for:close', 'scReal'); // backed by a real registry row
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circles (id,name,created_by,created_at,my_role,circle_key) " +
+      "VALUES ('scReal','Close Pool','m1',0,'owner','realKEY')",
+  });
+  appdb.flush(); // force the on-disk image so the reopen reads this exact state
+
+  // Reopen the same file (a desktop relaunch): initAppDb → createSchema → prune-on-open.
+  await appdb.initAppDb(file);
+
+  const orphaned = appdb.getSetting('shared_circle_for:inner');
+  const backed = appdb.getSetting('shared_circle_for:close');
+
+  assert.strictEqual(orphaned, undefined, 'orphaned mapping is pruned on the next open (no sync required)');
+  assert.strictEqual(backed, 'scReal', 'a mapping backed by a registry row is kept on open');
+});
+
 test('appdb: source_cursors is desktop-local (present in schema, absent from the sync envelope)', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
