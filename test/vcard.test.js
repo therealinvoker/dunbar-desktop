@@ -9,10 +9,19 @@ const assert = require('node:assert');
 
 const {
   extractVcardFields,
+  extractVcardPhoto,
+  sniffImageMime,
   formatAdr,
+  parseVcard,
   parseVcardBirthday,
   unfoldLines,
 } = require('../lib/vcard');
+
+// Minimal magic-byte prefixes (padded to >= 12 bytes) so the sniffer can classify a decoded avatar.
+const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const HEIC_BYTES = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]); // ftypheic
+const B64 = (buf) => buf.toString('base64');
 
 const VCARD_3 = [
   'BEGIN:VCARD',
@@ -81,6 +90,68 @@ test('extractVcardFields: falls back to the first value when nothing is PREF/typ
 test('extractVcardFields: non-vCard / empty text yields null', () => {
   assert.strictEqual(extractVcardFields('just a normal message'), null);
   assert.strictEqual(extractVcardFields(''), null);
+});
+
+// ── PHOTO (Capability B) ──────────────────────────────────────────────────────────────────────────
+
+test('sniffImageMime: classifies renderable images by magic bytes and rejects HEIC/garbage', () => {
+  assert.strictEqual(sniffImageMime(JPEG_BYTES), 'image/jpeg');
+  assert.strictEqual(sniffImageMime(PNG_BYTES), 'image/png');
+  assert.strictEqual(sniffImageMime(Buffer.from('GIF89a-----xx')), 'image/gif');
+  assert.strictEqual(sniffImageMime(Buffer.from('RIFF____WEBPxx')), 'image/webp');
+  assert.strictEqual(sniffImageMime(HEIC_BYTES), ''); // HEIC → not renderable
+  assert.strictEqual(sniffImageMime(Buffer.from('nope')), '');
+});
+
+test('extractVcardPhoto: vCard 3.0 embedded base64 → canonical data:image/jpeg URI', () => {
+  const props = parseVcard(
+    ['BEGIN:VCARD', 'VERSION:3.0', 'FN:Pic Person', `PHOTO;ENCODING=b;TYPE=JPEG:${B64(JPEG_BYTES)}`, 'END:VCARD'].join(
+      '\n',
+    ),
+  );
+
+  const photo = extractVcardPhoto(props);
+
+  assert.strictEqual(photo, `data:image/jpeg;base64,${B64(JPEG_BYTES)}`);
+});
+
+test('extractVcardPhoto: vCard 4.0 inline data URI is normalized via a real byte sniff (not the declared mime)', () => {
+  // Declares png but the bytes are jpeg — we trust the sniff, so it comes back image/jpeg.
+  const props = parseVcard(
+    ['BEGIN:VCARD', 'VERSION:4.0', 'FN:Data URI', `PHOTO:data:image/png;base64,${B64(JPEG_BYTES)}`, 'END:VCARD'].join(
+      '\n',
+    ),
+  );
+
+  const photo = extractVcardPhoto(props);
+
+  assert.strictEqual(photo, `data:image/jpeg;base64,${B64(JPEG_BYTES)}`);
+});
+
+test('extractVcardPhoto: skips HEIC, remote URLs, and oversized embeds (renderable-only, size-capped)', () => {
+  const heic = parseVcard(['BEGIN:VCARD', `PHOTO;ENCODING=b;TYPE=HEIC:${B64(HEIC_BYTES)}`, 'END:VCARD'].join('\n'));
+  const remote = parseVcard(
+    ['BEGIN:VCARD', 'PHOTO;MEDIATYPE=image/jpeg:https://example.com/me.jpg', 'END:VCARD'].join('\n'),
+  );
+  const huge = parseVcard(
+    ['BEGIN:VCARD', `PHOTO;ENCODING=b;TYPE=JPEG:${B64(Buffer.concat([JPEG_BYTES, Buffer.alloc(600 * 1024)]))}`, 'END:VCARD'].join(
+      '\n',
+    ),
+  );
+
+  assert.strictEqual(extractVcardPhoto(heic), '', 'HEIC is skipped (not renderable)');
+  assert.strictEqual(extractVcardPhoto(remote), '', 'remote URL is skipped (never fetched)');
+  assert.strictEqual(extractVcardPhoto(huge), '', 'oversized embed is skipped (size cap)');
+});
+
+test('extractVcardFields: includes a parsed photo, and "" when the card has none', () => {
+  const withPhoto = extractVcardFields(
+    ['BEGIN:VCARD', 'VERSION:3.0', 'FN:Has Photo', `PHOTO;ENCODING=b;TYPE=PNG:${B64(PNG_BYTES)}`, 'END:VCARD'].join('\n'),
+  );
+  const withoutPhoto = extractVcardFields(['BEGIN:VCARD', 'VERSION:3.0', 'FN:No Photo', 'END:VCARD'].join('\n'));
+
+  assert.strictEqual(withPhoto.photo, `data:image/png;base64,${B64(PNG_BYTES)}`);
+  assert.strictEqual(withoutPhoto.photo, '');
 });
 
 test('unfoldLines: rejoins RFC-6350 folded continuation lines', () => {

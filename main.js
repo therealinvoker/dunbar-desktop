@@ -2021,6 +2021,27 @@ ipcMain.handle('info-vcard-sweep', async (_event, opts = {}) => {
     // the token — Accept applies them via the person-scoped repository seam).
     await pushInfoSuggestionsToApp(filtered);
     dlog(`[vcard] proposals pushed to app view: ${filtered.length} (of ${proposals.length} swept)`);
+
+    // A shared card's PHOTO is not a reviewable text field — auto-pick it up FILL-EMPTY through the
+    // same person-scoped apply+stamp seam. The app writes it only when the friend has no avatar yet
+    // (never clobbering one) and stamps info_updated_at, so a spontaneously-shared card surfaces the
+    // friend in "New and Updated". No-op when already set → re-sweeps don't re-stamp.
+    let photoFillsApplied = 0;
+    try {
+      const photoFills = vcardSweep.buildVcardPhotoFills({ cards, people });
+      for (const fill of photoFills) {
+        const res = await mcpWriteBridge.forwardWrite('applyInfoAnswerToPerson', {
+          personId: fill.personId,
+          answers: { photo: fill.photo },
+        });
+        if (res && res.ok && res.applied) photoFillsApplied += 1;
+      }
+      if (photoFills.length) {
+        dlog(`[vcard] photo fills: ${photoFillsApplied} applied (of ${photoFills.length} candidate card(s))`);
+      }
+    } catch (err) {
+      console.log(`[vcard] photo fill error: ${describeError(err)}`);
+    }
     return { ok: true, proposals: filtered };
   } catch (err) {
     // Genuine error logging — NOT gated behind DUNBAR_DEBUG (only fires on an actual exception).

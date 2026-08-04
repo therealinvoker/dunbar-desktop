@@ -7,7 +7,12 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { buildVcardProposals, keepChangedFields } = require('../lib/vcardSweep');
+const { buildVcardProposals, buildVcardPhotoFills, keepChangedFields } = require('../lib/vcardSweep');
+
+// A renderable JPEG magic-byte prefix so the parser's sniffer classifies the embedded avatar.
+const JPEG_B64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]).toString(
+  'base64',
+);
 
 /** A friend row in the `listContactsForSearch`-shaped roster buildVcardProposals expects. */
 function person(over = {}) {
@@ -48,6 +53,31 @@ test('buildVcardProposals: matched sender → proposal with only CHANGED, valida
   assert.match(proposals[0].answers.mailing_address, /412 Main St/);
   assert.deepStrictEqual(proposals[0].answers.birthday, { month: 3, day: 14, year: 1990 });
   assert.match(proposals[0].reply.text, /contact card/i);
+});
+
+test('buildVcardPhotoFills: a matched sender whose card has a renderable photo → { personId, photo }', () => {
+  const cards = [
+    { handle: '4155550100', timestampMs: 1_000, vcard: vcard(['FN:Jane Doe', `PHOTO;ENCODING=b;TYPE=JPEG:${JPEG_B64}`]) },
+  ];
+
+  const fills = buildVcardPhotoFills({ cards, people: [person()] });
+
+  assert.strictEqual(fills.length, 1);
+  assert.strictEqual(fills[0].personId, 'p1');
+  assert.strictEqual(fills[0].photo, `data:image/jpeg;base64,${JPEG_B64}`);
+});
+
+test('buildVcardPhotoFills: newest card wins, and a photoless / unknown-sender card yields nothing', () => {
+  const cards = [
+    { handle: '4155550100', timestampMs: 1_000, vcard: vcard(['FN:Jane Doe']) }, // no photo
+    { handle: '4155550100', timestampMs: 2_000, vcard: vcard(['FN:Jane Doe', `PHOTO;ENCODING=b;TYPE=JPEG:${JPEG_B64}`]) },
+    { handle: '9999999999', timestampMs: 3_000, vcard: vcard(['FN:Stranger', `PHOTO;ENCODING=b;TYPE=JPEG:${JPEG_B64}`]) }, // not a friend
+  ];
+
+  const fills = buildVcardPhotoFills({ cards, people: [person()] });
+
+  assert.strictEqual(fills.length, 1, 'only the matched friend, once');
+  assert.strictEqual(fills[0].photo, `data:image/jpeg;base64,${JPEG_B64}`);
 });
 
 test('buildVcardProposals: fields matching stored values are dropped (only-changed)', () => {
