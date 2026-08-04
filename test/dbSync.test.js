@@ -152,6 +152,95 @@ test('fetchFullDb REJECTS (never hangs) when the phone truncates the body / clos
   }
 });
 
+/**
+ * A phone LAN server that STALLS (sends a sliver, then destroys the socket) for its first
+ * `failFirst` requests, then serves the whole `bytes` cleanly — mimicking iOS suspending the phone's
+ * server mid-transfer and recovering on a re-pull. Tracks how many times /db.sqlite was hit.
+ */
+function startFlakyPhoneServer(bytes, token, failFirst) {
+  const state = { hits: 0 };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname !== '/db.sqlite') {
+      res.writeHead(404).end('nope');
+      return;
+    }
+    if (url.searchParams.get('token') !== token) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    state.hits += 1;
+    if (state.hits <= failFirst) {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.length) });
+      res.write(bytes.subarray(0, 2048)); // a sliver…
+      setImmediate(() => {
+        try {
+          res.socket.destroy(); // …then a premature close, exactly like the stalled phone socket
+        } catch {
+          /* already gone */
+        }
+      });
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.length) });
+    res.end(bytes);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, state }));
+  });
+}
+
+test('fetchFullDb RE-PULLS a stalled transfer and succeeds (converge stall is non-fatal, retryable)', async () => {
+  const bytes = await makeSamplePhoneDb();
+  // Stall the first two attempts, then serve cleanly on the third.
+  const { server, port, state } = await startFlakyPhoneServer(bytes, 'secret', 2);
+  try {
+    const fetched = await dbSync.fetchFullDb({
+      host: '127.0.0.1',
+      port,
+      token: 'secret',
+      attempts: 3,
+      retryDelayMs: 10, // keep the test fast
+      timeoutMs: 2000,
+    });
+
+    assert.strictEqual(fetched.length, bytes.length);
+    assert.ok(fetched.subarray(0, 16).equals(Buffer.from('SQLite format 3\u0000', 'latin1')));
+    assert.strictEqual(state.hits, 3, 'pulled three times: two stalls then a clean re-pull');
+  } finally {
+    server.close();
+  }
+});
+
+test('fetchFullDb gives up after exhausting attempts on a persistent stall (still rejects, never hangs)', async () => {
+  const bytes = await makeSamplePhoneDb();
+  const { server, port, state } = await startFlakyPhoneServer(bytes, 'secret', 99); // always stalls
+  try {
+    await assert.rejects(
+      dbSync.fetchFullDb({ host: '127.0.0.1', port, token: 'secret', attempts: 2, retryDelayMs: 10, timeoutMs: 2000 }),
+      /aborted|closed|truncated|timed out|finished|reach your phone/i,
+    );
+    assert.strictEqual(state.hits, 2, 'tried exactly `attempts` times');
+  } finally {
+    server.close();
+  }
+});
+
+test('fetchFullDb does NOT retry a definitive 403 (a bad token is not a transient stall)', async () => {
+  const bytes = await makeSamplePhoneDb();
+  const { server, port, state } = await startFlakyPhoneServer(bytes, 'secret', 0);
+  try {
+    await assert.rejects(
+      dbSync.fetchFullDb({ host: '127.0.0.1', port, token: 'WRONG', attempts: 3, retryDelayMs: 10 }),
+      /expired|already used/i,
+    );
+    // A 403 never even reaches the /db.sqlite happy path counter, and must not be re-attempted.
+    assert.strictEqual(state.hits, 0, 'a definitive 403 is not retried');
+  } finally {
+    server.close();
+  }
+});
+
 test('hydrateFromBytes adopts synced bytes, migrates an older schema, persists, and reports counts', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-sync-')), 'dunbar.db');
   await appdb.initAppDb(file);

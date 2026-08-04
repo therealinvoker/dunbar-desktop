@@ -225,6 +225,12 @@ async function runDesktopConverge(merger, source) {
       host: merger.host,
       port: merger.port,
       token: merger.token,
+      // RESILIENT converge pull: iOS can suspend the phone's LAN server mid-transfer (the observed
+      // stall at ~12/17 MB → inactivity timeout). Re-pull the whole (consistent) snapshot on a
+      // transient stall instead of failing the converge outright; a definitive 403/non-2xx/non-SQLite
+      // answer still fails fast. The desktop→phone direction already applied on the phone independently,
+      // so this leg is a best-effort catch-up — but retrying makes it usually succeed.
+      attempts: dbSync.DEFAULT_FETCH_ATTEMPTS,
       onProgress: (received, total) => {
         const tick = emitProgress(received, total);
         if (tick) pushSyncProgress(tick);
