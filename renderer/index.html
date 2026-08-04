@@ -20,6 +20,20 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <!-- Window resize gutters: thin, transparent, NON-draggable strips over the draggable chrome's
+         outer edges so the macOS window-resize hit-target + cursor return along the top/left edges and
+         the top-right / bottom-left corners (the .sidenav rail + .app-titlebar drag regions otherwise
+         swallow them, so the resize cursor is "tough to produce"). The right/bottom edges sit over the
+         no-drag app <webview>, where the OS already resizes natively — we don't overlay the webview.
+         Decorative to assistive tech. See .win-resize-gutter in styles.css. -->
+    <div aria-hidden="true">
+      <div class="win-resize-gutter wrg-top"></div>
+      <div class="win-resize-gutter wrg-left"></div>
+      <div class="win-resize-gutter wrg-bottom"></div>
+      <div class="win-resize-gutter wrg-corner wrg-tr"></div>
+      <div class="win-resize-gutter wrg-corner wrg-bl"></div>
+    </div>
+
     <!-- Unified shell: a LEFT sidebar IS the app's primary nav (items drive the embedded app view via
          a postMessage/executeJavaScript bridge); the app view fills the region to its right. Connect
          & Sync is reached ONLY from the app's Settings ▸ Connect sources (guest→host bridge) and opens

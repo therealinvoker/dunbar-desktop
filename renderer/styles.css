@@ -262,6 +262,72 @@ body {
   -webkit-app-region: drag;
 }
 
+/* ── Window resize gutters ─────────────────────────────────────────────────────────────────────────
+   The window's draggable chrome (`-webkit-app-region: drag` on .sidenav + .app-titlebar) reaches FLUSH
+   to the window's top/left/bottom edges. On macOS a drag region that sits on the very edge swallows the
+   OS window-resize hit-target there: hovering the edge shows the move (arrow) cursor, not the resize
+   cursor, so the resize affordance is "tough to produce" and the edge is hard to grab — exactly the
+   reported symptom.
+
+   These thin, transparent, NON-draggable strips ride ON TOP of that chrome along the affected
+   edges/corners only. `-webkit-app-region: no-drag` hands the mouse-down back to the OS frame-resize
+   logic (so a grab at the edge resizes instead of dragging the window), and the explicit resize
+   `cursor` makes the affordance discoverable on hover. They cover just the outer few px OVER CHROME —
+   the nav buttons are inset (--space-md = 12px), the macOS traffic lights sit BELOW the 6px top strip,
+   and the corners avoid the top-left traffic-light cluster — so they never cover a control. The RIGHT
+   edge and the BOTTOM edge right of the rail sit over the no-drag app <webview>, where the OS already
+   resizes natively; we deliberately don't overlay the webview (an overlay there would steal its
+   scrollbar/clicks). Decorative to assistive tech (aria-hidden in the markup). */
+.win-resize-gutter {
+  position: fixed;
+  /* Above ALL chrome (rail 120, overlays ≤300, toasts 400) so the window edge stays grabbable no
+     matter which view/overlay is open. */
+  z-index: 500;
+  -webkit-app-region: no-drag;
+  background: transparent;
+}
+/* Top edge — the .app-titlebar drag band spans the full window width. */
+.wrg-top {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+}
+/* Left edge — the .sidenav drag rail spans the full window height on the left. */
+.wrg-left {
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+/* Bottom edge UNDER THE RAIL only (right of the rail the webview owns the edge → OS handles it). */
+.wrg-bottom {
+  bottom: 0;
+  left: 0;
+  width: var(--desktop-rail-width);
+  height: 6px;
+  cursor: ns-resize;
+}
+/* Diagonal corner targets. Only the two corners that sit over empty chrome — the top-right (title-bar
+   end) and bottom-left (rail foot). The top-left corner is intentionally omitted so it never overlaps
+   the macOS traffic-light controls. */
+.wrg-corner {
+  width: 14px;
+  height: 14px;
+}
+.wrg-tr {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+.wrg-bl {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+
 /* While the Assistant chrome PAGE is open it covers the content region, but the opaque app <webview>
    (#view-app, a ~90% guest base) keeps painting behind it — so the Assistant's frosted top bar/content
    would blur the OPAQUE webview instead of the window vibrancy, reading more opaque than every other tab
