@@ -2357,14 +2357,81 @@ async function linkedinFetchJson(win, url) {
     const out = await contents.executeJavaScript(script, true);
     if (!out || typeof out !== 'object') return null;
     // DEBUG-only: status + element count + whether a CSRF token was present. NO cookies, no PII, no
-    // response body — just enough to see WHY a live resolve failed (auth vs shape vs empty).
-    const elementCount =
-      out.body && Array.isArray(out.body.elements) ? out.body.elements.length : -1;
+    // response body — just enough to see WHY a live resolve failed (auth vs shape vs empty). Handles
+    // BOTH the REST (`body.elements`) and GraphQL (`body.data.<root>.elements`) shapes.
+    let elementCount = -1;
+    if (out.body && Array.isArray(out.body.elements)) {
+      elementCount = out.body.elements.length;
+    } else if (out.body && out.body.data && typeof out.body.data === 'object') {
+      const nested = Object.values(out.body.data).find(
+        (v) => v && typeof v === 'object' && Array.isArray(v.elements),
+      );
+      if (nested) elementCount = nested.elements.length;
+    }
     dlog(
       `[linkedin-geo] typeahead fetch HTTP ${out.status} (csrf ${out.hadCsrf ? 'present' : 'MISSING'}, ` +
         `elements=${elementCount}${out.error ? `, err=${out.error}` : ''})`,
     );
     return out.ok ? out.body : null;
+  } catch {
+    return null;
+  }
+}
+
+// The reusable-typeahead GraphQL queryId hash rotates every LinkedIn web release, so we discover it live
+// (below) and cache the first hit for the app session — re-scanning the JS bundles on every place would
+// be wasteful and slow. Reset implicitly on app restart (module reload).
+let cachedLinkedinTypeaheadQueryId = null;
+
+/**
+ * Best-effort LIVE discovery of LinkedIn's CURRENT reusable-typeahead GraphQL queryId
+ * (`voyagerSearchDashReusableTypeahead.<hash>`, hash rotates per web release — never hardcode it). Runs
+ * INSIDE the signed-in linkedin.com page context and scans, cheapest-first: (1) the loaded document
+ * markup/inline scripts, then (2) a bounded set of same-origin JS bundles most likely to carry the
+ * token. Returns the full queryId string, or null on ANY failure (caller falls back to the REST
+ * typeahead, then the curated map). Requires the window to be on a linkedin.com origin. Result is cached
+ * for the session. Mirrors linkedinFetchJson's "returns null on any failure" contract.
+ */
+async function linkedinDiscoverQueryId(win) {
+  if (cachedLinkedinTypeaheadQueryId) return cachedLinkedinTypeaheadQueryId;
+  if (!win || win.isDestroyed()) return null;
+  const contents = win.webContents;
+  if (!isLinkedinUrl(contents.getURL())) return null;
+  // NB: the regex is authored as a STRING here (doubled backslashes) because it's injected into the
+  // page as source and evaluated there — not compiled in this Node process.
+  const script = `(async () => {
+    try {
+      const RE = /voyagerSearchDashReusableTypeahead\\.[A-Za-z0-9_-]{4,}/;
+      const inDoc = ((document.documentElement && document.documentElement.outerHTML) || '').match(RE);
+      if (inDoc) return inDoc[0];
+      const scripts = performance.getEntriesByType('resource')
+        .map((e) => e.name)
+        .filter((u) => /\\.js(\\?|$)/i.test(u));
+      // Prefer bundles whose name hints at search/typeahead/voyager, then the app/framework chunks.
+      const ranked = scripts
+        .map((u) => ({ u, score: /search|typeahead|voyager/i.test(u) ? 0 : (/main|framework|app|chunk/i.test(u) ? 1 : 2) }))
+        .sort((a, b) => a.score - b.score)
+        .map((x) => x.u)
+        .slice(0, 16);
+      for (const u of ranked) {
+        try {
+          const res = await fetch(u, { credentials: 'omit' });
+          if (!res.ok) continue;
+          const text = await res.text();
+          const m = text.match(RE);
+          if (m) return m[0];
+        } catch (e) { /* try the next bundle */ }
+      }
+      return null;
+    } catch (e) { return null; }
+  })()`;
+  try {
+    const out = await contents.executeJavaScript(script, true);
+    const id =
+      typeof out === 'string' && out.startsWith('voyagerSearchDashReusableTypeahead.') ? out : null;
+    dlog(`[linkedin-geo] queryId discovery → ${id || 'none'}`);
+    if (id) cachedLinkedinTypeaheadQueryId = id;
+    return id;
   } catch {
     return null;
   }
@@ -2596,8 +2663,10 @@ ipcMain.handle('linkedin-geo-search', async (_event, args) => {
       // source='location' tag, so runGeoEnrichment writes the location tag directly via appdb. Passed
       // for interface parity + a future app-side follow-up (see the integration-gap note).
       forwardWrite: (op, input) => mcpWriteBridge.forwardWrite(op, input),
-      // Best-effort authenticated typeahead resolution (curated city map is the fallback).
+      // Best-effort authenticated typeahead resolution: GraphQL (live-discovered queryId) → REST →
+      // curated city map. Both seams run inside the signed-in page context and return null on failure.
       fetchJson: (url) => linkedinFetchJson(win, url),
+      discoverQueryId: () => linkedinDiscoverQueryId(win),
       log: (msg) => console.log(msg),
       // DUNBAR_DEBUG-gated raw typeahead diagnostics (element/geo counts + picked id) — off by default.
       dlog: (msg) => dlog(msg),

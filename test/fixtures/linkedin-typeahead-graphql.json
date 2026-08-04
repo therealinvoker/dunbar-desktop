@@ -1,0 +1,35 @@
+{
+  "data": {
+    "searchDashReusableTypeaheadByType": {
+      "_type": "com.linkedin.voyager.dash.search.ReusableTypeaheadCollection",
+      "_recipeType": "com.linkedin.voyager.dash.deco.search.ReusableTypeahead",
+      "metadata": null,
+      "paging": { "count": 10, "start": 0, "total": 1 },
+      "elements": [
+        {
+          "_type": "com.linkedin.voyager.dash.search.SearchReusableTypeahead",
+          "trackingId": "aBcD1234==",
+          "target": {
+            "_type": "com.linkedin.voyager.dash.common.EntityLockupView",
+            "entityUrn": "urn:li:fsd_geo:105119594",
+            "trackingUrn": "urn:li:geo:105119594",
+            "title": { "text": "Whistler, British Columbia, Canada" },
+            "subtitle": { "text": "Region" }
+          }
+        },
+        {
+          "_type": "com.linkedin.voyager.dash.search.SearchReusableTypeahead",
+          "trackingId": "eFgH5678==",
+          "target": {
+            "_type": "com.linkedin.voyager.dash.common.EntityLockupView",
+            "entityUrn": "urn:li:fsd_geo:103366113",
+            "trackingUrn": "urn:li:geo:103366113",
+            "title": { "text": "Vancouver, British Columbia, Canada" }
+          }
+        }
+      ]
+    }
+  },
+  "included": [],
+  "extensions": {}
+}

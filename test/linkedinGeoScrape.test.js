@@ -19,6 +19,14 @@ const FIXTURE_MODERN = fs.readFileSync(
   path.join(__dirname, 'fixtures', 'linkedin-people-search-modern.html'),
   'utf8',
 );
+// A realistic CURRENT Voyager GraphQL geo-typeahead body: results nested under
+// `data.searchDashReusableTypeaheadByType.elements[]`, each carrying the geo urn on a nested
+// entityLockup (`target.entityUrn` / `target.trackingUrn`). First element = Whistler.
+const TYPEAHEAD_GRAPHQL = JSON.parse(
+  fs.readFileSync(path.join(__dirname, 'fixtures', 'linkedin-typeahead-graphql.json'), 'utf8'),
+);
+// A valid-looking reusable-typeahead queryId (the trailing hash rotates per LinkedIn web release).
+const FAKE_QUERY_ID = 'voyagerSearchDashReusableTypeahead.a1b2c3d4e5f6a7b8c9d0e1f2';
 
 // ── resolvePlaceToGeoUrn ─────────────────────────────────────────────────────────────────────────
 
@@ -135,6 +143,143 @@ test('resolvePlaceToGeoUrn: emits DUNBAR_DEBUG diagnostics (element/geo counts, 
   assert.match(diagLine, /elements=2/);
   assert.match(diagLine, /geoUrns=1/);
   assert.match(diagLine, /resolvedId=90000084/);
+});
+
+// ── GraphQL typeahead resolution (current endpoint) ────────────────────────────────────────────────
+
+test('resolvePlaceToGeoUrn: resolves via the GraphQL typeahead when a queryId is discovered (preferred over REST)', async () => {
+  const calls = [];
+  const discoverQueryId = async () => FAKE_QUERY_ID;
+  const fetchJson = async (url) => {
+    calls.push(url);
+    // The GraphQL URL returns the real Whistler geo; the (legacy) REST URL is never reached.
+    if (url.includes('/graphql')) return TYPEAHEAD_GRAPHQL;
+    return { elements: [] };
+  };
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Whistler', { fetchJson, discoverQueryId });
+
+  assert.strictEqual(resolved.id, '105119594', 'pulled Whistler geo out of the nested GraphQL body');
+  assert.strictEqual(resolved.via, 'graphql');
+  assert.strictEqual(calls.length, 1, 'stopped after the GraphQL hit — REST typeahead not called');
+  assert.match(calls[0], /voyager\/api\/graphql\?variables=.*queryId=voyagerSearchDashReusableTypeahead\./);
+  assert.match(calls[0], /keywords:Whistler/);
+});
+
+test('resolvePlaceToGeoUrn: GraphQL empty/404 falls through to the REST typeahead, then curated', async () => {
+  const calls = [];
+  const discoverQueryId = async () => FAKE_QUERY_ID;
+  // GraphQL returns null (simulating the 404 → linkedinFetchJson→null path); REST also empty → curated.
+  const fetchJson = async (url) => {
+    calls.push(url.includes('/graphql') ? 'graphql' : 'rest');
+    if (url.includes('/graphql')) return null;
+    return { elements: [] };
+  };
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Toronto', { fetchJson, discoverQueryId });
+
+  assert.deepStrictEqual(calls, ['graphql', 'rest'], 'tried GraphQL first, then REST');
+  assert.strictEqual(resolved.id, geo.CURATED_GEO_URNS.toronto);
+  assert.strictEqual(resolved.via, 'curated');
+});
+
+test('resolvePlaceToGeoUrn: queryId discovery failure degrades to REST → curated (never throws)', async () => {
+  const calls = [];
+  const discoverQueryId = async () => null; // discovery failed (e.g. bundle scan found nothing)
+  const fetchJson = async (url) => {
+    calls.push(url);
+    return { elements: [] }; // REST also empty
+  };
+
+  const resolved = await geo.resolvePlaceToGeoUrn('London', { fetchJson, discoverQueryId });
+
+  assert.strictEqual(calls.length, 1, 'no GraphQL URL built without a queryId — only REST attempted');
+  assert.match(calls[0], /typeahead\/hitsV2/);
+  assert.strictEqual(resolved.id, geo.CURATED_GEO_URNS.london);
+  assert.strictEqual(resolved.via, 'curated');
+});
+
+test('resolvePlaceToGeoUrn: an unrecognized discovered queryId is skipped, not sent as a bad request', async () => {
+  const calls = [];
+  const discoverQueryId = async () => 'someOtherVoyagerQuery.deadbeef'; // not a reusable-typeahead id
+  const fetchJson = async (url) => {
+    calls.push(url);
+    return { elements: [{ entity: 'urn:li:geo:105119594' }] };
+  };
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Whistler', { fetchJson, discoverQueryId });
+
+  // Bad queryId → no GraphQL URL is built → we fall to the REST typeahead (which here returns the geo).
+  assert.strictEqual(calls.length, 1);
+  assert.match(calls[0], /typeahead\/hitsV2/);
+  assert.strictEqual(resolved.via, 'typeahead');
+  assert.strictEqual(resolved.id, '105119594');
+});
+
+test('resolvePlaceToGeoUrn: unknown small town with empty GraphQL + empty REST + no curated → { id:null }', async () => {
+  const discoverQueryId = async () => FAKE_QUERY_ID;
+  const fetchJson = async (url) =>
+    url.includes('/graphql') ? { data: { searchDashReusableTypeaheadByType: { elements: [] } } } : { elements: [] };
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Pemberton', { fetchJson, discoverQueryId });
+
+  assert.deepStrictEqual(resolved, { id: null, via: 'none' }, 'clean miss beats a wrong-region guess');
+});
+
+test('resolvePlaceToGeoUrn: emits per-attempt GraphQL diagnostics (counts + id, no PII) via dlog', async () => {
+  const lines = [];
+  const dlog = (msg) => lines.push(msg);
+  const discoverQueryId = async () => FAKE_QUERY_ID;
+  const fetchJson = async (url) => (url.includes('/graphql') ? TYPEAHEAD_GRAPHQL : { elements: [] });
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Whistler', { fetchJson, discoverQueryId, dlog });
+
+  assert.strictEqual(resolved.id, '105119594');
+  const diagLine = lines.find((l) => l.includes('graphql typeahead "Whistler"'));
+  assert.ok(diagLine, 'a GraphQL diagnostic line was logged');
+  assert.match(diagLine, /elements=2/);
+  assert.match(diagLine, /geoUrns=2/);
+  assert.match(diagLine, /resolvedId=105119594/);
+});
+
+// ── graphqlTypeaheadUrl / isReusableTypeaheadQueryId ───────────────────────────────────────────────
+
+test('isReusableTypeaheadQueryId: accepts the prefix+hash form, rejects everything else', () => {
+  assert.strictEqual(geo.isReusableTypeaheadQueryId(FAKE_QUERY_ID), true);
+  assert.strictEqual(geo.isReusableTypeaheadQueryId('voyagerSearchDashReusableTypeahead.aB3-_x'), true);
+  assert.strictEqual(geo.isReusableTypeaheadQueryId('voyagerSearchDashClusters.abcd'), false);
+  assert.strictEqual(geo.isReusableTypeaheadQueryId('voyagerSearchDashReusableTypeahead.'), false);
+  assert.strictEqual(geo.isReusableTypeaheadQueryId('voyagerSearchDashReusableTypeahead'), false);
+  assert.strictEqual(geo.isReusableTypeaheadQueryId(''), false);
+  assert.strictEqual(geo.isReusableTypeaheadQueryId(null), false);
+});
+
+test('graphqlTypeaheadUrl: builds a GEO GraphQL URL with an encoded keyword + literal RestLi structure', () => {
+  const url = geo.graphqlTypeaheadUrl('New York', FAKE_QUERY_ID);
+
+  assert.match(url, /^https:\/\/www\.linkedin\.com\/voyager\/api\/graphql\?variables=/);
+  assert.ok(url.includes('keywords:New%20York'), 'keyword value percent-encoded');
+  assert.ok(url.includes('typeaheadUseCase:GEO'), 'scoped to GEO');
+  // Structural RestLi chars stay literal (not percent-encoded) so Voyager can parse the variables.
+  assert.ok(url.includes('variables=(keywords:'), 'opening paren is literal');
+  assert.ok(url.includes(`queryId=${geo.isReusableTypeaheadQueryId(FAKE_QUERY_ID) ? FAKE_QUERY_ID : ''}`));
+});
+
+test('graphqlTypeaheadUrl: returns "" for a blank place or an unrecognized queryId', () => {
+  assert.strictEqual(geo.graphqlTypeaheadUrl('', FAKE_QUERY_ID), '');
+  assert.strictEqual(geo.graphqlTypeaheadUrl('Whistler', 'not-a-typeahead-query'), '');
+  assert.strictEqual(geo.graphqlTypeaheadUrl('Whistler', null), '');
+});
+
+test('extractGeoIdFromTypeahead: pulls the geo id out of the nested GraphQL fixture shape', () => {
+  const id = geo.extractGeoIdFromTypeahead(TYPEAHEAD_GRAPHQL);
+  assert.strictEqual(id, '105119594', 'first element (Whistler) wins');
+
+  // Diagnostics count the GraphQL elements too (both carry a geo id).
+  const diag = geo.typeaheadDiagnostics(TYPEAHEAD_GRAPHQL);
+  assert.strictEqual(diag.elementCount, 2);
+  assert.strictEqual(diag.geoIdCount, 2);
+  assert.strictEqual(diag.firstId, '105119594');
 });
 
 test('extractGeoIdFromTypeahead: digs the numeric id out of assorted / DRIFTED urn shapes, else ""', () => {
