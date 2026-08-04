@@ -73,26 +73,31 @@ test('resolvePlaceToGeoUrn: unknown place with no typeahead resolves to a null i
   assert.deepStrictEqual(blank, { id: null, via: 'none' });
 });
 
-test('resolvePlaceToGeoUrn: small BC towns (Whistler/Squamish) are NO LONGER curated to Vancouver', async () => {
-  // Regression: a wrong-region curated geo (Whistler → Vancouver 103366113) silently mis-directed the
-  // people-search. Those approximations were removed — Whistler/Squamish must NOT be in the curated map
-  // and, with no live typeahead, must fail CLEAN (id:null) so the app prompts instead of searching the
-  // wrong city. Whistler's REAL geo is resolved dynamically via the authenticated live typeahead.
-  assert.strictEqual(geo.CURATED_GEO_URNS.whistler, undefined, 'no curated Whistler approximation');
+test('resolvePlaceToGeoUrn: Whistler is curated to its VERIFIED geo (never the Vancouver region); Squamish still fails clean', async () => {
+  // History: a WRONG-region curated geo (Whistler → Vancouver 103366113) silently mis-directed the
+  // people-search, so all small-town approximations were purged. Whistler is now BACK in the map, but
+  // with its USER-VERIFIED real geo (101937842 — confirmed by the owner's own first-degree Whistler
+  // people search returning multiple pages), NOT a Vancouver approximation. Squamish has no verified id
+  // yet, so it must still fail CLEAN (id:null) rather than searching the wrong city.
+  assert.strictEqual(geo.CURATED_GEO_URNS.whistler, '101937842', 'Whistler curated to its verified geo');
   assert.strictEqual(geo.CURATED_GEO_URNS.squamish, undefined, 'no curated Squamish approximation');
-  // Belt-and-suspenders: nothing in the curated map may point Whistler/Squamish at the Vancouver geo.
+  // Belt-and-suspenders: Whistler/Squamish must NEVER be aliased to the Vancouver geo.
   assert.ok(
     !['whistler', 'squamish'].some((k) => geo.CURATED_GEO_URNS[k] === geo.CURATED_GEO_URNS.vancouver),
     'no BC town aliased to the Vancouver geo',
   );
 
   const whistler = await geo.resolvePlaceToGeoUrn('Whistler');
-  assert.deepStrictEqual(whistler, { id: null, via: 'none' }, 'Whistler fails clean without live typeahead');
+  assert.deepStrictEqual(
+    whistler,
+    { id: '101937842', via: 'curated' },
+    'Whistler resolves via its verified curated geo',
+  );
 
   const squamish = await geo.resolvePlaceToGeoUrn('SQUAMISH');
-  assert.deepStrictEqual(squamish, { id: null, via: 'none' }, 'Squamish fails clean without live typeahead');
+  assert.deepStrictEqual(squamish, { id: null, via: 'none' }, 'Squamish fails clean without a verified id');
 
-  // The VERIFIED entries still resolve via curated.
+  // Another VERIFIED entry still resolves via curated.
   const canada = await geo.resolvePlaceToGeoUrn('Canada');
   assert.deepStrictEqual(canada, { id: '101174742', via: 'curated' });
 });
@@ -117,12 +122,13 @@ test('resolvePlaceToGeoUrn: a clean miss emits a DUNBAR_DEBUG line so a live CTA
   const lines = [];
   const dlog = (msg) => lines.push(msg);
   // Live typeahead returns nothing for this town, and there is no curated entry → clean miss.
+  // (Uses Squamish, which is deliberately NOT curated — Whistler now has a verified curated geo.)
   const fetchJson = async () => ({ elements: [] });
 
-  const resolved = await geo.resolvePlaceToGeoUrn('Whistler', { fetchJson, dlog });
+  const resolved = await geo.resolvePlaceToGeoUrn('Squamish', { fetchJson, dlog });
 
   assert.deepStrictEqual(resolved, { id: null, via: 'none' });
-  const diagLine = lines.find((l) => l.includes('typeahead "Whistler"'));
+  const diagLine = lines.find((l) => l.includes('typeahead "Squamish"'));
   assert.match(diagLine, /elements=0/);
   assert.match(diagLine, /geoUrns=0/);
   assert.match(diagLine, /resolvedId=none/);
