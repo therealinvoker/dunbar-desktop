@@ -906,3 +906,114 @@ test('appdb: survives export/persist (no "Statement closed") and reopens from di
   const persisted = appdb.handle({ op: 'all', sql: 'SELECT COUNT(*) AS n FROM settings' }).rows[0].n;
   assert.strictEqual(persisted, 1);
 });
+
+test('appdb: shared→personal conversion bumps circles.updated_at and prunes the orphaned mapping', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const STALE = 1785534916398; // the pre-share circles.updated_at that the prune never used to bump
+
+  // A local circle that used to be shared (OLD updated_at) plus an ORPHANED shared_circle_for mapping:
+  // its target shared circle has NO shared_circles registry row — the shared→personal state the prune
+  // heals. Reopening runs pruneOrphanedSharedCircleMappings on the on-disk DB.
+  appdb.handle({
+    op: 'run',
+    sql: 'INSERT INTO circles (key, label, short_label, position, cadence_days, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    params: ['circle_vcs', 'VCs', 'VCs', 2, 30, STALE, STALE],
+  });
+  appdb.handle({
+    op: 'run',
+    sql: 'INSERT INTO settings (key, value) VALUES (?, ?)',
+    params: ['shared_circle_for:circle_vcs', 'missing_shared_id'],
+  });
+  appdb.flush();
+
+  const before = Date.now();
+  await appdb.initAppDb(file);
+
+  const mapping = appdb.handle({
+    op: 'all',
+    sql: "SELECT value FROM settings WHERE key = 'shared_circle_for:circle_vcs'",
+  }).rows;
+  const bumped = appdb.handle({
+    op: 'all',
+    sql: 'SELECT updated_at FROM circles WHERE key = ?',
+    params: ['circle_vcs'],
+  }).rows[0].updated_at;
+
+  assert.deepStrictEqual(mapping, [], 'the orphaned shared mapping is pruned (column reverts to personal)');
+  assert.ok(bumped >= before, 'the reverted circle updated_at is bumped to ~now');
+  assert.ok(bumped > STALE, 'and is newer than the stale pre-share edit time so it beats a peer tombstone');
+});
+
+test('appdb: shared→personal conversion writes a dated un-share TOMBSTONE and drops the share-at stamp', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const STALE = 1785534916398;
+
+  // An orphaned share (no registry row) WITH a companion share-at stamp — the exact shape a real share
+  // leaves behind. The prune must un-share it AND record a tombstone so the un-share PROPAGATES to a peer
+  // that still holds the mapping (instead of the old silent hard-delete the peer just re-added).
+  appdb.handle({
+    op: 'run',
+    sql: 'INSERT INTO circles (key, label, short_label, position, cadence_days, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    params: ['circle_vcs', 'VCs', 'VCs', 2, 30, STALE, STALE],
+  });
+  appdb.handle({ op: 'run', sql: 'INSERT INTO settings (key, value) VALUES (?, ?)', params: ['shared_circle_for:circle_vcs', 'missing_shared_id'] });
+  appdb.handle({ op: 'run', sql: 'INSERT INTO settings (key, value) VALUES (?, ?)', params: ['shared_circle_for_at:circle_vcs', String(STALE)] });
+  appdb.flush();
+
+  const before = Date.now();
+  await appdb.initAppDb(file);
+
+  const mapping = appdb.handle({ op: 'all', sql: "SELECT value FROM settings WHERE key = 'shared_circle_for:circle_vcs'" }).rows;
+  const shareAt = appdb.handle({ op: 'all', sql: "SELECT value FROM settings WHERE key = 'shared_circle_for_at:circle_vcs'" }).rows;
+  const tomb = appdb.handle({ op: 'all', sql: "SELECT value FROM settings WHERE key = 'shared_circle_for_tomb:circle_vcs'" }).rows;
+
+  assert.deepStrictEqual(mapping, [], 'the mapping is pruned');
+  assert.deepStrictEqual(shareAt, [], 'the stale share-at stamp is dropped');
+  assert.strictEqual(tomb.length, 1, 'an un-share tombstone is written');
+  assert.ok(Number(tomb[0].value) >= before, 'the tombstone is stamped ~now so a newer re-share can still beat it');
+});
+
+test('appdb: a STILL-shared circle mapping is left intact and its circles.updated_at is unchanged', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const STALE = 1785534916398;
+
+  // A genuinely-shared circle: the mapping's target DOES have a shared_circles registry row, so the
+  // prune must NOT touch it — neither the mapping nor the circle's updated_at may change.
+  appdb.handle({
+    op: 'run',
+    sql: 'INSERT INTO circles (key, label, short_label, position, cadence_days, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    params: ['circle_live', 'Live', 'Live', 2, 30, STALE, STALE],
+  });
+  appdb.handle({
+    op: 'run',
+    sql: 'INSERT INTO shared_circles (id, name, created_by, created_at, my_role, circle_key, op_cursor) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    params: ['shared_live_id', 'Live', 'me', STALE, 'owner', 'k', 0],
+  });
+  appdb.handle({
+    op: 'run',
+    sql: 'INSERT INTO settings (key, value) VALUES (?, ?)',
+    params: ['shared_circle_for:circle_live', 'shared_live_id'],
+  });
+  appdb.flush();
+
+  await appdb.initAppDb(file);
+
+  const mapping = appdb.handle({
+    op: 'all',
+    sql: "SELECT value FROM settings WHERE key = 'shared_circle_for:circle_live'",
+  }).rows;
+  const unchanged = appdb.handle({
+    op: 'all',
+    sql: 'SELECT updated_at FROM circles WHERE key = ?',
+    params: ['circle_live'],
+  }).rows[0].updated_at;
+
+  assert.deepStrictEqual(mapping, [{ value: 'shared_live_id' }], 'a still-shared mapping is preserved');
+  assert.strictEqual(unchanged, STALE, 'a still-shared circle updated_at is not bumped');
+});
