@@ -7,6 +7,14 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
+
+// Load local, gitignored secret files into process.env BEFORE anything reads them, so `npm start`
+// works without the caller sourcing .env.notary first. Only fills keys that aren't already set
+// (an explicit `KEY=… npm start` still wins); missing files are ignored. Chiefly powers the desktop
+// Google Calendar OAuth client id/secret (DUNBAR_GCAL_DESKTOP_*) and is a no-op in packaged builds.
+const { loadLocalEnv } = require('./lib/loadLocalEnv');
+loadLocalEnv([path.join(__dirname, '.env.notary'), path.join(__dirname, '.env.gcal')]);
+
 const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, nativeImage, Menu, clipboard } = require('electron');
 const QRCode = require('qrcode');
 const { autoUpdater } = require('electron-updater');
