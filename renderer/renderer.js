@@ -616,9 +616,12 @@ let pickedSpreadsheet = null;
 // batch (mirrors the Facebook/Instagram archive rows). null until an export is chosen.
 let pickedLinkedin = null;
 // User selection for the checkbox-only sources that carry no availability probe. Persisted across
-// re-renders (focus re-probe rebuilds the rows) so a manual check isn't lost: Contacts (opt-in) and
-// Spreadsheet (auto-selected the moment a file is chosen).
-let contactsSelected = false;
+// re-renders (focus re-probe rebuilds the rows) so a manual check isn't lost: Contacts and
+// Spreadsheet (auto-selected the moment a file is chosen). Contacts defaults CHECKED — mirroring how
+// the FDA-gated `db` rows (Apple Calendar, iMessage, …) auto-check once Ready — so a fresh state
+// includes it in the batch; renderContactsRow still gates it on availability (only checked when the
+// AddressBook is readable), and a deliberate uncheck flips this to false and persists for the session.
+let contactsSelected = true;
 let spreadsheetSelected = false;
 // Contacts write-back ("Let Dunbar update my Contacts") — Phase B step 1. Loaded lazily from main
 // (contactsWritebackGetState). `auth` is the Contacts WRITE authorization; `status` is the transient
@@ -1004,7 +1007,7 @@ function renderContactsWritebackBlock() {
   const note = document.createElement('p');
   note.className = 'wb-note';
   note.textContent =
-    'Mac only. Updates only the name, phone, email, and address you’ve edited in Dunbar, on the matching card.';
+    'Updates only friend information you edit in Dunbar to your Apple Contacts.';
   wrap.append(note);
 
   if (contactsWritebackEnabled && contactsWritebackAuth !== 'authorized') {
