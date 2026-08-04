@@ -2269,6 +2269,7 @@ ipcMain.handle('linkedin-import-cancel', () => {
 function ensureLinkedinGeoWindow({ show = false } = {}) {
   if (linkedinGeoWindow && !linkedinGeoWindow.isDestroyed()) {
     if (show && !linkedinGeoWindow.isVisible()) linkedinGeoWindow.show();
+    installLinkedinTypeaheadSniffer(linkedinGeoWindow); // idempotent
     return linkedinGeoWindow;
   }
   linkedinGeoWindow = new BrowserWindow({
@@ -2287,7 +2288,11 @@ function ensureLinkedinGeoWindow({ show = false } = {}) {
   });
   linkedinGeoWindow.on('closed', () => {
     linkedinGeoWindow = null;
+    // The session's webRequest listeners are torn down with the window; allow a re-install next time.
+    linkedinTypeaheadSnifferInstalled = false;
   });
+  // Observe LinkedIn's own typeahead traffic so we can reuse its live queryId (see the sniffer above).
+  installLinkedinTypeaheadSniffer(linkedinGeoWindow);
   return linkedinGeoWindow;
 }
 
@@ -2383,6 +2388,44 @@ async function linkedinFetchJson(win, url) {
 // (below) and cache the first hit for the app session — re-scanning the JS bundles on every place would
 // be wasteful and slow. Reset implicitly on app restart (module reload).
 let cachedLinkedinTypeaheadQueryId = null;
+// Guard so the persist:linkedin session gets EXACTLY one typeahead-request sniffer (a second webRequest
+// listener for the same event would replace the first; here it's simply idempotent).
+let linkedinTypeaheadSnifferInstalled = false;
+
+/**
+ * Install a ONE-TIME, observational network sniffer on the persist:linkedin session that watches
+ * LinkedIn's OWN Voyager GraphQL traffic and, whenever the UI issues a reusable-typeahead request,
+ * captures the live `queryId=voyagerSearchDashReusableTypeahead.<hash>` straight out of the request URL.
+ * This is how `linkedinDiscoverQueryId` gets a REAL, current queryId without guessing: driving the
+ * Locations-filter UI (below) makes LinkedIn fire this exact request, and we observe the hash. Uses
+ * `onSendHeaders` (informational — no callback, does not block/cancel the request). Best-effort: any
+ * failure is swallowed and simply leaves the cache untouched (bundle-scan discovery still runs).
+ */
+function installLinkedinTypeaheadSniffer(win) {
+  if (linkedinTypeaheadSnifferInstalled || !win || win.isDestroyed()) return;
+  try {
+    const ses = win.webContents.session;
+    ses.webRequest.onSendHeaders(
+      { urls: ['https://*.linkedin.com/voyager/api/graphql*'] },
+      (details) => {
+        try {
+          const m = String(details.url || '').match(
+            /queryId=(voyagerSearchDashReusableTypeahead\.[A-Za-z0-9_-]{4,})/,
+          );
+          if (m && m[1] !== cachedLinkedinTypeaheadQueryId) {
+            cachedLinkedinTypeaheadQueryId = m[1];
+            dlog(`[linkedin-geo] sniffed live typeahead queryId → ${m[1]}`);
+          }
+        } catch {
+          /* best-effort — never let a request-observer throw into the network stack */
+        }
+      },
+    );
+    linkedinTypeaheadSnifferInstalled = true;
+  } catch (err) {
+    dlog(`[linkedin-geo] typeahead sniffer install failed — ${err && err.message ? err.message : String(err)}`);
+  }
+}
 
 /**
  * Best-effort LIVE discovery of LinkedIn's CURRENT reusable-typeahead GraphQL queryId
@@ -2441,6 +2484,104 @@ async function linkedinDiscoverQueryId(win) {
 /** Small awaitable delay used by the results-render poll below. */
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * PREFERRED, GENERAL geo resolution: drive LinkedIn's OWN people-search Locations filter in the
+ * (authenticated, hidden) window and read the ground-truth `geoUrn` out of the resulting page URL. This
+ * needs NO private API and resolves ARBITRARY cities: it opens the people-search page, opens the
+ * "Locations" filter, types `place` into the combobox, waits for the suggestion listbox, clicks the
+ * best normalized-name match, applies, then waits for the URL to carry a `geoUrn` — which we parse with
+ * the pure `parseGeoUrnFromResultsUrl`. Typing into the combobox ALSO makes LinkedIn fire its typeahead
+ * GraphQL request, which the sniffer above captures (so even a UI miss primes the queryId fallback).
+ *
+ * Thin Electron I/O wrapper: ALL selection/normalization/URL-parsing logic is the pure, unit-tested
+ * `geoNameKey` / `pickBestGeoSuggestion` / `parseGeoUrnFromResultsUrl` (the in-page picker mirrors the
+ * same normalization inline because it runs in the page context). Returns the numeric geo id, or null on
+ * ANY timeout / missing UI / auth wall (caller then falls through to the typeahead + curated chain).
+ */
+async function resolveGeoViaLocationsFilter(win, place) {
+  if (!win || win.isDestroyed()) return null;
+  const contents = win.webContents;
+  const kw = String(place || '').trim();
+  if (!kw) return null;
+  // Load a neutral people-search page so the Locations filter UI is present, then bail on an auth wall.
+  try {
+    await loadUrlAndWait(contents, 'https://www.linkedin.com/search/results/people/');
+  } catch {
+    // A load hiccup isn't fatal — the in-page driver waits for the filter UI regardless.
+  }
+  if (!isLinkedinUrl(contents.getURL()) || linkedinGeoScrape.isLinkedinAuthWallUrl(contents.getURL())) {
+    return null;
+  }
+
+  // Runs INSIDE the signed-in linkedin.com page. Every step is best-effort with bounded waits and
+  // multiple selector fallbacks; it returns the resulting href (or null) — Node parses the geoUrn.
+  const script = `(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, ms) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) { try { const v = fn(); if (v) return v; } catch (e) {} await sleep(150); }
+      return null;
+    };
+    const norm = (s) => (s || '').normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '')
+      .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/\\s+/g, ' ');
+    const target = norm(${JSON.stringify(kw)});
+    const clickByText = (re) => {
+      const els = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+      const el = els.find((b) => re.test((b.textContent || '').trim()));
+      if (el) { el.click(); return true; }
+      return false;
+    };
+    try {
+      // 1) Open the Locations filter (inline "Locations" pill; else the "All filters" modal).
+      if (!clickByText(/^locations?$/i) && !clickByText(/^all filters$/i)) return null;
+      // 2) Find the Locations combobox and type the place.
+      const input = await waitFor(() => document.querySelector(
+        'input[placeholder*="Add a location" i], input[aria-label*="location" i],' +
+        ' input[id*="location" i], input[placeholder*="location" i]'
+      ), 5000);
+      if (!input) return null;
+      input.focus();
+      const proto = Object.getPrototypeOf(input);
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (desc && desc.set) desc.set.call(input, ${JSON.stringify(kw)}); else input.value = ${JSON.stringify(kw)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      // 3) Wait for the suggestion listbox, then pick the best normalized-name match.
+      const opts = await waitFor(() => {
+        const list = Array.from(document.querySelectorAll('[role="option"], ul[role="listbox"] li'));
+        return list.length ? list : null;
+      }, 6000);
+      if (!opts) return null;
+      const scoreOf = (t) => (t === target ? 4 : (t.split(' ')[0] === target || t.startsWith(target + ' ') ? 3 : (t.includes(target) ? 2 : 0)));
+      let pick = opts[0];
+      let best = scoreOf(norm(opts[0].textContent));
+      for (let i = 1; i < opts.length; i++) { const s = scoreOf(norm(opts[i].textContent)); if (s > best) { best = s; pick = opts[i]; } }
+      pick.click();
+      await sleep(400);
+      // 4) Apply / show results (button label varies across releases).
+      clickByText(/^(show results|apply|done)$/i) || clickByText(/show \\d+ results?/i);
+      // 5) Wait for the URL to carry the geoUrn the filter produced.
+      const href = await waitFor(() => (/geoUrn/i.test(location.href) ? location.href : null), 6000);
+      return href || location.href;
+    } catch (e) { return null; }
+  })()`;
+
+  let href = null;
+  try {
+    href = await contents.executeJavaScript(script, true);
+  } catch {
+    href = null;
+  }
+  // Prefer the href the script observed; also read the live URL as a backup (a client-side route push
+  // may have landed after the script returned). Both are parsed by the same pure helper.
+  const id =
+    linkedinGeoScrape.parseGeoUrnFromResultsUrl(href || '') ||
+    linkedinGeoScrape.parseGeoUrnFromResultsUrl(contents.getURL()) ||
+    '';
+  dlog(`[linkedin-geo] Locations-filter UI "${kw}" → geo ${id || 'none'}`);
+  return /^\d{3,}$/.test(id) ? id : null;
 }
 
 /**
@@ -2664,8 +2805,12 @@ ipcMain.handle('linkedin-geo-search', async (_event, args) => {
       // source='location' tag, so runGeoEnrichment writes the location tag directly via appdb. Passed
       // for interface parity + a future app-side follow-up (see the integration-gap note).
       forwardWrite: (op, input) => mcpWriteBridge.forwardWrite(op, input),
-      // Best-effort authenticated typeahead resolution: GraphQL (live-discovered queryId) → REST →
-      // curated city map. Both seams run inside the signed-in page context and return null on failure.
+      // PREFERRED general resolver: drive LinkedIn's own Locations filter and read the ground-truth
+      // geoUrn from the resulting URL — works for arbitrary cities, no private API, no curated entry.
+      resolveViaLocationsFilter: (place) => resolveGeoViaLocationsFilter(win, place),
+      // Best-effort authenticated typeahead resolution: GraphQL (live-discovered/sniffed queryId) →
+      // REST → curated city map. Both seams run inside the signed-in page context and return null on
+      // failure. The UI driver above primes the sniffed queryId as a side effect.
       fetchJson: (url) => linkedinFetchJson(win, url),
       discoverQueryId: () => linkedinDiscoverQueryId(win),
       log: (msg) => console.log(msg),

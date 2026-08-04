@@ -248,6 +248,169 @@ test('resolvePlaceToGeoUrn: emits per-attempt GraphQL diagnostics (counts + id, 
   assert.match(diagLine, /resolvedId=105119594/);
 });
 
+// ── UI-driven Locations filter (preferred, most robust) ───────────────────────────────────────────
+
+test('resolvePlaceToGeoUrn: PREFERS the UI-driven Locations filter over typeahead + curated', async () => {
+  const order = [];
+  const resolveViaLocationsFilter = async (place) => {
+    order.push(`ui:${place}`);
+    return '101937842'; // ground-truth geoUrn read from the results URL
+  };
+  const fetchJson = async () => {
+    order.push('typeahead');
+    return { elements: [{ entity: 'urn:li:geo:999999999' }] };
+  };
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Whistler', { resolveViaLocationsFilter, fetchJson });
+
+  assert.deepStrictEqual(resolved, { id: '101937842', via: 'ui' });
+  assert.deepStrictEqual(order, ['ui:Whistler'], 'stopped after the UI hit — typeahead never called');
+});
+
+test('resolvePlaceToGeoUrn: a UI miss (null) falls through to the typeahead, then curated', async () => {
+  const order = [];
+  const resolveViaLocationsFilter = async () => {
+    order.push('ui');
+    return null; // UI timed out / filter not found
+  };
+  const fetchJson = async () => {
+    order.push('typeahead');
+    return { elements: [] }; // typeahead empty too → curated
+  };
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Toronto', { resolveViaLocationsFilter, fetchJson });
+
+  assert.deepStrictEqual(order, ['ui', 'typeahead'], 'tried UI first, then typeahead');
+  assert.strictEqual(resolved.id, geo.CURATED_GEO_URNS.toronto);
+  assert.strictEqual(resolved.via, 'curated');
+});
+
+test('resolvePlaceToGeoUrn: a UI resolver that throws degrades gracefully (never throws) to curated', async () => {
+  const resolveViaLocationsFilter = async () => {
+    throw new Error('webview navigation timed out');
+  };
+
+  const resolved = await geo.resolvePlaceToGeoUrn('London', { resolveViaLocationsFilter });
+
+  assert.strictEqual(resolved.id, geo.CURATED_GEO_URNS.london);
+  assert.strictEqual(resolved.via, 'curated');
+});
+
+test('resolvePlaceToGeoUrn: a non-numeric UI result is ignored (treated as a miss)', async () => {
+  const resolveViaLocationsFilter = async () => 'not-a-geo-id';
+  const resolved = await geo.resolvePlaceToGeoUrn('Vancouver', { resolveViaLocationsFilter });
+
+  // No numeric id from the UI → falls through; no fetchJson → curated Vancouver.
+  assert.strictEqual(resolved.id, geo.CURATED_GEO_URNS.vancouver);
+  assert.strictEqual(resolved.via, 'curated');
+});
+
+test('resolvePlaceToGeoUrn: emits a DUNBAR_DEBUG line when the UI resolves a place', async () => {
+  const lines = [];
+  const dlog = (msg) => lines.push(msg);
+  const resolveViaLocationsFilter = async () => '104116203';
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Seattle', { resolveViaLocationsFilter, dlog });
+
+  assert.deepStrictEqual(resolved, { id: '104116203', via: 'ui' });
+  const uiLine = lines.find((l) => l.includes('Locations-filter UI'));
+  assert.match(uiLine, /resolved via Locations-filter UI → geo 104116203/);
+});
+
+// ── parseGeoUrnFromResultsUrl (the UI ground-truth) ────────────────────────────────────────────────
+
+test('parseGeoUrnFromResultsUrl: pulls the geo id out of an ENCODED results URL (the real filter shape)', () => {
+  const url =
+    'https://www.linkedin.com/search/results/people/?geoUrn=%5B%22101937842%22%5D&network=%5B%22F%22%5D&origin=FACETED_SEARCH';
+  assert.strictEqual(geo.parseGeoUrnFromResultsUrl(url), '101937842');
+});
+
+test('parseGeoUrnFromResultsUrl: handles decoded / bracket-less / colon / missing shapes', () => {
+  assert.strictEqual(geo.parseGeoUrnFromResultsUrl('…?geoUrn=["103366113"]&network=["F"]'), '103366113');
+  assert.strictEqual(geo.parseGeoUrnFromResultsUrl('…?geoUrn=104116203&x=1'), '104116203');
+  assert.strictEqual(geo.parseGeoUrnFromResultsUrl('geoUrn:100025096'), '100025096');
+  // No geoUrn at all, or a malformed / blank input → ''.
+  assert.strictEqual(geo.parseGeoUrnFromResultsUrl('https://www.linkedin.com/feed/'), '');
+  assert.strictEqual(geo.parseGeoUrnFromResultsUrl(''), '');
+  assert.strictEqual(geo.parseGeoUrnFromResultsUrl(null), '');
+  assert.strictEqual(geo.parseGeoUrnFromResultsUrl('%zz-bad-encoding%geoUrn=%5B%22101937842%22%5D'), '101937842');
+});
+
+// ── geoNameKey / extractGeoSuggestions / pickBestGeoSuggestion (best-match selection) ───────────────
+
+test('geoNameKey: strips diacritics + punctuation and collapses whitespace', () => {
+  assert.strictEqual(geo.geoNameKey('Whistler, B.C.'), 'whistler b c');
+  assert.strictEqual(geo.geoNameKey('  Montréal   '), 'montreal');
+  assert.strictEqual(geo.geoNameKey('SÃO PAULO'), 'sao paulo');
+  assert.strictEqual(geo.geoNameKey(null), '');
+});
+
+test('extractGeoSuggestions: flattens REST + GraphQL bodies into { id, text } geo suggestions', () => {
+  const rest = geo.extractGeoSuggestions({
+    elements: [
+      { displayText: 'Vancouver, BC', targetUrn: 'urn:li:fs_geo:103366113' },
+      { foo: 'no geo here' },
+    ],
+  });
+  assert.deepStrictEqual(rest, [{ id: '103366113', text: 'Vancouver, BC' }]);
+
+  const graphql = geo.extractGeoSuggestions(TYPEAHEAD_GRAPHQL);
+  assert.deepStrictEqual(graphql, [
+    { id: '105119594', text: 'Whistler, British Columbia, Canada' },
+    { id: '103366113', text: 'Vancouver, British Columbia, Canada' },
+  ]);
+});
+
+test('pickBestGeoSuggestion: picks the NAME match, not merely the first geo in the list', () => {
+  const suggestions = [
+    { id: '103366113', text: 'Vancouver, British Columbia, Canada' },
+    { id: '105119594', text: 'Whistler, British Columbia, Canada' },
+  ];
+
+  const best = geo.pickBestGeoSuggestion('Whistler', suggestions);
+
+  assert.strictEqual(best.id, '105119594', 'Whistler wins by name over the first (Vancouver) element');
+});
+
+test('pickBestGeoSuggestion: exact match beats a prefix/substring match', () => {
+  const suggestions = [
+    { id: '1', text: 'York, England' },
+    { id: '2', text: 'New York City, New York' },
+    { id: '3', text: 'New York' },
+  ];
+
+  const best = geo.pickBestGeoSuggestion('New York', suggestions);
+
+  assert.strictEqual(best.id, '3', 'the exact "New York" beats "New York City…"');
+});
+
+test('pickBestGeoSuggestion: falls back to the first suggestion when nothing name-matches; null on empty', () => {
+  const noMatch = geo.pickBestGeoSuggestion('Atlantis', [
+    { id: '9', text: 'Berlin' },
+    { id: '8', text: 'Paris' },
+  ]);
+  assert.strictEqual(noMatch.id, '9', 'first geo as a last resort');
+
+  assert.strictEqual(geo.pickBestGeoSuggestion('Anywhere', []), null);
+  assert.strictEqual(geo.pickBestGeoSuggestion('Anywhere', [{ text: 'no id' }]), null);
+});
+
+test('resolvePlaceToGeoUrn: typeahead resolution uses best-NAME match across multiple suggestions', async () => {
+  // The typeahead returns Vancouver FIRST, then Whistler — searching Whistler must resolve to Whistler's
+  // id (best-name match), not the first geo. Proves the resolver routes through pickBestGeoSuggestion.
+  const fetchJson = async () => ({
+    elements: [
+      { displayText: 'Vancouver, British Columbia, Canada', entity: 'urn:li:geo:103366113' },
+      { displayText: 'Whistler, British Columbia, Canada', entity: 'urn:li:geo:105119594' },
+    ],
+  });
+
+  const resolved = await geo.resolvePlaceToGeoUrn('Whistler', { fetchJson });
+
+  assert.strictEqual(resolved.id, '105119594');
+  assert.strictEqual(resolved.via, 'typeahead');
+});
+
 // ── graphqlTypeaheadUrl / isReusableTypeaheadQueryId ───────────────────────────────────────────────
 
 test('isReusableTypeaheadQueryId: accepts the prefix+hash form, rejects everything else', () => {
@@ -539,6 +702,29 @@ test('runGeoEnrichment: matches scraped people to friends, tags matches source:l
   // The plan carries the matched personId + location value for a possible app-side follow-up write.
   assert.deepStrictEqual(summary.plan.map((p) => p.personId).sort(), ['p1', 'p2']);
   assert.ok(summary.plan.every((p) => p.location === 'Vancouver'));
+});
+
+test('runGeoEnrichment: forwards + prefers the UI-driven Locations-filter resolver', async () => {
+  const appdb = fakeAppdb();
+  const seen = [];
+  const summary = await geo.runGeoEnrichment({
+    placeName: 'Squamish', // deliberately NOT curated — only the UI resolver can resolve it
+    existingFriends: EXISTING_FRIENDS,
+    scrapePage: async () => FIXTURE,
+    appdb,
+    runExclusive,
+    sleep: noSleep,
+    maxPages: 1,
+    resolveViaLocationsFilter: async (place) => {
+      seen.push(place);
+      return '105119594'; // ground-truth geoUrn from the filter URL
+    },
+  });
+
+  assert.deepStrictEqual(seen, ['Squamish'], 'the UI resolver was invoked with the searched place');
+  assert.strictEqual(summary.geoUrn, '105119594', 'used the UI-resolved geo even with no curated entry');
+  assert.strictEqual(summary.resolvedVia, 'ui');
+  assert.strictEqual(summary.matched, 2, 'still matched Ada + Grace off the scraped page');
 });
 
 test('runGeoEnrichment: matches a scraped person by normalized profileUrl even when the name differs', async () => {
