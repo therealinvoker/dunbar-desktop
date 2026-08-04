@@ -277,3 +277,171 @@ test('runContactsPass: no changes since the last pass is a cheap no-op (no bridg
   assert.strictEqual(res.editedContacts, 0);
   assert.strictEqual(bridge.calls.length, 0);
 });
+
+// ── runner: photo sub-pass (Capability A) ─────────────────────────────────────────────────────────
+
+/** A mock photo bridge that records every (personId, photo) and returns a canned ok result. */
+function makeMockPhotoBridge({ ok = true } = {}) {
+  const calls = [];
+  return {
+    calls,
+    encodePhoto: (record) => `data:image/jpeg;base64,ENC(${record.photoKey})`,
+    writeContactPhoto: async (personId, photo) => {
+      calls.push({ personId, photo });
+      return { ok, applied: ok };
+    },
+  };
+}
+
+test('photo sub-pass: first observation SEEDS the #photo sidecar and writes NOTHING (no storm)', async () => {
+  const ada = { key: 'db#1', name: 'Ada', phones: ['+15551234567'], emails: [], hasPhoto: true, photoKey: 'b:aaa', photoSource: Buffer.from('A') };
+  // Already seeded for the CONTACTS diff (cursor set + main fingerprint stored), so only the NEW photo
+  // sidecar is exercised here.
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: { 'db#1': contactFingerprint(ada) },
+    contacts: [{ personId: 'pAda', values: ['+15551234567'] }],
+  });
+  const photo = makeMockPhotoBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [ada],
+    writeContact: makeMockBridge().writeContact,
+    encodePhoto: photo.encodePhoto,
+    writeContactPhoto: photo.writeContactPhoto,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(photo.calls.length, 0, 'no photo write on first observation');
+  assert.strictEqual(res.photosApplied, 0);
+  assert.strictEqual(appdb._fingerprints.get('db#1#photo'), 'b:aaa', 'the sidecar is seeded to the current key');
+});
+
+test('photo sub-pass: a CHANGED photo on a matched friend writes it via the bridge and advances the sidecar', async () => {
+  const ada = { key: 'db#1', name: 'Ada', phones: ['+15551234567'], emails: [], hasPhoto: true, photoKey: 'b:NEW', photoSource: Buffer.from('NEW') };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: {
+      'db#1': contactFingerprint(ada), // name/phone/email unchanged → no create/update
+      'db#1#photo': 'b:OLD', // but the likeness key MOVED → a poster swap
+    },
+    contacts: [{ personId: 'pAda', values: ['+15551234567'] }],
+  });
+  const photo = makeMockPhotoBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [ada],
+    writeContact: makeMockBridge().writeContact,
+    encodePhoto: photo.encodePhoto,
+    writeContactPhoto: photo.writeContactPhoto,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(photo.calls.length, 1, 'the changed photo is forwarded once');
+  assert.strictEqual(photo.calls[0].personId, 'pAda', 'forwarded to the matched friend');
+  assert.strictEqual(photo.calls[0].photo, 'data:image/jpeg;base64,ENC(b:NEW)');
+  assert.strictEqual(res.photosApplied, 1);
+  assert.strictEqual(appdb._fingerprints.get('db#1#photo'), 'b:NEW', 'sidecar advanced after the write');
+});
+
+test('photo sub-pass: an UNCHANGED photo is a no-op (idempotent — never re-sends)', async () => {
+  const ada = { key: 'db#1', name: 'Ada', phones: ['+15551234567'], emails: [], hasPhoto: true, photoKey: 'b:same', photoSource: Buffer.from('S') };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: { 'db#1': contactFingerprint(ada), 'db#1#photo': 'b:same' },
+    contacts: [{ personId: 'pAda', values: ['+15551234567'] }],
+  });
+  const photo = makeMockPhotoBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [ada],
+    writeContact: makeMockBridge().writeContact,
+    encodePhoto: photo.encodePhoto,
+    writeContactPhoto: photo.writeContactPhoto,
+    sources: ['contacts'],
+  });
+
+  await runner.runPass('contacts');
+
+  assert.strictEqual(photo.calls.length, 0, 'no write when the photo key is unchanged');
+});
+
+test('photo sub-pass: a REMOVED photo advances the sidecar but never clears the stored picture', async () => {
+  const ada = { key: 'db#1', name: 'Ada', phones: ['+15551234567'], emails: [], hasPhoto: false, photoKey: '', photoSource: null };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: { 'db#1': contactFingerprint(ada), 'db#1#photo': 'b:WAS_SET' },
+    contacts: [{ personId: 'pAda', values: ['+15551234567'] }],
+  });
+  const photo = makeMockPhotoBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [ada],
+    writeContact: makeMockBridge().writeContact,
+    encodePhoto: photo.encodePhoto,
+    writeContactPhoto: photo.writeContactPhoto,
+    sources: ['contacts'],
+  });
+
+  await runner.runPass('contacts');
+
+  assert.strictEqual(photo.calls.length, 0, 'a removal never pushes a (blank) photo write');
+  assert.strictEqual(appdb._fingerprints.get('db#1#photo'), '', 'sidecar advanced to empty so we stop reconsidering it');
+});
+
+test('photo sub-pass: a changed photo on a NON-friend contact is tracked but not written', async () => {
+  const ada = { key: 'db#1', name: 'Ada', phones: ['+15551234567'], emails: [], hasPhoto: true, photoKey: 'b:NEW', photoSource: Buffer.from('N') };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: { 'db#1': contactFingerprint(ada), 'db#1#photo': 'b:OLD' },
+    contacts: [], // Ada is NOT an existing friend
+  });
+  const photo = makeMockPhotoBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [ada],
+    writeContact: makeMockBridge().writeContact,
+    encodePhoto: photo.encodePhoto,
+    writeContactPhoto: photo.writeContactPhoto,
+    sources: ['contacts'],
+  });
+
+  await runner.runPass('contacts');
+
+  assert.strictEqual(photo.calls.length, 0, 'no write for a contact that is not yet a friend');
+  assert.strictEqual(appdb._fingerprints.get('db#1#photo'), 'b:NEW', 'the new key is still tracked (no re-encode next pass)');
+});
+
+test('photo sub-pass: a FAILED photo write does NOT advance the sidecar (retries next pass)', async () => {
+  const ada = { key: 'db#1', name: 'Ada', phones: ['+15551234567'], emails: [], hasPhoto: true, photoKey: 'b:NEW', photoSource: Buffer.from('N') };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: { 'db#1': contactFingerprint(ada), 'db#1#photo': 'b:OLD' },
+    contacts: [{ personId: 'pAda', values: ['+15551234567'] }],
+  });
+  const photo = makeMockPhotoBridge({ ok: false }); // the bridge write fails
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [ada],
+    writeContact: makeMockBridge().writeContact,
+    encodePhoto: photo.encodePhoto,
+    writeContactPhoto: photo.writeContactPhoto,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(photo.calls.length, 1, 'the write was attempted');
+  assert.strictEqual(res.photosApplied, 0);
+  assert.strictEqual(appdb._fingerprints.get('db#1#photo'), 'b:OLD', 'sidecar NOT advanced on failure');
+});
