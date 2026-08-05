@@ -24,6 +24,7 @@ const {
   SYNC_DIGEST_PATH,
   SYNC_PUSH_PATH,
 } = require('../lib/dbServe');
+const { resetClientIdentity } = require('../lib/clientIdentity');
 
 /** Run `fn` with `os.networkInterfaces()` stubbed to `ifaces`, restoring the real one afterwards. */
 function withNetworkInterfaces(ifaces, fn) {
@@ -928,4 +929,112 @@ test('single-use mode: a successful /sync-push tears the server down with reason
 
   assert.equal(res.status, 200);
   assert.equal(await srv.done, 'pushed');
+});
+
+// ── WHICH BUNDLE IS THE PHONE RUNNING? (X-Dunbar-Client) ─────────────────────
+// End-to-end wiring proof for lib/clientIdentity.js: the header the phone stamps on every sync request
+// actually reaches the log. The decision logic itself is unit-tested in test/clientIdentity.test.js.
+
+/** GET with arbitrary request headers — the identity header rides on every real sync request. */
+function getWithHeaders(port, pathAndQuery, headers) {
+  return new Promise((resolve, reject) => {
+    http
+      .get({ host: '127.0.0.1', port, path: pathAndQuery, headers }, (res) => {
+        res.resume();
+        res.on('end', () => resolve({ status: res.statusCode }));
+      })
+      .on('error', reject);
+  });
+}
+
+/** Run `fn` with console.log/warn captured, returning everything written. */
+async function withCapturedConsole(fn) {
+  const lines = [];
+  const realLog = console.log;
+  const realWarn = console.warn;
+  console.log = (...args) => lines.push(args.join(' '));
+  console.warn = (...args) => lines.push(args.join(' '));
+  try {
+    await fn();
+  } finally {
+    console.log = realLog;
+    console.warn = realWarn;
+  }
+  return lines.join('\n');
+}
+
+/** A server that answers the digest probe — the first request of every call-home pass. */
+async function startProbeServer() {
+  return startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getDigestJson: () => JSON.stringify({ dv: 1, v: 4, digest: 'x-y-1' }),
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+}
+
+test('logs the phone bundle identity reported on a sync request (OTA case)', async () => {
+  resetClientIdentity();
+  const srv = await startProbeServer();
+
+  const output = await withCapturedConsole(async () => {
+    await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=secret`, {
+      'X-Dunbar-Client': 'p=ios; app=1.3.1; build=37; rt=1.3.1; ch=production; ota=019fd3c1-95dd-7b00-bf16-9dc1733ecde4',
+    });
+  });
+
+  assert.match(output, /ota=019fd3c1-95dd-7b00-bf16-9dc1733ecde4/);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('logs the embedded-launch identity, i.e. a phone that has applied no OTA at all', async () => {
+  resetClientIdentity();
+  const srv = await startProbeServer();
+
+  const output = await withCapturedConsole(async () => {
+    await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=secret`, {
+      'X-Dunbar-Client': 'p=ios; app=1.3.1; build=37; rt=1.3.1; ch=production; ota=embedded',
+    });
+  });
+
+  assert.match(output, /ota=embedded/);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('warns loudly when a sync request arrives with NO identity header — the old-bundle signal', async () => {
+  resetClientIdentity();
+  const srv = await startProbeServer();
+
+  const output = await withCapturedConsole(async () => {
+    await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=secret`, {});
+  });
+
+  assert.match(output, /PHONE SENT NO CLIENT IDENTITY/);
+  assert.match(output, /OLD BUNDLE/);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('records the identity even on a request it goes on to reject (403)', async () => {
+  // A phone with a stale token still tells us what bundle it is running, and that is often exactly the
+  // thing being investigated — so the identity is captured before any auth/route gating.
+  resetClientIdentity();
+  const srv = await startProbeServer();
+
+  const output = await withCapturedConsole(async () => {
+    await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=wrong`, {
+      'X-Dunbar-Client': 'p=ios; app=1.3.1; ota=embedded',
+    });
+  });
+
+  assert.match(output, /ota=embedded/);
+
+  srv.stop();
+  await srv.done;
 });
