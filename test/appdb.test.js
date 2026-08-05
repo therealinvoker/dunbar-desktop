@@ -725,7 +725,15 @@ test('appdb: hydrateFromBytes PRESERVES the desktop-local self-update poll state
   // carry them EMPTY. A naive full-DB hydrate would adopt those empty tables and wipe the desktop's poll
   // state — resetting cursors (so interactions arriving between syncs are skipped) and forgetting which
   // contacts were already processed (so a contact the phone-side merge re-keyed is re-minted as a dup).
+  // The peer DOES carry a deletion tombstone: `suppressed_identities` rides the snapshot, and it is how
+  // the desktop learns about a person deleted on the phone (the poll's create gate reads it).
+  appdb.handle({
+    op: 'run',
+    sql: "INSERT INTO suppressed_identities (key, kind, created_at) VALUES ('email:zohrab@x.com','email',222)",
+  });
   const peerBytes = appdb.exportBytes();
+  // Clear it locally so the assertion below proves it came back with the PEER's bytes, not survived.
+  appdb.handle({ op: 'run', sql: 'DELETE FROM suppressed_identities' });
 
   // THIS device (desktop) holds real poll bookkeeping that lives nowhere else: a Messages high-water
   // cursor, the `contacts` seed flag, a per-contact fingerprint, and a LinkedIn import marker.
@@ -766,6 +774,36 @@ test('appdb: hydrateFromBytes PRESERVES the desktop-local self-update poll state
   assert.ok(fp, 'the contact fingerprint survived — an already-processed contact is not re-minted as a duplicate person');
   assert.strictEqual(fp.fingerprint, 'fp-abc', 'the stored fingerprint value is intact');
   assert.ok(marker, 'the LinkedIn import marker survived — a re-import stays idempotent across a sync');
+  // The other half of the contract: the SYNCED tombstone list comes ACROSS with the peer's bytes, so the
+  // poll's create gate (selfUpdatePoll.isContactSuppressed, fed by listSuppressedKeys) can see a person
+  // deleted on the phone and refuse to re-create them from this Mac's address book.
+  assert.deepStrictEqual(
+    appdb.listSuppressedKeys(),
+    ['email:zohrab@x.com'],
+    "the peer's deletion tombstones are adopted, so the poll can honour a deletion made on the phone",
+  );
+});
+
+test('appdb: listSuppressedKeys returns every tombstone key ([] before any deletion)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const empty = appdb.listSuppressedKeys();
+
+  assert.deepStrictEqual(empty, [], 'nothing deleted yet');
+
+  appdb.applySuppressedIdentities([
+    { key: 'email:zohrab@x.com', kind: 'email', createdAt: 1 },
+    { key: 'phone:6045551234', kind: 'phone', createdAt: 1 },
+    { key: 'name:zohrab mawani', kind: 'name', createdAt: 1 },
+  ]);
+  const keys = appdb.listSuppressedKeys().sort();
+
+  assert.deepStrictEqual(
+    keys,
+    ['email:zohrab@x.com', 'name:zohrab mawani', 'phone:6045551234'],
+    'the raw key list is returned verbatim — filtering to STRONG keys is the caller\'s job',
+  );
 });
 
 test('appdb: hydrateFromBytes UNIONs pooled contributions a peer DB lacks (both survive)', async () => {

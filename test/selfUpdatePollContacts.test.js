@@ -5,9 +5,11 @@
 //   * normalizeContactRecord — de-dupes/sorts phones+emails, lowercases emails, derives hasPhoto,
 //   * diffContacts — new (unseen key) vs edited (changed fingerprint) detection,
 //   * buildContactWrite — unmatched → create, matched-to-a-friend → fill-empty update (dedupe),
+//   * contactSuppressionKeys / isContactSuppressed — the desktop mirror of dunbar-app's
+//     importSuppressionKeys (phone + email only, never a bare name:),
 //   * runContactsPass — first run SEEDS fingerprints and emits nothing (no backfill storm); later
 //     passes route new→create / edited→update through a MOCKED bridge and advance fingerprints only
-//     for writes that succeeded.
+//     for writes that succeeded, and NEVER re-create a person the user permanently deleted.
 // Everything is injected (fake appdb + immediate runExclusive + injected readContacts/writeContact) so
 // it runs under plain `node --test` with no Electron, native driver, or live app-view.
 
@@ -20,6 +22,8 @@ const {
   diffContacts,
   buildContactWrite,
   buildHandleIndex,
+  contactSuppressionKeys,
+  isContactSuppressed,
   createPollRunner,
 } = require('../lib/selfUpdatePoll');
 
@@ -110,16 +114,61 @@ test('buildContactWrite: matches an existing friend by normalized phone → fill
   assert.strictEqual(input.phone, '(555) 123-4567');
 });
 
+// ── suppression keys (the desktop mirror of dunbar-app's importSuppressionKeys) ───────────────────
+
+test('contactSuppressionKeys: derives phone: + email: keys and NEVER a bare name: key', () => {
+  const record = {
+    key: 'k',
+    name: 'Ada Lovelace',
+    phones: ['(604) 555-1234', '+1 604 555 9999 x88'],
+    emails: ['  Ada@X.com  '],
+    hasPhoto: false,
+  };
+
+  const keys = contactSuppressionKeys(record);
+
+  assert.deepStrictEqual(
+    keys.sort(),
+    ['email:ada@x.com', 'phone:6045551234', 'phone:6045559999'],
+    'every phone/email is keyed, last-10 phone key, extension stripped, email lowercased',
+  );
+  assert.ok(!keys.some((k) => k.startsWith('name:')), 'a bare name: key would over-block on a name collision');
+});
+
+test('contactSuppressionKeys: a too-short number yields NO key (mirrors dunbar-app phoneKey <7 digits)', () => {
+  const keys = contactSuppressionKeys({ key: 'k', name: 'X', phones: ['911', '12345'], emails: [] });
+
+  assert.deepStrictEqual(keys, [], 'fewer than 7 digits is too short to trust as an identity');
+});
+
+test('isContactSuppressed: true on ANY strong key match; false on an empty set or a name-only overlap', () => {
+  const record = { key: 'k', name: 'Ada Lovelace', phones: ['+16045551234'], emails: ['ada@x.com'] };
+
+  const byEmail = isContactSuppressed(record, new Set(['email:ada@x.com']));
+  const byPhone = isContactSuppressed(record, new Set(['phone:6045551234']));
+  const nameOnly = isContactSuppressed(record, new Set(['name:ada lovelace']));
+  const empty = isContactSuppressed(record, new Set());
+
+  assert.strictEqual(byEmail, true, 'the email tombstone alone is enough');
+  assert.strictEqual(byPhone, true, 'the phone tombstone alone is enough');
+  assert.strictEqual(nameOnly, false, 'a bare name tombstone must not block a different same-name person');
+  assert.strictEqual(empty, false);
+});
+
 // ── runner: contacts pass ─────────────────────────────────────────────────────────────────────────
 
 /** A minimal in-memory fake of the appdb surface the contacts pass touches. */
-function makeFakeAppdb({ cursors = {}, fingerprints = {}, contacts = [] } = {}) {
+function makeFakeAppdb({ cursors = {}, fingerprints = {}, contacts = [], suppressed = [] } = {}) {
   const cur = new Map(Object.entries(cursors));
   const fps = new Map(Object.entries(fingerprints));
   return {
     getSourceCursor: (s) => (cur.has(s) ? cur.get(s) : undefined),
     setSourceCursor: (s, c) => cur.set(s, String(c)),
     listContactsForSearch: () => contacts,
+    // Mirrors appdb.listSuppressedKeys(): every `suppressed_identities` key. Note that
+    // listContactsForSearch above is VISIBLE-people-only (the real one filters `hidden = 0`), which is
+    // exactly why a deleted person can't be resolved and the create path has to consult this list.
+    listSuppressedKeys: () => [...suppressed],
     listContactFingerprints: () => [...fps.entries()].map(([contact_key, fingerprint]) => ({ contact_key, fingerprint })),
     setContactFingerprint: (k, fp) => fps.set(k, String(fp)),
     setContactFingerprints: (entries) => {
@@ -276,6 +325,141 @@ test('runContactsPass: no changes since the last pass is a cheap no-op (no bridg
   assert.strictEqual(res.newContacts, 0);
   assert.strictEqual(res.editedContacts, 0);
   assert.strictEqual(bridge.calls.length, 0);
+});
+
+// ── runner: deletion tombstones (an automated import RESPECTS them) ───────────────────────────────
+//
+// The non-convergence bug: a person the user deleted is soft-deleted (hidden = 1) and tombstoned in
+// `suppressed_identities`, but they stay in the Mac's address book. Because listContactsForSearch is
+// visible-people-only they never resolve, so the poll saw them as a brand-new contact and issued a
+// create — which routes into the app's EXPLICIT-add path and un-hides them with a fresh restored_at.
+// Every pass resurrected them; the device-sync merge kept the restore; the two devices never settled.
+
+test('runContactsPass: a contact whose identity is SUPPRESSED is never re-created (deletion sticks)', async () => {
+  // Zohrab is in the Mac address book but the user deleted him in the app — his email is tombstoned.
+  const deleted = { key: 'contact_CF31A352:ABPerson', name: 'Zohrab Mawani', phones: ['+16045551234'], emails: ['zohrab@x.com'], hasPhoto: false };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' }, // already seeded → this is a normal diffing pass
+    contacts: [], // he is hidden, so the visible-friend index cannot resolve him
+    suppressed: ['email:zohrab@x.com', 'name:zohrab mawani'],
+  });
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [deleted],
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(bridge.calls.length, 0, 'NO create — the poll must not resurrect a deleted person');
+  assert.strictEqual(res.newContacts, 1, 'he is still reported as an unseen contact');
+  assert.strictEqual(res.applied, 0);
+  assert.strictEqual(res.suppressedSkipped, 1);
+  // The fingerprint MUST advance even though nothing was written, or every later pass re-diffs him and
+  // re-attempts the same doomed create — a hot loop against the write bridge.
+  assert.strictEqual(
+    appdb._fingerprints.get(deleted.key),
+    contactFingerprint(deleted),
+    'the fingerprint advanced, so he is not re-examined next pass',
+  );
+});
+
+test('runContactsPass: a suppressed contact stays skipped on the NEXT pass too (settles, no hot loop)', async () => {
+  const deleted = { key: 'contact_0B55CEB7:ABPerson', name: 'Zachary Plavsic', phones: [], emails: ['zachary@x.com'], hasPhoto: false };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    suppressed: ['email:zachary@x.com'],
+  });
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [deleted],
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  await runner.runPass('contacts');
+  const second = await runner.runPass('contacts');
+
+  assert.strictEqual(bridge.calls.length, 0, 'still no writes on the second pass');
+  assert.strictEqual(second.newContacts, 0, 'the advanced fingerprint makes him a known, unchanged contact');
+  assert.strictEqual(second.suppressedSkipped, 0, 'he is not even re-considered — the pass is a cheap no-op');
+});
+
+test('runContactsPass: a NON-suppressed new contact still creates (the gate cannot over-block)', async () => {
+  // Control for the two tests above: the same shape, but the tombstone belongs to SOMEONE ELSE — plus a
+  // bare `name:` tombstone that happens to match Hedy's name, which must NOT block her (names collide).
+  const hedy = { key: 'db#3', name: 'Hedy Lamarr', phones: ['+15550003333'], emails: ['hedy@x.com'], hasPhoto: false };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    suppressed: ['email:someone.else@x.com', 'phone:6045559999', 'name:hedy lamarr'],
+  });
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [hedy],
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(bridge.calls.length, 1, 'the create still goes through');
+  assert.strictEqual(bridge.calls[0].op, 'create');
+  assert.strictEqual(bridge.calls[0].input.name, 'Hedy Lamarr');
+  assert.strictEqual(res.applied, 1);
+  assert.strictEqual(res.suppressedSkipped, 0);
+});
+
+test('runContactsPass: an EDIT to a suppressed contact that matches a VISIBLE friend still updates', async () => {
+  // The gate is create-only. A contact resolving to a visible friend is not a resurrection — enriching
+  // them must keep working even when an unrelated identity on the record carries a tombstone.
+  const grace = { key: 'db#2', name: 'Grace H.', phones: ['+15550002222'], emails: ['old-shared@x.com'], hasPhoto: false };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: { 'db#2': 'cf_stale' },
+    contacts: [{ personId: 'pGrace', values: ['+15550002222'] }],
+    suppressed: ['email:old-shared@x.com'],
+  });
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [grace],
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(bridge.calls.length, 1);
+  assert.strictEqual(bridge.calls[0].op, 'update', 'an existing visible friend is updated, not gated');
+  assert.strictEqual(bridge.calls[0].input.id, 'pGrace');
+  assert.strictEqual(res.suppressedSkipped, 0);
+});
+
+test('runContactsPass: an appdb with no listSuppressedKeys behaves exactly as before (fail-open)', async () => {
+  const hedy = { key: 'db#3', name: 'Hedy', phones: ['+15550003333'], emails: [], hasPhoto: false };
+  const appdb = makeFakeAppdb({ cursors: { contacts: '1700000000000' } });
+  delete appdb.listSuppressedKeys; // an older appdb / a partial injected fake
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [hedy],
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(bridge.calls.length, 1, 'a missing reader must not block genuinely-new contacts');
+  assert.strictEqual(res.applied, 1);
 });
 
 // ── runner: photo sub-pass (Capability A) ─────────────────────────────────────────────────────────
