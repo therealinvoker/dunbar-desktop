@@ -464,6 +464,91 @@ test('bidirectional convergence round-trip: merger asks peer to converge; peer r
   assert.equal(await peer.done, 'converged');
 });
 
+test('buildConvergeContributionsUrl points at the phone we just pulled from, authed by ITS token', () => {
+  const url = dbSync.buildConvergeContributionsUrl({ host: '192.168.1.102', port: 65027, token: 'phoneTok' });
+
+  assert.strictEqual(url, 'http://192.168.1.102:65027/sync-converge-contributions?token=phoneTok');
+});
+
+/**
+ * Start a throwaway "phone" server that accepts `POST /sync-converge-contributions?token=…`, capturing
+ * the parsed JSON body — mirroring `full-db-server.native.ts`'s handling of the same route closely enough
+ * to exercise `pushConvergeContributions`'s request shape without pulling in React Native.
+ */
+function startContributionsServer(token, statusCode = 200) {
+  let received = null;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (req.method !== 'POST' || url.pathname !== '/sync-converge-contributions') {
+      res.writeHead(404).end('nope');
+      return;
+    }
+    if (url.searchParams.get('token') !== token) {
+      res.writeHead(403).end('{"ok":false}');
+      return;
+    }
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      received = JSON.parse(raw);
+      res.writeHead(statusCode, { 'Content-Type': 'application/json' }).end('{"ok":true}');
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, getReceived: () => received }));
+  });
+}
+
+test('pushConvergeContributions is a no-op (resolves true, no request made) for an empty row list', async () => {
+  // Bare `merger` coords deliberately missing host/port/token — if this made a request it would throw.
+  const ok = await dbSync.pushConvergeContributions({}, []);
+
+  assert.equal(ok, true);
+});
+
+test('pushConvergeContributions POSTs the merged rows as {contributions:[...]} to the phone we pulled from', async () => {
+  const { server, port, getReceived } = await startContributionsServer('phoneTok');
+  const rows = [
+    { id: 'vcs:peer:friendA', shared_circle_id: 'vcs', contributor_id: 'peer', name: 'Friend A', updated_at: 300 },
+    { id: 'vcs:peer:friendB', shared_circle_id: 'vcs', contributor_id: 'peer', name: 'Friend B', updated_at: 301 },
+  ];
+  try {
+    const ok = await dbSync.pushConvergeContributions({ host: '127.0.0.1', port, token: 'phoneTok' }, rows);
+
+    assert.equal(ok, true);
+    assert.deepEqual(getReceived(), { contributions: rows });
+  } finally {
+    server.close();
+  }
+});
+
+test('pushConvergeContributions resolves false (never throws) on a wrong/expired token', async () => {
+  const { server, port } = await startContributionsServer('phoneTok');
+  try {
+    const ok = await dbSync.pushConvergeContributions(
+      { host: '127.0.0.1', port, token: 'WRONG' },
+      [{ id: 'vcs:peer:friendA', updated_at: 300 }],
+    );
+
+    assert.equal(ok, false);
+  } finally {
+    server.close();
+  }
+});
+
+test('pushConvergeContributions resolves false (never throws) when the phone is unreachable', async () => {
+  // Nothing listening on this port → connection refused → false, not a thrown/rejected promise.
+  const ok = await dbSync.pushConvergeContributions(
+    { host: '127.0.0.1', port: 1, token: 'p' },
+    [{ id: 'vcs:peer:friendA', updated_at: 300 }],
+    500,
+  );
+
+  assert.equal(ok, false);
+});
+
 test('applySuppressedIdentities inserts the phone list idempotently (no whole-DB overwrite)', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-supp-')), 'dunbar.db');
   await appdb.initAppDb(file);

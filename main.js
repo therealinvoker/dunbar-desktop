@@ -315,6 +315,23 @@ async function runDesktopConverge(merger, source) {
     // Shared backup → hydrate → success-toast path (identical to the durable PUSH). Throws on hydrate
     // failure, caught below to show the single failure toast for the sync.
     await hydratePhoneDbBytes(bytes, 'converge');
+    // PULL-BASED CONVERGE RETURN-LEG: this Mac just merged shared_circle_contributions at the SQLite
+    // level (row-level LWW — see appdb.hydrateFromBytes) into a set the phone never saw (it only served
+    // its PRE-merge bytes for us to pull). Unlike the durable `/sync-push` transport, this pull has no
+    // response body of its own to carry the merged rows back — so POST them to the SAME phone LAN
+    // server instance we just pulled from. Best-effort and non-fatal: this Mac's own converge already
+    // succeeded above regardless of whether this leg lands.
+    try {
+      const contributions = appdb.readSharedCircleContributionsWire();
+      if (contributions.length > 0) {
+        const delivered = await dbSync.pushConvergeContributions(merger, contributions);
+        console.log(
+          `[sync] converge contributions return-leg → ${merger.host}:${merger.port} ${delivered ? 'delivered' : 'FAILED (non-fatal)'} · ${contributions.length} row(s)`,
+        );
+      }
+    } catch (err) {
+      console.warn(`[sync] converge contributions return-leg threw (non-fatal): ${describeError(err)}`);
+    }
   } catch (err) {
     // Log the FULL error (code + message + stack) — this is exactly the line that was missing when
     // "nothing reached the desktop": a converge that ACKed but whose pull failed left no trace.
