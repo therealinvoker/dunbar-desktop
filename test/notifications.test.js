@@ -85,6 +85,21 @@ test('getDailyNudgeNotificationData: falls back to the top high-signal person wh
   assert.deepStrictEqual(data.fallbackPerson, { id: 'hi', name: 'Grace Hopper' });
 });
 
+test('makeDbApi.getCircles: excludes soft-deleted circles', async () => {
+  await freshDb();
+  // A tombstoned circle keeps a stale `position` that collides with a live circle's once the delete
+  // re-sequenced the survivors — including it would scramble the order the nudge selectors rank by.
+  appdb.handle({
+    op: 'exec',
+    sql: 'UPDATE circles SET deleted_at = ?, updated_at = ? WHERE key = ?',
+    params: [1785905160271, 1785905160271, 'close'],
+  });
+
+  const keys = notifications.makeDbApi(appdb).getCircles().map((c) => c.key);
+
+  assert.deepStrictEqual(keys, ['inner', 'friends', 'acquaintances', 'network']);
+});
+
 test('resolveNudgeContent: builds the fallback deep-link + persists the rotating variant', async () => {
   await freshDb();
   const now = Date.now();

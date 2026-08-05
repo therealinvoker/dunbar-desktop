@@ -209,6 +209,48 @@ test('appdb: readSnapshotJson carries the circle updated_at edit stamp + deleted
   assert.strictEqual(byKey.work.deletedAt, 1700000009999, 'soft-delete tombstone carried camelCase');
 });
 
+// Mirrors dunbar-app's healOrphanedCircleMembers / orphanCirclePersonIds. Both devices must reach the
+// SAME answer or a sync would ping-pong these rows between them.
+test('appdb: healOrphanedCircleMembers repoints people stranded in a tombstoned circle', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO circles (key,label,short_label,position,cadence_days,created_at,updated_at,deleted_at) VALUES " +
+      "('network','Network','Network',7,0,1000,NULL,NULL)," +
+      "('gone','Test','Test',6,30,1000,1785877362045,1785877362045)",
+  });
+  // `locked` is circle_locked with a move PREDATING the delete (the Andrew Lugsdin shape); `stale` has
+  // no stamp at all; `pinned` moved AFTER the tomb, which revives the circle, so it must stay put.
+  appdb.handle({
+    op: 'run',
+    sql:
+      'INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,' +
+      'circle_locked,circle_updated_at) VALUES ' +
+      "('locked','Andrew','A','gone','Monthly','',0,0,1,1785877055131)," +
+      "('stale','Stale','S','gone','Monthly','',0,0,0,NULL)," +
+      "('pinned','Pinned','P','gone','Monthly','',0,0,1,1785899999999)",
+  });
+
+  const moved = appdb.healOrphanedCircleMembers();
+  const byId = Object.fromEntries(
+    appdb
+      .handle({ op: 'all', sql: 'SELECT id, circle, circle_locked, circle_updated_at FROM people' })
+      .rows.map((r) => [r.id, r]),
+  );
+
+  assert.strictEqual(moved, 2, 'both stale referents repointed');
+  assert.strictEqual(byId.locked.circle, 'network', 'a lock does not survive its circle being deleted');
+  assert.strictEqual(byId.stale.circle, 'network', 'unstamped referent repointed');
+  assert.strictEqual(byId.pinned.circle, 'gone', 'a move newer than the tomb revives the circle — leave it');
+  // The lock guards against AUTO-SORTING, so the repoint must preserve it and the move stamp.
+  assert.strictEqual(byId.locked.circle_locked, 1, 'lock preserved');
+  assert.strictEqual(byId.locked.circle_updated_at, 1785877055131, 'move stamp preserved');
+  assert.strictEqual(appdb.healOrphanedCircleMembers(), 0, 'idempotent on a healthy DB');
+});
+
 test('appdb: hydrateFromBytes preserves a tombstoned import touchpoint + demote stash', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);

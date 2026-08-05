@@ -161,6 +161,18 @@ test('listCircles: registry order with per-circle non-hidden counts', async () =
   assert.strictEqual(circles.find((c) => c.key === 'new').count, 1);
 });
 
+test('listCircles: hides a soft-deleted circle', async () => {
+  await seed();
+  // A soft-deleted circle keeps its row for cross-device convergence, and keeps a stale `position`
+  // that now COLLIDES with a live circle's (the delete re-sequenced the survivors). It must never be
+  // offered to the assistant as a place to put someone, nor disturb the closest→distant ordering.
+  run("UPDATE circles SET deleted_at = 1785905160271, updated_at = 1785905160271 WHERE key = 'close'");
+
+  const { circles } = q.listCircles(appdb);
+
+  assert.deepStrictEqual(circles.map((c) => c.key), ['new', 'inner', 'friends', 'network']);
+});
+
 test('listBirthdays: only people with month+day, sorted by month/day', async () => {
   await seed();
   const { birthdays } = q.listBirthdays(appdb);
