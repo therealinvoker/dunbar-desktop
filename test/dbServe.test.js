@@ -578,6 +578,49 @@ test('POST /sync-push with the matching token hands the body to onPush and retur
   assert.equal(await srv.done, 'stopped');
 });
 
+test('POST /sync-push carries onPush\'s post-merge contribution rows back in the ack (durable return leg)', async () => {
+  // The desktop's post-merge `shared_circle_contributions` set (see appdb.readSharedCircleContributions-
+  // Wire) rides the /sync-push ACK — the return leg that lets the desktop's larger merged set (rows from
+  // other contributors the pushing phone never had) reach the phone.
+  const mergedRows = [
+    { id: 'vcs:me:friendA', shared_circle_id: 'vcs', contributor_id: 'me', name: 'Friend A', updated_at: 100, deleted: 0 },
+    { id: 'vcs:other:friendC', shared_circle_id: 'vcs', contributor_id: 'other', name: 'Friend C', updated_at: 200, deleted: 0 },
+  ];
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    onPush: async () => ({ ok: true, contributions: mergedRows }),
+    token: 'stable-session-token',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=stable-session-token`, Buffer.from('SQLite format 3\u0000x'));
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(JSON.parse(res.body.toString('utf8')), { ok: true, contributions: mergedRows });
+
+  srv.stop();
+  await srv.done;
+});
+
+test('POST /sync-push omits the contributions field when onPush reports none (back-compat ack shape)', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    onPush: async () => ({ ok: true, contributions: [] }),
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=secret`, Buffer.from('SQLite format 3\u0000x'));
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(JSON.parse(res.body.toString('utf8')), { ok: true });
+
+  srv.stop();
+  await srv.done;
+});
+
 test('POST /sync-push rejects a wrong token (403) and never calls onPush', async () => {
   let called = false;
   const srv = await startFullDbServer({

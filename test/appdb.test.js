@@ -744,6 +744,32 @@ test('appdb: hydrateFromBytes merges contributions row-level LWW (newer peer edi
   assert.ok(b, 'a contribution present only on THIS device still survives the union');
 });
 
+test('appdb: readSharedCircleContributionsWire returns the LIVE post-merge rows for the /sync-push return leg', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A phone pushes a small pre-merge set (1 row); the desktop already holds the larger merged set
+  // (5 rows in the real bug report). readSharedCircleContributionsWire must reflect the DESKTOP's
+  // POST-merge table — the exact payload `runDesktopPush` hands back in the /sync-push ack.
+  const peerBytes = appdb.exportBytes(); // the phone's pre-merge (empty-for-this-circle) bytes
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_contributions (id,shared_circle_id,contributor_id,name,updated_at,deleted) VALUES " +
+      "('vcs:me:friendA','vcs','me','Friend A',100,0),('vcs:me:friendB','vcs','me','Friend B',200,0)",
+  });
+
+  appdb.hydrateFromBytes(peerBytes);
+  const rows = appdb.readSharedCircleContributionsWire();
+
+  assert.strictEqual(rows.length, 2, 'returns every live post-merge contribution row');
+  assert.deepStrictEqual(
+    rows.map((r) => r.name).sort(),
+    ['Friend A', 'Friend B'],
+    'rows carry the full column set (name included) verbatim',
+  );
+});
+
 test('appdb: hydrateFromBytes PRUNES a shared_circle_for mapping with no registry row, keeps a backed one', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);

@@ -257,14 +257,19 @@ async function hydratePhoneDbBytes(bytes, logLabel) {
 /**
  * Durable RETURN-LEG entry point: hydrate a phone DB the phone PUSHED to us (`POST /sync-push`). Wraps
  * {@link hydratePhoneDbBytes} with a START log + non-fatal failure toast (mirroring runDesktopConverge's
- * catch), and returns true/false so the `/sync-push` handler can answer the phone with the real outcome.
- * The bytes are the phone's ALREADY-merged union, so this is a straight hydrate — no fetch, no pull.
+ * catch), and resolves `{ ok, contributions }` so the `/sync-push` handler (lib/dbServe.js) can answer
+ * the phone with the real outcome AND — on success — this desktop's just-merged pooled
+ * `shared_circle_contributions` (see `appdb.readSharedCircleContributionsWire`). That return payload is
+ * the missing piece that lets the desktop's LARGER merged contribution set (rows from other
+ * contributors the pushing phone never had) reach the phone; previously the ack was a bare
+ * `{ok:true}` and nothing propagated back down. The bytes are the phone's ALREADY-merged union, so
+ * this is a straight hydrate — no fetch, no pull.
  */
 async function runDesktopPush(bytes, mergerLabel) {
   console.log(`[sync] push START (reusable-push) from ${mergerLabel} · received ${bytes.length} bytes`);
   try {
     await hydratePhoneDbBytes(bytes, 'push');
-    return true;
+    return { ok: true, contributions: appdb.readSharedCircleContributionsWire() };
   } catch (err) {
     console.error(
       `[sync] push FAILED from ${mergerLabel} · code=${(err && err.code) || 'n/a'} · ${describeError(err)}`,
@@ -272,7 +277,7 @@ async function runDesktopPush(bytes, mergerLabel) {
     const failure = syncNotify.buildSyncFailureMessage(err);
     const toastDelivered = pushSyncToast({ error: true, reason: failure.body, message: failure });
     notifySyncCompletion(failure, { toastDelivered });
-    return false;
+    return { ok: false };
   }
 }
 
