@@ -497,6 +497,70 @@ test('appdb: readSnapshotJson carries a shared circle registry row (KEY included
   assert.strictEqual(member.role, 'owner');
 });
 
+test('appdb: readSnapshotJson logs the served auto-join counts + registry + delete-tombs under DUNBAR_DEBUG (conclusive from the desktop log)', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circles (id,name,created_by,created_at,my_role,circle_key,op_cursor) " +
+      "VALUES ('JwHEBsfRn1q7wx02PGUfCbKG','VCs','ownerPubKey',5,'owner','BASE64_CONTENT_KEY',7)",
+  });
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_members (id,shared_circle_id,participant_id,display_name,public_key,role,status,joined_at) " +
+      "VALUES ('JwHEBsfRn1q7wx02PGUfCbKG:ownerPubKey','JwHEBsfRn1q7wx02PGUfCbKG','ownerPubKey','Owner','ownerVerifyKey','owner','active',5)",
+  });
+  // A genuinely-deleted GHOST tomb (no live mapping) — the log must surface it so a "served but blocked"
+  // case is distinguishable from "not served".
+  appdb.handle({
+    op: 'run',
+    sql: "INSERT INTO settings (key,value) VALUES ('shared_circle_deleted:STyZlRoMnLv1CVrBup8cH9K5','1785890507526')",
+  });
+
+  const had = Object.prototype.hasOwnProperty.call(process.env, 'DUNBAR_DEBUG');
+  const prev = process.env.DUNBAR_DEBUG;
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    process.env.DUNBAR_DEBUG = '1';
+    appdb.readSnapshotJson();
+  } finally {
+    console.log = origLog;
+    if (had) process.env.DUNBAR_DEBUG = prev;
+    else delete process.env.DUNBAR_DEBUG;
+  }
+
+  const line = logs.find((l) => l.startsWith('[shared-sync] serve snapshot:'));
+  assert.ok(line, 'a serve-snapshot debug line was emitted');
+  assert.match(line, /1 sharedCircles, 1 members/); // exact counts the phone should adopt
+  assert.match(line, /registry JwHEBsfRn1q7wx02PGUfCbKG "VCs"/); // the served registry id + name
+  assert.match(line, /delete-tombs \{STyZlRoMnLv1CVrBup8cH9K5\}/); // the ghost tomb the desktop carries
+});
+
+test('appdb: readSnapshotJson stays SILENT (no serve-snapshot log) when DUNBAR_DEBUG is off', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  const had = Object.prototype.hasOwnProperty.call(process.env, 'DUNBAR_DEBUG');
+  const prev = process.env.DUNBAR_DEBUG;
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    delete process.env.DUNBAR_DEBUG;
+    appdb.readSnapshotJson();
+  } finally {
+    console.log = origLog;
+    if (had) process.env.DUNBAR_DEBUG = prev;
+  }
+
+  assert.ok(!logs.some((l) => l.startsWith('[shared-sync] serve snapshot:')), 'no serve log when the gate is off');
+});
+
 test('appdb: shared-circle tables round-trip inserts against the mirrored DDL', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
