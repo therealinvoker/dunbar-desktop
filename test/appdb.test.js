@@ -449,7 +449,7 @@ test('appdb: addAssistantRejection persists + isRejected/list find it (signature
   assert.strictEqual(bySig[unmatched.signature].person_id, null);
 });
 
-test('appdb: shared-circle tables exist (relay-only) but are excluded from the sync envelope', async () => {
+test('appdb: shared-circle REGISTRY rides the sync envelope for AUTO-JOIN, but pooled contributions stay excluded', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
 
@@ -462,10 +462,39 @@ test('appdb: shared-circle tables exist (relay-only) but are excluded from the s
   for (const t of ['shared_circles', 'shared_circle_members', 'shared_circle_contributions']) {
     assert.ok(tables.includes(t), `${t} table exists`);
   }
-  // They are a local, relay-only data path — they must NEVER ride the device-sync snapshot.
-  for (const key of ['sharedCircles', 'sharedCircleMembers', 'sharedCircleContributions']) {
-    assert.ok(!(key in payload), `${key} is excluded from the sync envelope`);
+  // The REGISTRY (+ key) + roster NOW ride the trusted device-sync snapshot so a paired device AUTO-JOINS.
+  for (const key of ['sharedCircles', 'sharedCircleMembers']) {
+    assert.ok(key in payload, `${key} rides the sync envelope for auto-join`);
   }
+  // The pooled contributions are STILL a relay-only data path — they must NEVER ride the snapshot.
+  assert.ok(!('sharedCircleContributions' in payload), 'sharedCircleContributions is excluded from the sync envelope');
+});
+
+test('appdb: readSnapshotJson carries a shared circle registry row (KEY included) + its members for auto-join', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circles (id,name,created_by,created_at,my_role,circle_key,op_cursor) " +
+      "VALUES ('JwHEBsfRn1q7wx02PGUfCbKG','VCs','ownerPubKey',5,'owner','BASE64_CONTENT_KEY',7)",
+  });
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO shared_circle_members (id,shared_circle_id,participant_id,display_name,public_key,role,status,joined_at) " +
+      "VALUES ('JwHEBsfRn1q7wx02PGUfCbKG:ownerPubKey','JwHEBsfRn1q7wx02PGUfCbKG','ownerPubKey','Owner','ownerVerifyKey','owner','active',5)",
+  });
+
+  const payload = JSON.parse(appdb.readSnapshotJson());
+  const circle = payload.sharedCircles.find((c) => c.id === 'JwHEBsfRn1q7wx02PGUfCbKG');
+  const member = payload.sharedCircleMembers.find((m) => m.sharedCircleId === 'JwHEBsfRn1q7wx02PGUfCbKG');
+
+  assert.strictEqual(circle.circleKey, 'BASE64_CONTENT_KEY'); // the E2E key rides the trusted channel
+  assert.strictEqual(circle.opCursor, 7); // camelCase, matching the app's Drizzle row shape
+  assert.strictEqual(member.publicKey, 'ownerVerifyKey'); // roster the board resolves contributions THROUGH
+  assert.strictEqual(member.role, 'owner');
 });
 
 test('appdb: shared-circle tables round-trip inserts against the mirrored DDL', async () => {
