@@ -21,6 +21,7 @@ const {
   parseConvergeParams,
   startFullDbServer,
   SYNC_CONVERGE_PATH,
+  SYNC_DIGEST_PATH,
   SYNC_PUSH_PATH,
 } = require('../lib/dbServe');
 
@@ -277,6 +278,126 @@ test('rejects a wrong token on /sync-snapshot.json (403)', async () => {
 
   assert.equal(res.status, 403);
   assert.equal(res.body.length, 0);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('serves the UNCHANGED-SYNC PROBE body for GET /sync-digest.json', async () => {
+  const body = JSON.stringify({ dv: 1, v: 4, digest: 'cafe-babe-10' });
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":4,"people":[]}',
+    getDigestJson: () => body,
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const res = await get(srv.port, `${SYNC_DIGEST_PATH}?token=secret`);
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.toString('utf8'), body);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('404s /sync-digest.json when the desktop has no probe capability — the phone falls back to a full fetch', async () => {
+  // This is precisely what an OLDER desktop looks like to a NEW phone: the route simply isn't there.
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":4,"people":[]}',
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const res = await get(srv.port, `${SYNC_DIGEST_PATH}?token=secret`);
+
+  assert.equal(res.status, 404);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('rejects a wrong token on /sync-digest.json (403)', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getDigestJson: () => JSON.stringify({ dv: 1, v: 4, digest: 'x-y-1' }),
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const res = await get(srv.port, `${SYNC_DIGEST_PATH}?token=nope`);
+
+  assert.equal(res.status, 403);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('a digest probe does NOT consume a single-use session — the snapshot is still servable after it', async () => {
+  // A probe is metadata, not a transfer. If it tore the session down, a phone that probed and then decided
+  // it needed the body would find a dead port — turning an optimisation into a broken sync.
+  const snapshot = '{"v":4,"people":[{"id":"p1"}]}';
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => snapshot,
+    getDigestJson: () => JSON.stringify({ dv: 1, v: 4, digest: 'a-b-1' }),
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const probeOne = await get(srv.port, `${SYNC_DIGEST_PATH}?token=secret`);
+  const probeTwo = await get(srv.port, `${SYNC_DIGEST_PATH}?token=secret`);
+  const snap = await get(srv.port, '/sync-snapshot.json?token=secret');
+
+  assert.equal(probeOne.status, 200);
+  assert.equal(probeTwo.status, 200);
+  assert.equal(snap.status, 200);
+  assert.equal(snap.body.toString('utf8'), snapshot);
+  // The SNAPSHOT (a real transfer) is what ends a single-use session, exactly as before.
+  assert.equal(await srv.done, 'fetched');
+});
+
+test('a throwing getDigestJson answers 500 rather than killing the server', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":4,"people":[]}',
+    getDigestJson: () => {
+      throw new Error('digest unavailable');
+    },
+    token: 'secret',
+    host: '127.0.0.1',
+  });
+
+  const res = await get(srv.port, `${SYNC_DIGEST_PATH}?token=secret`);
+  const snapshotStillWorks = await get(srv.port, '/sync-snapshot.json?token=secret');
+
+  assert.equal(res.status, 500);
+  assert.equal(snapshotStillWorks.status, 200);
+
+  await srv.done;
+});
+
+test('a digest probe never flips the deep link mode or disturbs the bound port', async () => {
+  // The paired phone reaches the desktop on a STABLE persisted port advertised over mDNS; adding a route
+  // must not perturb either.
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    getSnapshotJson: () => '{"v":4,"people":[]}',
+    getDigestJson: () => JSON.stringify({ dv: 1, v: 4, digest: 'a-b-1' }),
+    token: 'tok',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+  const portBefore = srv.port;
+
+  await get(srv.port, `${SYNC_DIGEST_PATH}?token=tok`);
+
+  const mode = new URLSearchParams(srv.deepLink.split('?')[1]).get('mode');
+
+  assert.equal(mode, 'syncdevices');
+  assert.equal(srv.port, portBefore);
 
   srv.stop();
   await srv.done;

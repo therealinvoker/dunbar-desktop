@@ -662,6 +662,15 @@ async function ensureReusableSyncServer() {
     reusableSyncServer = await dbServe.startFullDbServer({
       getBytes: () => appdb.exportBytes(),
       getSnapshotJson: () => appdb.readSnapshotJson(),
+      // UNCHANGED-SYNC PROBE (`GET /sync-digest.json`). The paired phone calls home on every foreground
+      // and always reaches THIS server (its stored port is the persisted reusable one, and the mDNS
+      // advert below points here), so this is the one server that needs the probe: it lets an unchanged
+      // pass move ~90 bytes instead of the whole ~17.7MB snapshot. Answered from a digest cache the
+      // snapshot serve fills and ANY database write invalidates (see appdb.snapshotStateStamp), so it
+      // never costs a serialize. The single-use QR servers below deliberately omit it — they back
+      // one-shot manual scans that do a full pass anyway, and 404ing there keeps the phone's fallback
+      // path exercised.
+      getDigestJson: () => appdb.readSnapshotDigestJson(),
       // Closed-loop converge (sync-devices mode). The reusable server lets this fire again for EACH
       // later phone scan, so one still-live QR supports many syncs — every converge runs the tested
       // full-DB pull + hydrate + progress/toast/backup path in runDesktopConverge.
