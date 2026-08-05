@@ -1,19 +1,64 @@
 'use strict';
 
-// Unit tests for the desktop Bonjour/mDNS advertiser (node:test, no real mDNS). Proves the published
-// service config (type/protocol/port + token TXT), the injectable factory lifecycle, idempotent
-// stop() (unpublish + destroy), and the never-throw contract when publishing fails.
+// Unit tests for the desktop mDNS advertiser (node:test, no real multicast). The advertiser registers
+// through Apple's system responder by running `dns-sd -R` as a managed child, because the previous
+// pure-JS responder reported success while publishing nothing macOS could see. These tests pin the
+// contract that matters: the exact command handed to `dns-sd`, that success is reported ONLY on a
+// CONFIRMED registration, that every failure path is non-fatal (the sync server must never come down
+// with the advert), and that stop() retracts the registration.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 
 const {
   SERVICE_TYPE,
   SERVICE_PROTOCOL,
   SYNC_MDNS_FULLTYPE,
+  DNS_SD_BIN,
   buildAdvertiseConfig,
+  buildDnsSdArgs,
   advertiseSyncService,
 } = require('../lib/mdnsAdvertise');
+
+/**
+ * A stand-in for the `dns-sd` child process: an EventEmitter with piped stdout/stderr and a kill()
+ * that records the signal, so a test can replay the real tool's output and observe teardown.
+ */
+function fakeChild() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.killed = false;
+  child.killSignals = [];
+  child.kill = (signal) => {
+    child.killed = true;
+    child.killSignals.push(signal);
+    return true;
+  };
+  return child;
+}
+
+/** The exact confirmation line Apple's `dns-sd -R` prints once the service is live on the network. */
+const CONFIRMATION_LINE =
+  'Got a reply for service Dunbar (Mac)._dunbarsync._tcp.local.: Name now registered and active';
+
+/** Advertise with the child process + orphan reaper stubbed out; returns { handle, child, spawns }. */
+function advertiseWithFakeChild(opts = {}) {
+  const spawns = [];
+  const child = opts.child || fakeChild();
+  const handle = advertiseSyncService({
+    port: 62348,
+    token: 'secret-token',
+    execFileSyncFn: () => {},
+    spawnFn: (bin, args, spawnOpts) => {
+      spawns.push({ bin, args, spawnOpts });
+      return child;
+    },
+    ...opts,
+  });
+  return { handle, child, spawns };
+}
 
 test('SYNC_MDNS_FULLTYPE composes the DNS-SD type the phone browses for', () => {
   assert.equal(SERVICE_TYPE, 'dunbarsync');
@@ -21,7 +66,19 @@ test('SYNC_MDNS_FULLTYPE composes the DNS-SD type the phone browses for', () => 
   assert.equal(SYNC_MDNS_FULLTYPE, '_dunbarsync._tcp');
 });
 
-test('buildAdvertiseConfig carries the port and puts the session token in the TXT record', () => {
+test('buildDnsSdArgs registers the service type, port, and token TXT with Apple’s responder', () => {
+  const args = buildDnsSdArgs({ port: 62348, token: 'tok-123' });
+
+  assert.deepEqual(args, ['-R', 'Dunbar (Mac)', '_dunbarsync._tcp', 'local', '62348', 'token=tok-123', 'v=1']);
+});
+
+test('buildDnsSdArgs coerces a missing token to an empty TXT value (never "undefined" on the wire)', () => {
+  const args = buildDnsSdArgs({ port: 1 });
+
+  assert.equal(args[args.length - 2], 'token=');
+});
+
+test('buildAdvertiseConfig (fallback responder) carries the port and the token TXT', () => {
   const cfg = buildAdvertiseConfig({ port: 5051, token: 'tok-123' });
 
   assert.equal(cfg.type, 'dunbarsync');
@@ -31,73 +88,205 @@ test('buildAdvertiseConfig carries the port and puts the session token in the TX
   assert.equal(cfg.name, 'Dunbar (Mac)');
 });
 
-test('buildAdvertiseConfig coerces a missing token to an empty string (never undefined on the wire)', () => {
-  const cfg = buildAdvertiseConfig({ port: 1 });
+test('advertiseSyncService spawns dns-sd with the registration argv and no shell', () => {
+  const { handle, spawns } = advertiseWithFakeChild();
 
-  assert.equal(cfg.txt.token, '');
-});
-
-test('advertiseSyncService publishes via the injected factory and stops idempotently', () => {
-  const calls = { publish: [], stopped: 0, unpublished: 0, destroyed: 0 };
-  const service = {
-    stop: () => {
-      calls.stopped += 1;
-    },
-  };
-  const bonjour = {
-    publish: (cfg) => {
-      calls.publish.push(cfg);
-      return service;
-    },
-    unpublishAll: (cb) => {
-      calls.unpublished += 1;
-      cb();
-    },
-    destroy: () => {
-      calls.destroyed += 1;
-    },
-  };
-
-  const handle = advertiseSyncService({ port: 5051, token: 'secret', bonjourFactory: () => bonjour });
-
-  assert.equal(calls.publish.length, 1);
-  assert.equal(calls.publish[0].port, 5051);
-  assert.equal(calls.publish[0].txt.token, 'secret');
-  assert.equal(handle.service, service);
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0].bin, DNS_SD_BIN);
+  assert.deepEqual(spawns[0].args, [
+    '-R',
+    'Dunbar (Mac)',
+    '_dunbarsync._tcp',
+    'local',
+    '62348',
+    'token=secret-token',
+    'v=1',
+  ]);
+  // An argv array with no `shell` option: a name/token with shell metacharacters can never be executed.
+  assert.equal(spawns[0].spawnOpts.shell, undefined);
+  assert.equal(handle.transport, 'dns-sd');
 
   handle.stop();
-  handle.stop(); // idempotent — no double teardown
-
-  assert.equal(calls.stopped, 1);
-  assert.equal(calls.unpublished, 1);
-  assert.equal(calls.destroyed, 1);
 });
 
-test('advertiseSyncService returns a no-op handle (never throws) when publishing fails', () => {
-  const handle = advertiseSyncService({
-    port: 5051,
-    token: 't',
-    bonjourFactory: () => {
-      throw new Error('mDNS responder unavailable');
-    },
-  });
+test('advertiseSyncService reports success ONLY after the system responder confirms registration', async () => {
+  const { handle, child } = advertiseWithFakeChild();
 
-  assert.equal(handle.service, null);
+  // Before the confirmation line the advert must NOT count as registered — that optimistic claim is
+  // exactly the bug this replaced (the old library logged "advertised" off its own internal state).
+  assert.equal(handle.registered, false);
+
+  child.stdout.emit('data', Buffer.from(`Registering Service Dunbar (Mac)._dunbarsync._tcp.local port 62348\n`));
+  assert.equal(handle.registered, false, 'the "Registering" line is an intent, not a confirmation');
+
+  child.stdout.emit('data', Buffer.from(CONFIRMATION_LINE));
+  const result = await handle.whenRegistered;
+
+  assert.equal(result.ok, true);
+  assert.equal(result.transport, 'dns-sd');
+  assert.equal(handle.registered, true);
+
+  handle.stop();
+});
+
+test('advertiseSyncService reports an unconfirmed advert when dns-sd exits before registering', async () => {
+  const { handle, child } = advertiseWithFakeChild();
+
+  child.stderr.emit('data', Buffer.from('name conflict'));
+  child.emit('exit', 1, null);
+  const result = await handle.whenRegistered;
+
+  assert.equal(result.ok, false);
+  assert.equal(handle.registered, false);
+  assert.match(result.detail, /exited before confirming registration/);
+  assert.match(result.detail, /name conflict/);
+});
+
+test('advertiseSyncService reports an unconfirmed advert when no confirmation arrives in time', async () => {
+  const { handle } = advertiseWithFakeChild({ confirmTimeoutMs: 5 });
+
+  const result = await handle.whenRegistered;
+
+  assert.equal(result.ok, false);
+  assert.equal(handle.registered, false);
+  assert.match(result.detail, /no registration confirmation/);
+
+  handle.stop();
+});
+
+test('advertiseSyncService stop() kills the dns-sd child (retracting the registration) and is idempotent', async () => {
+  const { handle, child } = advertiseWithFakeChild();
+  child.stdout.emit('data', Buffer.from(CONFIRMATION_LINE));
+  await handle.whenRegistered;
+
+  handle.stop();
+  handle.stop(); // idempotent — no double kill
+
+  assert.deepEqual(child.killSignals, ['SIGTERM']);
+});
+
+test('advertiseSyncService stop() settles whenRegistered so a caller never waits on a dead advert', async () => {
+  const { handle } = advertiseWithFakeChild();
+
+  handle.stop();
+  const result = await handle.whenRegistered;
+
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /stopped before registration/);
+});
+
+test('advertiseSyncService reaps an orphaned registration BEFORE spawning its own', () => {
+  const calls = [];
+  advertiseWithFakeChild({
+    execFileSyncFn: (bin, args) => {
+      calls.push({ bin, args });
+    },
+  }).handle.stop();
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].bin, '/usr/bin/pkill');
+  // Narrow match: only `dns-sd -R` REGISTRATIONS of our own service type, so a developer's `-B` browse
+  // (or any other app's advert) is never killed.
+  assert.match(calls[0].args.join(' '), /dns-sd \+-R .*_dunbarsync/);
+});
+
+test('advertiseSyncService survives a reaper failure (pkill missing / nothing matched)', () => {
+  assert.doesNotThrow(() => {
+    const { handle } = advertiseWithFakeChild({
+      execFileSyncFn: () => {
+        throw new Error('pkill exited 1');
+      },
+    });
+    handle.stop();
+  });
+});
+
+test('advertiseSyncService falls back to the pure-JS responder when dns-sd cannot be spawned', async () => {
+  const published = [];
+  const bonjour = {
+    publish: (cfg) => {
+      published.push(cfg);
+      return { stop() {} };
+    },
+    unpublishAll: (cb) => cb(),
+    destroy: () => {},
+  };
+
+  const handle = advertiseSyncService({
+    port: 62348,
+    token: 'secret-token',
+    execFileSyncFn: () => {},
+    spawnFn: () => {
+      throw new Error('spawn ENOENT');
+    },
+    bonjourFactory: () => bonjour,
+  });
+  const result = await handle.whenRegistered;
+
+  assert.equal(handle.transport, 'bonjour-service');
+  assert.equal(published.length, 1);
+  assert.equal(published[0].port, 62348);
+  assert.equal(published[0].txt.token, 'secret-token');
+  // The fallback publishes, but macOS gives us no way to confirm it — so it must never report success.
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /cannot be confirmed/);
+
+  assert.doesNotThrow(() => handle.stop());
+});
+
+test('advertiseSyncService falls back when dns-sd emits a spawn error asynchronously', async () => {
+  const child = fakeChild();
+  const bonjour = {
+    publish: () => ({ stop() {} }),
+    unpublishAll: (cb) => cb(),
+    destroy: () => {},
+  };
+  const { handle } = advertiseWithFakeChild({ child, bonjourFactory: () => bonjour });
+
+  child.emit('error', new Error('spawn /usr/bin/dns-sd ENOENT'));
+  const result = await handle.whenRegistered;
+
+  assert.equal(handle.transport, 'bonjour-service');
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /ENOENT/);
+});
+
+test('advertiseSyncService never throws when BOTH the system responder and the fallback fail', async () => {
+  let handle;
+  assert.doesNotThrow(() => {
+    handle = advertiseSyncService({
+      port: 62348,
+      token: 't',
+      execFileSyncFn: () => {},
+      spawnFn: () => {
+        throw new Error('spawn ENOENT');
+      },
+      bonjourFactory: () => {
+        throw new Error('mDNS responder unavailable');
+      },
+    });
+  });
+  const result = await handle.whenRegistered;
+
+  assert.equal(result.ok, false);
+  assert.equal(result.transport, 'none');
   assert.match(handle.error.message, /unavailable/);
   assert.doesNotThrow(() => handle.stop());
 });
 
-test('advertiseSyncService is a no-op without a port (nothing to advertise)', () => {
-  let factoryCalled = false;
+test('advertiseSyncService is a no-op without a port (nothing to advertise)', async () => {
+  let spawned = false;
   const handle = advertiseSyncService({
     token: 't',
-    bonjourFactory: () => {
-      factoryCalled = true;
-      return {};
+    spawnFn: () => {
+      spawned = true;
+      return fakeChild();
     },
   });
+  const result = await handle.whenRegistered;
 
-  assert.equal(factoryCalled, false);
-  assert.equal(handle.service, null);
+  assert.equal(spawned, false);
+  assert.equal(result.ok, false);
+  assert.equal(result.transport, 'none');
   assert.doesNotThrow(() => handle.stop());
 });

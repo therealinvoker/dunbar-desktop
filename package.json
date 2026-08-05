@@ -16,6 +16,8 @@
     "gen:theme": "node scripts/generate-theme.js",
     "prestart": "node scripts/generate-theme.js && (bash scripts/build-fm-helper.sh || echo '[prestart] fm-helper build skipped/failed — Apple Foundation Models extraction unavailable in this dev session') && (bash scripts/build-mlx-runner.sh || echo '[prestart] mlx-runner build skipped/failed — MLX extraction unavailable in this dev session') && (bash scripts/build-contacts-writer.sh || echo '[prestart] contacts-writer build skipped/failed — Contacts write-back unavailable in this dev session')",
     "start": "electron .",
+    "//start:log": "Dev launch that keeps a NON-DESTRUCTIVE run log: each run writes its own timestamped file under /tmp/dunbar-logs and /tmp/dunbar-cal.log symlinks to the current one, so a restart can no longer truncate the previous run's evidence (the old `npm start | tee /tmp/dunbar-cal.log` did). Old runs are pruned by count + total size.",
+    "start:log": "bash scripts/dev-log.sh",
     "rebuild": "electron-rebuild -f -w better-sqlite3 && electron-rebuild -f -o better-sqlite3 -m ../dunbar-helper -v $(node -p \"require('electron/package.json').version\")",
     "version:sync": "node scripts/sync-version.mjs",
     "version:check": "node scripts/sync-version.mjs --check",

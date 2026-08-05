@@ -109,8 +109,10 @@ an allow-listed IPC surface. Highlights:
   (`mcpWriteBridge.js` → `executeJavaScript`), serialized via `writeQueue.js`.
 - `helper.js` — the integration layer over `dunbar-helper` (source detection, Meta archive parsing,
   merge pipeline, CSV, LAN handoff, contacts/email/spreadsheet import).
-- `fda.js` — Full Disk Access probe + guidance (macOS TCC). `mdnsAdvertise.js` — Bonjour
-  advertisement paired with the single-use mirror server. `nudge.js` / `rhythm.js` — desktop copies
+- `fda.js` — Full Disk Access probe + guidance (macOS TCC). `mdnsAdvertise.js` — the
+  `_dunbarsync._tcp` advertisement paired with the sync servers; registers through Apple's system
+  responder (`dns-sd -R` as a managed child) because the pure-JS responder loses the race for UDP 5353
+  on macOS and publishes services Apple's stack never sees. `nudge.js` / `rhythm.js` — desktop copies
   of the nudge/rhythm logic for the daily notification.
 
 ## Two SQLite layers (important)
@@ -211,6 +213,16 @@ dbServe/dbSync), phoneBackup, syncNotify, appdb, the MCP server/bridge/queries, 
 > **Electron** ABI), `npm test` reports **14 failing tests out of 210** — these are the
 > better-sqlite3 ABI mismatches described above (the tests need the Node ABI), not regressions.
 > Restore the Node ABI (above) to make them pass. Don't "fix" them by editing source.
+
+## Capturing a dev run log
+
+Use `npm run start:log` (`DUNBAR_DEBUG=1 npm run start:log` for the verbose diagnostics). Each run gets
+its own timestamped file in `/tmp/dunbar-logs/`; `/tmp/dunbar-cal.log` symlinks to the current run, and
+old runs are pruned by count + total size ([`scripts/dev-log.sh`](scripts/dev-log.sh)).
+
+> **Never** launch with `npm start 2>&1 | tee /tmp/dunbar-cal.log`. `tee` without `-a` truncates, so
+> the restart you perform to investigate a problem destroys the log that explains it. This has already
+> happened once, during a sync-port outage.
 
 ## Branching & sync
 

@@ -92,6 +92,20 @@ The flag is read on the main process (see [`lib/debugFlag.js`](lib/debugFlag.js)
 the embedded app view as `globalThis.__dunbarDebug` by [`preload-app.js`](preload-app.js). Genuine
 error logging is never gated. Unset / `0` / `false` = off.
 
+To keep those logs across restarts, launch through `start:log` instead of piping to `tee` yourself:
+
+```sh
+DUNBAR_DEBUG=1 npm run start:log
+```
+
+Each run writes its own timestamped file under `/tmp/dunbar-logs/`, and `/tmp/dunbar-cal.log` symlinks
+to the current run (so `tail -f /tmp/dunbar-cal.log` still works). Old runs are pruned by count and
+total size — see [`scripts/dev-log.sh`](scripts/dev-log.sh).
+
+> **Don't** use `npm start 2>&1 | tee /tmp/dunbar-cal.log`. `tee` without `-a` truncates, so every
+> restart destroys the previous run's log — which has already cost a diagnostic window during a sync
+> outage.
+
 ### Prerequisites
 
 - **macOS** with **Full Disk Access** granted to the app that launches Dunbar Desktop (your

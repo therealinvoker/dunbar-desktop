@@ -626,6 +626,79 @@ test('startFullDbServer({ port }) binds EXACTLY the preferred port when it is fr
   assert.equal(await srv.done, 'stopped');
 });
 
+/** Run `fn` with console.warn captured, returning { result, warnings } and always restoring console. */
+async function withCapturedWarnings(fn) {
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const result = await fn();
+    return { result, warnings };
+  } finally {
+    console.warn = realWarn;
+  }
+}
+
+test('startFullDbServer({ port }) WARNS loudly when the preferred port is taken and the port moves', async () => {
+  // A silent port move is what breaks every existing pairing: the phone stored the OLD port, so its
+  // fast path hits a dead socket with nothing in the desktop log to explain it. The fallback must be
+  // impossible to miss, and must name BOTH the port that was lost and the one now in use.
+  const first = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+  const taken = first.port;
+
+  const { result: second, warnings } = await withCapturedWarnings(() =>
+    startFullDbServer({
+      getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+      token: 'secret',
+      host: '127.0.0.1',
+      port: taken,
+      reusable: true,
+    }),
+  );
+
+  const moved = warnings.find((w) => w.includes('PORT MOVED'));
+  assert.ok(moved, `expected a PORT MOVED warning, got: ${JSON.stringify(warnings)}`);
+  assert.ok(moved.includes(String(taken)), 'names the preferred/persisted port that was lost');
+  assert.ok(moved.includes(String(second.port)), 'names the ephemeral port it actually bound');
+  assert.match(moved, /EADDRINUSE/);
+  // The operational consequence has to be spelled out, not left for the reader to infer.
+  assert.match(moved, /pairing/i);
+
+  first.stop();
+  await first.done;
+  second.stop();
+  await second.done;
+});
+
+test('startFullDbServer({ port }) stays quiet when the preferred port is available (no false alarm)', async () => {
+  const preferred = await grabFreePort();
+
+  const { result: srv, warnings } = await withCapturedWarnings(() =>
+    startFullDbServer({
+      getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+      token: 'secret',
+      host: '127.0.0.1',
+      port: preferred,
+      reusable: true,
+    }),
+  );
+
+  assert.equal(srv.port, preferred);
+  assert.deepEqual(
+    warnings.filter((w) => w.includes('PORT MOVED')),
+    [],
+    'a successful bind of the persisted port must not warn',
+  );
+
+  srv.stop();
+  await srv.done;
+});
+
 test('startFullDbServer({ port }) falls back to an ephemeral port when the preferred one is in use (never rejects)', async () => {
   // First reusable server holds a port; a second start that PREFERS the same port must not reject —
   // it quietly falls back to an OS-assigned free port so serve-at-boot always comes up.

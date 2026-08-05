@@ -605,14 +605,21 @@ function readPreferredSyncPort() {
   return undefined;
 }
 
-/** Persist the reusable sync server's ACTUAL bound port so the next launch prefers it. Best-effort. */
-function writePreferredSyncPort(port) {
+/**
+ * Persist the reusable sync server's ACTUAL bound port so the next launch prefers it. Best-effort.
+ * Logged whenever it changes: a rewrite means the port a paired phone has stored is now stale, so this
+ * line is the breadcrumb that explains a later "phone can't reach the Mac" report.
+ */
+function writePreferredSyncPort(port, previousPort) {
   if (!Number.isInteger(port) || port <= 0) return;
   try {
     fs.writeFileSync(path.join(app.getPath('userData'), 'sync-server-port'), String(port), {
       encoding: 'utf8',
       mode: 0o600,
     });
+    console.log(
+      `[sync] persisted sync port ${previousPort ? `${previousPort} → ${port}` : `${port} (first run / no previous port)`} at userData/sync-server-port`,
+    );
   } catch {
     // couldn't persist (harmless) — we may re-pick a port next launch, and mDNS still bridges the gap
   }
@@ -688,7 +695,7 @@ async function ensureReusableSyncServer() {
     });
     // Persist the ACTUAL bound port (only when it changed) so the NEXT launch prefers the same one —
     // e.g. first run, or after an EADDRINUSE fallback minted a fresh ephemeral port.
-    if (reusableSyncServer.port !== preferredPort) writePreferredSyncPort(reusableSyncServer.port);
+    if (reusableSyncServer.port !== preferredPort) writePreferredSyncPort(reusableSyncServer.port, preferredPort);
     console.log(
       `[sync] reusable sync server listening on ${reusableSyncServer.host || '(no-lan)'}:${reusableSyncServer.port} token=${tokenTag(reusableSyncServer.token)}`,
     );
@@ -981,19 +988,20 @@ function startSyncAdvertisement(started) {
     console.warn('[sync] mDNS advertising unavailable; QR/deep-link only:', syncAdvertisement.error.message);
     return;
   }
-  // Log publish success/failure so it's clear from the desktop console whether the `_dunbarsync._tcp`
-  // fallback actually advertised (the phone's rescue path when the QR's baked-in IP is unroutable).
-  const svc = syncAdvertisement && syncAdvertisement.service;
-  if (svc && typeof svc.on === 'function') {
-    svc.on('up', () =>
-      console.log(`[sync] mDNS advertised _dunbarsync._tcp on port ${started.port}; hosts=${(started.hosts || []).join(',') || '(none)'}`),
-    );
-    svc.on('error', (err) =>
-      console.warn('[sync] mDNS publish error:', err && err.message ? err.message : err),
-    );
-  } else {
-    console.log(`[sync] mDNS advertising _dunbarsync._tcp on port ${started.port}`);
-  }
+  // Report only CONFIRMED registrations as advertised. The old code logged success off the pure-JS
+  // library's internal `up` event, which fired even when Apple's responder never published the service
+  // — so the terminal claimed the rescue path was live while `dns-sd -B` saw nothing.
+  syncAdvertisement.whenRegistered.then(({ ok, transport, detail }) => {
+    if (ok) {
+      console.log(
+        `[sync] mDNS advertised _dunbarsync._tcp on port ${started.port} via ${transport} (registration CONFIRMED); hosts=${(started.hosts || []).join(',') || '(none)'}`,
+      );
+    } else {
+      console.warn(
+        `[sync] mDNS advert NOT confirmed for port ${started.port} (transport=${transport}): ${detail} — the phone may not discover this Mac; QR/deep-link only`,
+      );
+    }
+  });
 }
 
 /** Stop the reusable server's mDNS advertisement (idempotent, best-effort). */
@@ -1028,17 +1036,20 @@ function startReusableSyncAdvertisement(started) {
     );
     return;
   }
-  const svc = reusableSyncAdvertisement && reusableSyncAdvertisement.service;
-  if (svc && typeof svc.on === 'function') {
-    svc.on('up', () =>
-      console.log(`[sync] reusable mDNS advertised _dunbarsync._tcp on port ${started.port}`),
-    );
-    svc.on('error', (err) =>
-      console.warn('[sync] reusable mDNS publish error:', err && err.message ? err.message : err),
-    );
-  } else {
-    console.log(`[sync] reusable mDNS advertising _dunbarsync._tcp on port ${started.port}`);
-  }
+  // This log line is the ONLY signal the user has that a paired phone can still find this Mac after a
+  // port move, so it must reflect a REAL registration with the system responder — never a library's
+  // optimistic internal state (see lib/mdnsAdvertise). An unconfirmed advert warns loudly instead.
+  reusableSyncAdvertisement.whenRegistered.then(({ ok, transport, detail }) => {
+    if (ok) {
+      console.log(
+        `[sync] reusable mDNS advertised _dunbarsync._tcp on port ${started.port} via ${transport} (registration CONFIRMED)`,
+      );
+    } else {
+      console.warn(
+        `[sync] reusable mDNS advert NOT confirmed for port ${started.port} (transport=${transport}): ${detail} — a paired phone will NOT be able to rediscover this Mac if its stored port goes stale; re-pair via QR if sync stops working`,
+      );
+    }
+  });
 }
 
 function closeFullDbMirrorServer() {
