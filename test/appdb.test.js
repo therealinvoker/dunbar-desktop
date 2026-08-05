@@ -716,6 +716,58 @@ test('appdb: hydrateFromBytes PRESERVES the relay-only registry a peer DB would 
   assert.strictEqual(mapping, 'scX', 'the shared_circle_for mapping is kept — its registry row is present');
 });
 
+test('appdb: hydrateFromBytes PRESERVES the desktop-local self-update poll state a peer DB would wipe', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // A PEER (phone) DB: the self-update poll tables (source_cursors / contact_fingerprints /
+  // linkedin_import_markers) are desktop-local and excluded from the sync snapshot, so the peer's bytes
+  // carry them EMPTY. A naive full-DB hydrate would adopt those empty tables and wipe the desktop's poll
+  // state — resetting cursors (so interactions arriving between syncs are skipped) and forgetting which
+  // contacts were already processed (so a contact the phone-side merge re-keyed is re-minted as a dup).
+  const peerBytes = appdb.exportBytes();
+
+  // THIS device (desktop) holds real poll bookkeeping that lives nowhere else: a Messages high-water
+  // cursor, the `contacts` seed flag, a per-contact fingerprint, and a LinkedIn import marker.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO source_cursors (source, cursor, updated_at) VALUES " +
+      "('imessage','12345',111), ('contacts','seed-flag',111)",
+  });
+  appdb.handle({
+    op: 'run',
+    sql: "INSERT INTO contact_fingerprints (contact_key, fingerprint, updated_at) VALUES ('ab#42','fp-abc',111)",
+  });
+  appdb.handle({
+    op: 'run',
+    sql: "INSERT INTO linkedin_import_markers (fingerprint, updated_at) VALUES ('linkedin:xyz',111)",
+  });
+
+  // Adopt the peer's bytes (the phone→desktop full-DB hydrate a normal sync converge runs).
+  appdb.hydrateFromBytes(peerBytes);
+
+  const cursor = appdb
+    .handle({ op: 'all', sql: "SELECT cursor FROM source_cursors WHERE source = 'imessage'" })
+    .rows[0];
+  const seedFlag = appdb
+    .handle({ op: 'all', sql: "SELECT cursor FROM source_cursors WHERE source = 'contacts'" })
+    .rows[0];
+  const fp = appdb
+    .handle({ op: 'all', sql: "SELECT fingerprint FROM contact_fingerprints WHERE contact_key = 'ab#42'" })
+    .rows[0];
+  const marker = appdb
+    .handle({ op: 'all', sql: "SELECT 1 AS n FROM linkedin_import_markers WHERE fingerprint = 'linkedin:xyz'" })
+    .rows[0];
+
+  assert.ok(cursor, 'the Messages high-water cursor survived the hydrate (was NOT wiped by the peer bytes)');
+  assert.strictEqual(cursor.cursor, '12345', 'the exact cursor value is preserved, so no interactions are skipped or re-scanned');
+  assert.ok(seedFlag, 'the contacts pass seed flag survived — the poll does NOT drop back to first-run every sync');
+  assert.ok(fp, 'the contact fingerprint survived — an already-processed contact is not re-minted as a duplicate person');
+  assert.strictEqual(fp.fingerprint, 'fp-abc', 'the stored fingerprint value is intact');
+  assert.ok(marker, 'the LinkedIn import marker survived — a re-import stays idempotent across a sync');
+});
+
 test('appdb: hydrateFromBytes UNIONs pooled contributions a peer DB lacks (both survive)', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
