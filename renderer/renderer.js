@@ -566,8 +566,66 @@ window.__dunbarShowToast = showToast;
 // hydrate (assigned by initShell once the guest is dom-ready).
 let appWebview = null;
 let appWebviewReady = false;
+// The app view's ROOT url (the local static server's origin) and the guest's last-published route,
+// both needed to rebuild a panel route's stack after a reload — see `reloadAppView`.
+let appViewBaseUrl = null;
+let lastGuestPath = '';
+
+/**
+ * Reload the embedded app view, preserving an open panel route's context.
+ *
+ * A plain reload is right for tabs. For a panel route (`/person/<id>`, `/search`, `/shared-circle/…`)
+ * a plain reload reboots expo-router into a stack whose only entry IS the panel — leaving its scrim
+ * dimming an empty navigator instead of the board (see `lib/appViewRoute.js`). For those we reload
+ * at the ROOT and replay the route through the same `dunbar:navigate` bridge the top-bar tabs use,
+ * so the tab renders behind the drawer exactly as it does in normal use. Falls back to a plain
+ * reload whenever the base url, the guest's route, or the helper is unavailable.
+ */
 function reloadAppView() {
-  if (appWebview && appWebviewReady) appWebview.reload();
+  if (!appWebview || !appWebviewReady) return;
+  const replayRoute = window.dunbar && window.dunbar.appViewReplayRoute;
+  const replay =
+    appViewBaseUrl && typeof replayRoute === 'function' ? replayRoute(lastGuestPath) : null;
+  if (!replay) {
+    appWebview.reload();
+    return;
+  }
+  const wv = appWebview;
+  // Forget the panel route NOW: the guest is about to be replaced, and a reload that raced in before
+  // the new document publishes its own route must not replay this one a second time.
+  lastGuestPath = '';
+  // Wait for the NEW document before polling. The outgoing page still answers executeJavaScript for
+  // a moment, and it already has a `__dunbarPathname`, so polling immediately would dispatch the
+  // replay into the document being torn down and it would be lost.
+  wv.addEventListener(
+    'dom-ready',
+    () => {
+      // The guest publishes `window.__dunbarPathname` from a DesktopNavBridge effect, so its presence
+      // means the router is mounted and listening for `dunbar:navigate`. dom-ready alone is too early
+      // — it fires before React commits. Give up quietly after ~10s; the user is then simply on the
+      // tab they'd have landed on anyway, which is still whole.
+      const deadline = Date.now() + 10000;
+      const tick = () => {
+        if (wv !== appWebview) return;
+        wv.executeJavaScript('(typeof window.__dunbarPathname === "string")')
+          .then((mounted) => {
+            if (wv !== appWebview) return;
+            if (mounted) {
+              const js = `window.dispatchEvent(new CustomEvent('dunbar:navigate', { detail: ${JSON.stringify(replay)} }));`;
+              wv.executeJavaScript(js).catch(() => {});
+              return;
+            }
+            if (Date.now() < deadline) setTimeout(tick, 120);
+          })
+          .catch(() => {
+            if (Date.now() < deadline) setTimeout(tick, 120);
+          });
+      };
+      tick();
+    },
+    { once: true },
+  );
+  wv.loadURL(appViewBaseUrl);
 }
 
 // id -> availability info from the last checkSources() probe (DB sources only).
@@ -4249,6 +4307,9 @@ renderSectionFromCache();
       .then((state) => {
         if (!state) return;
         highlightActive(state.path);
+        // Remember where the guest is so a reload can rebuild an open panel route's stack instead of
+        // rebooting into a rootless modal (see `reloadAppView`).
+        if (typeof state.path === 'string') lastGuestPath = state.path;
         // Follow the app's in-app theme: when the guest reports a (changed) preference, push it to main
         // so the chrome's prefers-color-scheme tokens flip to match. Empty means "not announced yet" —
         // leave the boot value (read from the DB in main) in place.
@@ -4748,6 +4809,9 @@ renderSectionFromCache();
       }
       return;
     }
+    // Remembered so a panel-route reload can reboot the guest at the ROOT and replay the route on
+    // top of its tab, rather than reloading straight into a rootless modal (see `reloadAppView`).
+    appViewBaseUrl = cfg.url;
     const wv = document.createElement('webview');
     wv.setAttribute('src', cfg.url);
     wv.setAttribute('preload', cfg.preloadUrl);

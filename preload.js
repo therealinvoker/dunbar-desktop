@@ -5,6 +5,7 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 const { RELATIONSHIP_OPTIONS } = require('./lib/relationshipOptions');
+const { appViewReplayRoute } = require('./lib/appViewRoute');
 
 contextBridge.exposeInMainWorld('dunbar', {
   /**
@@ -14,6 +15,13 @@ contextBridge.exposeInMainWorld('dunbar', {
    * lib/, so it reads this to build the <select>. contextBridge deep-clones it (read-only).
    */
   assistantRelationshipOptions: RELATIONSHIP_OPTIONS,
+
+  /**
+   * Given the app view's current route, the route to replay on top of the app root after a reload
+   * (or null to reload in place). Pure + unit-tested in lib/; exposed here because the sandboxed
+   * renderer can't require lib/. See `lib/appViewRoute.js`.
+   */
+  appViewReplayRoute: (path) => appViewReplayRoute(path),
 
   /** Config for the embedded app <webview> → { url, available, preloadUrl, missingBuildDir }. */
   getAppViewConfig: () => ipcRenderer.invoke('get-app-view-config'),
