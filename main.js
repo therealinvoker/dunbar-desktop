@@ -87,6 +87,7 @@ const contactsWriteback = require('./lib/contactsWriteback');
 const { listAddressBookPeople, readAddressBookCardById } = require('dunbar-app/src/contacts');
 const { createAutoWriteback } = require('./lib/autoWriteback');
 const { isDebugEnabled } = require('./lib/debugFlag');
+const { resolveAppViewScheme } = require('./lib/appViewTheme');
 
 // Verbose assistant/sweep diagnostics ([assistant]/[textback]/[vcard]) are gated behind DUNBAR_DEBUG
 // (see lib/debugFlag.js) so a normal `npm start` stays quiet. When the flag is off, dlog is a no-op;
@@ -507,6 +508,10 @@ let mainWindow = null;
 // 'web-contents-created'). The MCP write bridge forwards create_friend/update_friend into it via
 // executeJavaScript. Null until the webview attaches / after it's destroyed.
 let appViewContents = null;
+// The last in-app theme preference applied to the chrome (via setChromeTheme). Also used to resolve
+// the color scheme forced onto the embedded app <webview> (see applyAppViewColorScheme). Undefined
+// until the first setChromeTheme call, which means "follow the OS".
+let currentThemePref;
 // The Assistant background Discover job (WS-E). A main-process singleton so a long scan/extraction
 // survives the user navigating away from the Assistant chrome view and back. Created in whenReady
 // once the DB + write bridge are up; null before then.
@@ -1243,8 +1248,49 @@ function mapThemePref(pref) {
  * ('system' follows the OS). Safe to call repeatedly — it's a plain assignment.
  */
 function setChromeTheme(pref) {
+  currentThemePref = pref;
   const forced = process.env.DUNBAR_THEME;
   nativeTheme.themeSource = forced === 'light' || forced === 'dark' ? forced : mapThemePref(pref);
+  // The chrome follows themeSource, but the embedded app <webview>'s prefers-color-scheme is
+  // unreliable in this transparent/vibrancy window (it can stick dark while the OS + chrome are
+  // light). Force it explicitly to the resolved scheme so the app view tracks the same source of
+  // truth the chrome does.
+  applyAppViewColorScheme();
+}
+
+/**
+ * Force the embedded app <webview>'s `prefers-color-scheme` to the scheme resolved from the current
+ * in-app theme preference (+ the QA override + the real OS appearance). react-native-web's
+ * `useColorScheme()` reads this media query, so this is what makes the app view resolve LIGHT in
+ * light mode. `nativeTheme.themeSource` alone themes the native chrome but does not reliably reach a
+ * guest webContents in a transparent/vibrancy window, so we drive the guest's media directly over
+ * CDP. Emulation updates the guest's LIVE MediaQueryList, so the app view also reacts to OS light/
+ * dark toggles (via nativeTheme's `updated` event) and in-app System/Light/Dark switches (via the
+ * `set-chrome-theme` IPC). Best-effort + never throws: the guest may not be attached yet (a later
+ * `dom-ready` re-applies) or a developer may hold its debugger (we skip rather than crash).
+ */
+function applyAppViewColorScheme() {
+  const contents = appViewContents;
+  if (!contents || contents.isDestroyed()) return;
+  // 'system' follows the OS. With themeSource left at 'system', shouldUseDarkColors reports the live
+  // OS appearance; when the pref forces light/dark it reports that (and resolveAppViewScheme ignores
+  // it in that case anyway), so reading it here is correct for every pref.
+  const value = resolveAppViewScheme(currentThemePref, {
+    osDark: nativeTheme.shouldUseDarkColors,
+    forced: process.env.DUNBAR_THEME,
+  });
+  try {
+    if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
+    contents.debugger
+      .sendCommand('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-color-scheme', value }],
+      })
+      .catch((err) => console.warn(`[appview-theme] setEmulatedMedia failed: ${describeError(err)}`));
+  } catch (err) {
+    // A failed attach (e.g. DevTools already owns the guest's debugger) just leaves the app view on
+    // its own media query — non-fatal, and the chrome is unaffected.
+    console.warn(`[appview-theme] could not force app-view color scheme: ${describeError(err)}`);
+  }
 }
 
 /**
@@ -1291,6 +1337,9 @@ app.whenReady().then(async () => {
     // the frost is never painted over. The renderer CSS + the RN app switch their own colors via
     // prefers-color-scheme, so both panes still track the system scheme.
     for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor('#00000000');
+    // A 'system'-pref app view follows the OS via prefers-color-scheme; re-force the guest's media so
+    // a live OS light/dark toggle flips the app view too (the chrome already tracks it).
+    applyAppViewColorScheme();
   });
 
   // Bring up the desktop app DB before any window that might read it. Canonical file in userData.
@@ -1412,6 +1461,15 @@ app.whenReady().then(async () => {
       contents.on('destroyed', () => {
         if (appViewContents === contents) appViewContents = null;
       });
+
+      // Force the guest's prefers-color-scheme to the app's resolved theme once it's ready, and again
+      // after every reload (a full-DB sync reloads the app view) — a reload resets the emulated media,
+      // so re-apply on each dom-ready. See applyAppViewColorScheme for why the media query alone can't
+      // be trusted in this transparent/vibrancy window.
+      contents.on('dom-ready', () => applyAppViewColorScheme());
+      // Also apply as soon as the guest is captured so the FIRST paint uses the right scheme (avoids a
+      // dark flash before dom-ready); dom-ready above then re-applies it after the load settles.
+      applyAppViewColorScheme();
 
       // Transparent guest base so the app's semi-transparent page background (dunbar-app paints its
       // base at ~90% opacity in the embed — windowFrostBg) composites onto the window's macOS vibrancy
