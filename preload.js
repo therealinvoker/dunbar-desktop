@@ -208,6 +208,19 @@ contextBridge.exposeInMainWorld('dunbar', {
   infoTextbackApply: (payload) => ipcRenderer.invoke('info-textback-apply', payload),
 
   /**
+   * Info updates (WS-F): subscribe to main's `info-update-applied` broadcast, fired whenever main applies
+   * an info update (the review-row accept via `info-textback-apply`, or the vCard photo auto-fill). The
+   * chrome uses it to record the friend into its "updated friends" list from ANY source. Payload is
+   * `{ personId, name, fields:[fieldKey], ts }` — identity + which field KEYS changed only, never the
+   * values. Returns an unsubscribe function (mirrors onAssistantProgress).
+   */
+  onInfoUpdateApplied: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('info-update-applied', listener);
+    return () => ipcRenderer.removeListener('info-update-applied', listener);
+  },
+
+  /**
    * Assistant (WS-E): subscribe to background job progress. Fires the job snapshot
    * `{ state, counts, percent, indeterminate, reviewCount, autoApplied, contacts, ... }` on every
    * transition + throttled during extraction. Returns an unsubscribe function.

@@ -2214,7 +2214,11 @@ ipcMain.handle('info-vcard-sweep', async (_event, opts = {}) => {
           personId: fill.personId,
           answers: { photo: fill.photo },
         });
-        if (res && res.ok && res.applied) photoFillsApplied += 1;
+        if (res && res.ok && res.applied) {
+          photoFillsApplied += 1;
+          // A friend shared a card and we filled their (empty) avatar → surface them as an updated friend.
+          broadcastInfoUpdateApplied({ personId: fill.personId, fields: ['photo'] });
+        }
       }
       if (photoFills.length) {
         dlog(`[vcard] photo fills: ${photoFillsApplied} applied (of ${photoFills.length} candidate card(s))`);
@@ -2243,13 +2247,50 @@ ipcMain.handle('info-textback-apply', async (_event, payload = {}) => {
     const token = payload && typeof payload.token === 'string' ? payload.token : '';
     const personId = payload && typeof payload.personId === 'string' ? payload.personId : '';
     const answers = payload && payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
-    if (token) return await mcpWriteBridge.forwardWrite('applyInfoAnswer', { token, answers });
-    if (personId) return await mcpWriteBridge.forwardWrite('applyInfoAnswerToPerson', { personId, answers });
+    if (token) {
+      const res = await mcpWriteBridge.forwardWrite('applyInfoAnswer', { token, answers });
+      if (res && res.ok) broadcastInfoUpdateApplied({ personId, fields: Object.keys(answers) });
+      return res;
+    }
+    if (personId) {
+      const res = await mcpWriteBridge.forwardWrite('applyInfoAnswerToPerson', { personId, answers });
+      if (res && res.ok) broadcastInfoUpdateApplied({ personId, fields: Object.keys(answers) });
+      return res;
+    }
     return { ok: false, error: 'missing token' };
   } catch (err) {
     return { ok: false, error: describeError(err) };
   }
 });
+
+/**
+ * Broadcast a just-applied info update to the CHROME renderer (`info-update-applied`) so its "updated
+ * friends" list records the friend from ANY main-mediated apply path — the review-row accept (via
+ * `info-textback-apply`) OR the vCard photo auto-fill. Carries only identity + which field KEYS changed
+ * + a timestamp (never the values); the name is resolved from the desktop mirror when available (the
+ * chrome resolves it otherwise). The chrome de-dupes this against its own optimistic record. Best-effort.
+ */
+function broadcastInfoUpdateApplied({ personId, fields } = {}) {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const keys = Array.isArray(fields) ? fields.filter((f) => typeof f === 'string' && f) : [];
+    if (!personId && !keys.length) return;
+    let name = '';
+    try {
+      name = (personId && appdb.getContactName(personId)) || '';
+    } catch {
+      name = '';
+    }
+    mainWindow.webContents.send('info-update-applied', {
+      personId: personId || null,
+      name: name || '',
+      fields: keys,
+      ts: Date.now(),
+    });
+  } catch (err) {
+    console.warn(`[info] applied broadcast failed: ${describeError(err)}`);
+  }
+}
 
 /** Push a job snapshot to the renderer as an `assistant-progress` event (mirrors pushSyncProgress). */
 function pushAssistantProgress(snapshot) {

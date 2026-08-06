@@ -2684,6 +2684,21 @@ body {
 }
 
 /* ── Updated friends: history of friends who responded + had their details saved ─────────────────── */
+/* Lives as a FOOTER inside the "Suggested updates" card: a hairline separates it from the pending list
+   above. When nothing is pending the card shows this footer alone, so `.is-solo` drops the separator +
+   top spacing so it isn't a stray line under the card's top padding. */
+.assistant-updated-friends {
+  margin-top: var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--c-border);
+}
+
+.assistant-updated-friends.is-solo {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
 /* The intro row holds the "updated friends" link + a muted count; the list below reuses the review
    list's row shell (.assistant-textback-item family) so both surfaces read as one family. */
 .assistant-updated-friends-intro {

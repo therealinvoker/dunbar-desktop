@@ -21,6 +21,8 @@ const {
   updatedFriendLine,
   updatedFriendsSummary,
   sortUpdatedFriendsNewestFirst,
+  updatedFriendKey,
+  mergeUpdatedFriend,
 } = require('../renderer/infoReview');
 const { proposalFieldSignatures } = require('../lib/infoHandledSignature');
 
@@ -202,6 +204,41 @@ test('sortUpdatedFriendsNewestFirst: newest `at` first, missing timestamps last,
 
   assert.deepEqual(sorted.map((e) => e.name), ['New', 'Mid', 'Old', 'None']);
   assert.equal(input[0].name, 'Old', 'the original array is not reordered');
+});
+
+test('updatedFriendKey: same friend + fields + day collides; personId beats name', () => {
+  const day = Date.UTC(2026, 7, 6, 12, 0, 0); // noon UTC → same bucket regardless of a few hours
+  const later = day + 3 * 3600000;
+  const a = { personId: 'p1', name: 'Sam', fields: ['mailing_address'], at: day };
+  const b = { personId: 'p1', name: 'Samuel', fields: ['mailing_address'], at: later };
+  assert.equal(updatedFriendKey(a), updatedFriendKey(b), 'same personId+field+day → one key (name ignored)');
+
+  const reordered = { personId: 'p1', fields: ['birthday', 'mailing_address'], at: day };
+  const sameFields = { personId: 'p1', fields: ['mailing_address', 'birthday'], at: day };
+  assert.equal(updatedFriendKey(reordered), updatedFriendKey(sameFields), 'field order does not matter');
+
+  const nextDay = { personId: 'p1', fields: ['mailing_address'], at: day + 86400000 };
+  assert.notEqual(updatedFriendKey(a), updatedFriendKey(nextDay), 'a later day is a distinct entry');
+});
+
+test('mergeUpdatedFriend: de-dupes the double-record (chrome row + broadcast), keeps newest, non-mutating', () => {
+  const day = Date.UTC(2026, 7, 6, 12, 0, 0);
+  const fromRow = { personId: 'p1', name: 'Sam', fields: ['mailing_address'], at: day };
+  const list = mergeUpdatedFriend([], fromRow);
+  assert.equal(list.length, 1);
+
+  // The main→chrome broadcast for the SAME accept arrives moments later → must NOT double-count.
+  const fromBroadcast = { personId: 'p1', name: 'Sam', fields: ['mailing_address'], at: day + 500 };
+  const merged = mergeUpdatedFriend(list, fromBroadcast);
+  assert.equal(merged.length, 1, 'still one entry');
+  assert.equal(merged[0].at, day + 500, 'newest timestamp wins and is prepended');
+  assert.equal(list.length, 1, 'the input list is not mutated');
+
+  // A different friend, and a different field for the same friend, are both distinct entries.
+  const other = mergeUpdatedFriend(merged, { personId: 'p2', name: 'Ada', fields: ['email'], at: day + 1000 });
+  assert.equal(other.length, 2);
+  const another = mergeUpdatedFriend(other, { personId: 'p1', name: 'Sam', fields: ['birthday'], at: day + 2000 });
+  assert.equal(another.length, 3);
 });
 
 test('computeReviewToast suppresses a manually-dismissed set but re-shows a grown one', () => {

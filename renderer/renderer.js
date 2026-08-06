@@ -264,6 +264,7 @@ const els = {
   assistantClearScan: document.getElementById('assistant-clear-scan'),
   // Text-back review (WS-F): the confirm-then-apply card surfacing answers friends texted back.
   assistantTextback: document.getElementById('assistant-textback'),
+  assistantTextbackHeading: document.getElementById('assistant-textback-heading'),
   assistantTextbackSummary: document.getElementById('assistant-textback-summary'),
   assistantTextbackList: document.getElementById('assistant-textback-list'),
   // "Updated friends": the running list of friends who responded + had their details saved (accepted).
@@ -3483,10 +3484,28 @@ function updateTextbackSummary() {
     : `${n} friends shared updated info. Open each to review and accept the ones that look right.`;
 }
 
-/** Hide + empty the review card (gate miss or all handled). */
+/** Empty the pending review list (gate miss or all handled). The card itself stays visible if there is
+ *  "updated friends" history to show (see refreshTextbackCardVisibility). */
 function hideInfoTextback() {
-  if (els.assistantTextback) els.assistantTextback.hidden = true;
   if (els.assistantTextbackList) els.assistantTextbackList.replaceChildren();
+  refreshTextbackCardVisibility();
+}
+
+/**
+ * Reconcile the "Suggested updates" card's visibility with BOTH its pending list AND the updated-friends
+ * footer. The card now hosts the "updated friends" history, so it must stay visible for history even
+ * when nothing is pending — in that case the heading/summary/pending-list collapse and only the footer
+ * shows. The card hides only when there's neither pending nor history.
+ */
+function refreshTextbackCardVisibility() {
+  const pending = els.assistantTextbackList ? els.assistantTextbackList.children.length : 0;
+  const hasHistory = loadUpdatedFriends().length > 0;
+  if (els.assistantTextbackHeading) els.assistantTextbackHeading.hidden = pending === 0;
+  if (els.assistantTextbackSummary) els.assistantTextbackSummary.hidden = pending === 0;
+  if (els.assistantTextbackList) els.assistantTextbackList.hidden = pending === 0;
+  if (els.assistantTextback) els.assistantTextback.hidden = pending === 0 && !hasHistory;
+  // Drop the footer's separator/spacing when it's the ONLY content (no pending list above it).
+  if (els.assistantUpdatedFriends) els.assistantUpdatedFriends.classList.toggle('is-solo', pending === 0);
 }
 
 // The persistent "Suggested updates" review toast. Reuses the SAME chrome toast as the Discover
@@ -3651,7 +3670,7 @@ function renderInfoTextbackProposals(proposals) {
   if (!els.assistantTextbackList) return;
   els.assistantTextbackList.replaceChildren(...proposals.map(buildInfoTextbackItem));
   updateTextbackSummary();
-  if (els.assistantTextback) els.assistantTextback.hidden = false;
+  refreshTextbackCardVisibility();
 }
 
 /**
@@ -3818,8 +3837,10 @@ function saveUpdatedFriends(list) {
   }
 }
 
-/** Record an ACCEPTED proposal as an "updated friend" (prepended, newest-first). Stores only the
- *  friend's identity/name + which FIELD KEYS changed + a timestamp — never the extracted values. */
+/** Record an ACCEPTED proposal as an "updated friend" (prepended, newest-first, de-duped). Stores only
+ *  the friend's identity/name + which FIELD KEYS changed + a timestamp — never the extracted values.
+ *  De-dupes via DunbarInfoReview.mergeUpdatedFriend so the same accept can't double-count when it also
+ *  arrives on the main→chrome `info-update-applied` broadcast. */
 function recordUpdatedFriend(proposal) {
   if (!proposal) return;
   const entry = {
@@ -3828,7 +3849,38 @@ function recordUpdatedFriend(proposal) {
     fields: Array.isArray(proposal.fields) ? [...proposal.fields] : [],
     at: Date.now(),
   };
-  saveUpdatedFriends([entry, ...loadUpdatedFriends()]);
+  saveUpdatedFriends(window.DunbarInfoReview.mergeUpdatedFriend(loadUpdatedFriends(), entry));
+}
+
+/**
+ * Handle the main→chrome `info-update-applied` broadcast: an info update was applied through main (the
+ * review-row accept via `info-textback-apply`, or the vCard photo auto-fill). Record it into the SAME
+ * durable "updated friends" store, de-duped so it can't double-count with the chrome row's optimistic
+ * record. Resolves the friend's name from the desktop mirror when main couldn't (same fallback the
+ * review flow uses), then repaints the list.
+ */
+async function onInfoUpdateApplied(payload) {
+  if (!payload) return;
+  const personId = payload.personId || null;
+  const fields = Array.isArray(payload.fields) ? payload.fields.filter((f) => typeof f === 'string' && f) : [];
+  if (!personId && !fields.length) return;
+  let name = String(payload.name || '').trim();
+  if (!name && personId && window.dunbar && typeof window.dunbar.getContactName === 'function') {
+    try {
+      const res = await window.dunbar.getContactName(personId);
+      name = res && res.name ? String(res.name).trim() : '';
+    } catch {
+      /* best-effort — the neutral fallback still labels the row */
+    }
+  }
+  const entry = {
+    personId,
+    name: name || 'A friend',
+    fields,
+    at: Number(payload.ts) || Date.now(),
+  };
+  saveUpdatedFriends(window.DunbarInfoReview.mergeUpdatedFriend(loadUpdatedFriends(), entry));
+  renderUpdatedFriends();
 }
 
 /** A friendly relative time for an updated-friend row ("Just now", "3 hours ago", else a date). */
@@ -3893,18 +3945,24 @@ function renderUpdatedFriends() {
   if (!entries.length) {
     section.hidden = true;
     listEl.replaceChildren();
+    refreshTextbackCardVisibility();
     return;
   }
   section.hidden = false;
   listEl.replaceChildren(...entries.map(buildUpdatedFriendItem));
   const summary = window.DunbarInfoReview.updatedFriendsSummary(entries);
-  if (els.assistantUpdatedFriendsCount) els.assistantUpdatedFriendsCount.textContent = summary;
+  // The link is labelled "updated friends"; the muted count sits beside it as "(N)" to avoid repeating
+  // the word "friends", while the fuller phrase drives the toggle's accessible name.
+  if (els.assistantUpdatedFriendsCount) els.assistantUpdatedFriendsCount.textContent = `(${entries.length})`;
   if (els.assistantUpdatedFriendsToggle) {
     els.assistantUpdatedFriendsToggle.setAttribute(
       'aria-label',
       `updated friends — show ${summary} who responded and updated their details`,
     );
   }
+  // The card hosts this footer, so a first-ever accepted update must make the (otherwise-hidden) card
+  // appear even when nothing is pending.
+  refreshTextbackCardVisibility();
 }
 
 /** Expand/collapse the updated-friends list from the "updated friends" link (aria-expanded in step). */
@@ -4967,6 +5025,16 @@ renderSectionFromCache();
   // "Updated friends" link: expand/collapse the list of friends who responded + updated their details.
   if (els.assistantUpdatedFriendsToggle) {
     els.assistantUpdatedFriendsToggle.addEventListener('click', toggleUpdatedFriends);
+  }
+
+  // Record info updates applied through main (the review-row accept AND the vCard photo auto-fill) into
+  // the same "updated friends" store, so accepts that DON'T originate from the chrome row still appear.
+  // De-duped against the row's optimistic record. Subscribed once; the store is durable regardless of
+  // which view is open.
+  if (window.dunbar && typeof window.dunbar.onInfoUpdateApplied === 'function') {
+    window.dunbar.onInfoUpdateApplied((payload) => {
+      onInfoUpdateApplied(payload);
+    });
   }
 
   // Discover (WS-E): start the background scan/extract/guard job in main and show progress + review.
