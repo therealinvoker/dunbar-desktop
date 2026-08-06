@@ -118,18 +118,31 @@
       </div>
 
       <!-- Bottom-of-rail invite (margin-top:auto pins it to the very bottom, below the nav items without
-           disturbing them). ONE of two states shows at a time, chosen by renderer.js from the paired flag
-           (window.dunbar.getPairingState, polled): the QR when NO phone is paired, and the "Share Dunbar"
-           badge once one is. Both encode/copy the SAME locale-neutral App Store URL. The QR renders from
-           an OFFLINE data: URL (main's qrcode dep) onto a fixed light card so its dark modules stay
-           legible in the dark rail theme; the caption/badge use the theme ink/accent tokens. -->
+           disturbing them). ONE of three states shows at a time, chosen by renderer.js via the pure
+           DunbarRailBadge.selectRailCta({ paired, assistantSetUp, previewOverride }): "Set up Assistant"
+           when the Assistant isn't set up (fda && llm), else the QR when NO phone is paired, else the
+           "Share Dunbar" badge. A designer can force any state for preview via
+           window.__dunbarRailPreview('setup'|'qr'|'share'|null). The QR/Share both encode/copy the SAME
+           locale-neutral App Store URL. The QR renders from an OFFLINE data: URL (main's qrcode dep) onto
+           a fixed light card so its dark modules stay legible in the dark rail theme; the caption/badge
+           use the theme ink/accent tokens. -->
       <div class="rail-invite" hidden>
+        <!-- Assistant not set up: "Set up Assistant" pill. Clicking opens the Assistant chrome view
+             (__dunbarOpenAssistant). Reuses the accent-pill language of the Share badge below. -->
+        <button id="rail-setup" class="rail-share rail-setup" data-rail-mode="setup" type="button" hidden
+                aria-label="Set up Assistant">
+          <svg class="rail-share-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <path d="M10 2.5l1.6 3.4 3.7.5-2.7 2.6.7 3.7L10 11.4 6.7 13.2l.7-3.7L4.7 6.9l3.7-.5z"
+                  fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+          </svg>
+          <span class="rail-share-label">Set up Assistant</span>
+        </button>
         <!-- Unpaired: scan-to-download QR. The <img> src is filled by renderer.js from getAppStoreQr(). -->
         <div class="rail-qr" data-rail-mode="qr" hidden>
           <div class="rail-qr-card">
             <img id="rail-qr-img" class="rail-qr-img" alt="Scan to download Dunbar from the App Store" />
           </div>
-          <p class="rail-invite-caption">Get Dunbar<span class="rail-invite-subcaption">Scan to download</span></p>
+          <p class="rail-invite-caption">Get Dunbar for iPhone<span class="rail-invite-subcaption">The perfect companion</span><span class="rail-invite-subcaption">Scan to download</span></p>
         </div>
         <!-- Paired: share badge. Copies the App Store link to the clipboard with a confirmation toast. -->
         <button id="rail-share" class="rail-share" data-rail-mode="share" type="button" hidden
@@ -190,14 +203,12 @@
 
       <section class="panel">
         <h2>Import</h2>
-        <!-- One-line rationale for WHY connections matter: Dunbar reads your interactions across these
-             sources to figure out who you actually keep in touch with and resurface the people you've
-             drifted from, so it can rank your relationships and remind you to reconnect. Muted helper
+        <!-- One-line rationale for WHY connections matter: Dunbar uses these sources to rank your
+             relationships and remind you to reconnect with the people you've drifted from. Muted helper
              text (.panel-intro), sits above the source list, under the IMPORT heading. -->
         <p class="panel-intro">
-          Dunbar reads who you interact with across these sources to learn who you actually keep in
-          touch with — and resurface the people you’ve drifted from — so it can rank your
-          relationships and remind you to reconnect.
+          Dunbar uses these sources to rank your relationships and remind you to reconnect with the
+          people you’ve drifted from.
         </p>
         <!-- Full Disk Access is a SINGLE app-wide macOS (TCC) permission for this process — not
              per-source. One control governs the whole local-import section: a green "granted"
@@ -257,6 +268,33 @@
             No Wi-Fi/LAN address found — connect to Wi-Fi and try again.
           </p>
         </section>
+        <!-- "No Dunbar on your phone yet?" — the pairing QR above is scanned with the phone's Camera,
+             and it's now a universal link, so a scan with no app installed lands on the App Store. This
+             disclosure makes install→re-scan a SINGLE screen: it reuses the SAME locale-neutral App
+             Store QR + link as the left-rail invite (window.dunbar.getAppStoreQr / appStoreUrl), kept
+             as a smaller/secondary treatment (a native <details> collapsed by default) so it never
+             crowds the primary pairing QR. Wired in renderer.js initConnectNoAppHint(). -->
+        <details class="pair-noapp">
+          <summary>Don’t have Dunbar on your phone yet?</summary>
+          <div class="pair-noapp-body">
+            <p class="hint">
+              Install Dunbar from the App Store first, then scan the code above to pair.
+            </p>
+            <div class="pair-noapp-store">
+              <div class="pair-noapp-qr-card">
+                <img
+                  id="connect-appstore-qr"
+                  class="pair-noapp-qr"
+                  alt="Scan to install Dunbar from the App Store"
+                  hidden
+                />
+              </div>
+              <a id="connect-appstore-link" class="info-link" target="_blank" rel="noopener">
+                Open the App Store listing
+              </a>
+            </div>
+          </div>
+        </details>
       </section>
           </main>
         </div>
@@ -360,7 +398,9 @@
                 </div>
 
                 <!-- Paste-link fallback (Flow D): the phone shows a copyable
-                     `dunbar://import?…&mode=syncdevices` link; the Mac (no camera) pastes it here. On
+                     `https://thedunbar.app/import?…&mode=syncdevices` universal link (older phones may
+                     still show the legacy `dunbar://import?…` scheme — both are accepted); the Mac
+                     (no camera) pastes it here. On
                      submit renderer.js pulls the phone's snapshot (sync-devices-pull), applies the union
                      via the app-view `__dunbarSyncDevices` bridge, then converges the phone
                      (sync-devices-converge-peer) so both devices end equal.
@@ -381,7 +421,7 @@
                       type="text"
                       autocomplete="off"
                       spellcheck="false"
-                      placeholder="dunbar://import?…&amp;mode=syncdevices"
+                      placeholder="https://thedunbar.app/import?…&amp;mode=syncdevices"
                     />
                     <button id="sync-paste-submit" class="btn secondary" type="button">Pair</button>
                   </div>
@@ -733,12 +773,20 @@
       aria-relevant="additions"
     ></div>
 
+    <!-- Design-review only: a small bottom-left badge shown while a rail-CTA preview override is active
+         (see window.__dunbarRailPreview / the ⌃⇧P cycle shortcut in renderer.js). Hidden in normal use;
+         it names the forced state and how to cycle/exit so the state is discoverable without the console. -->
+    <div id="rail-preview-hint" class="rail-preview-hint" role="status" aria-live="polite" hidden></div>
+
     <!-- Pure decision logic for the "Suggested updates" review flow (signatures, filtering, toast copy
          + show/hide). Loaded BEFORE renderer.js so it can read window.DunbarInfoReview at eval time. -->
     <script src="infoReview.js"></script>
     <!-- Pure QR-vs-"Share Dunbar" selection + share-confirmation copy for the bottom-of-rail invite.
          Loaded BEFORE renderer.js so it can read window.DunbarRailBadge at eval time. -->
     <script src="railBadge.js"></script>
+    <!-- Pure left-rail active-tab decision (optimistic-on-click vs. lagging route). Loaded BEFORE
+         renderer.js so it can read window.DunbarNavHighlight at eval time. -->
+    <script src="navHighlight.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

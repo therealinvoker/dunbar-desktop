@@ -261,6 +261,49 @@ body {
   color: currentColor;
 }
 
+/* "Set up Assistant" pill (Assistant not yet set up): shares the accent-wash pill language of the Share
+   badge (.rail-share) so the three rail states read as one family; opens the Assistant chrome view. */
+.rail-setup {
+  text-align: center;
+}
+
+/* Design-review preview badge (see renderer.js rail preview cycle): a small, unobtrusive pill pinned to
+   the bottom-left near the rail while an override is active; hidden (attr) in normal use. Uses the same
+   accent-wash pill language as the rail states so it reads as part of the shell, not a system chrome. */
+.rail-preview-hint {
+  /* Anchored bottom-RIGHT (not bottom-left) so it never sits on top of the very
+     rail CTA it exists to preview — that CTA lives at the bottom-left of .sidenav. */
+  position: fixed;
+  right: var(--space-md);
+  bottom: var(--space-md);
+  z-index: 9999;
+  max-width: 320px;
+  -webkit-app-region: no-drag;
+  border: 1px solid var(--c-accent-soft);
+  background: var(--c-accent-wash);
+  color: var(--c-accent);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md);
+  box-shadow: var(--card-shadow);
+  font: 600 12px/1.35 var(--font-sans);
+  pointer-events: none;
+}
+
+.rail-preview-hint[hidden] {
+  display: none;
+}
+
+.rail-preview-hint strong {
+  font-weight: 700;
+}
+
+.rail-preview-hint .rail-preview-hint-keys {
+  display: block;
+  margin-top: 2px;
+  font-weight: 500;
+  color: var(--c-ink-secondary, var(--c-muted));
+}
+
 #views {
   /* OPTION-B TRANSPARENCY SPIKE (reversible): span the FULL window (x=0 to the right edge) instead
      of flexing into the region to the RIGHT of the rail. The app <webview> inside now paints edge to
@@ -890,15 +933,21 @@ body {
   margin-top: var(--space-sm);
   padding-top: var(--space-sm);
   border-top: 1px solid var(--c-border-strong);
+  /* One line: the toggle (checkbox + "Let Dunbar update my Contacts"), the ⓘ info, and the "Sync all
+     now" button flow inline; wrap only when the card is too narrow. --space-md matches .source so the
+     ⓘ (which carries a -space-sm nudge) sits the same small distance from the label as the other rows. */
   display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-md);
 }
 
 .contacts-writeback .wb-toggle {
   display: flex;
   align-items: center;
-  gap: var(--space-sm);
+  /* --space-md matches the source rows so the checkbox → icon → label columns line up with the others. */
+  gap: var(--space-md);
   font-weight: 600;
   color: var(--c-ink);
   cursor: pointer;
@@ -919,6 +968,14 @@ body {
   margin: var(--space-xs) 0 0;
   color: var(--c-muted);
   font-size: 12px;
+  flex-basis: 100%; /* transient status drops onto its own line below the one-line row */
+}
+
+/* Dunbar ring glyph reuses the .source-logo badge slot. It sits in a WHITE tile so the 28px boxed
+   footprint aligns with the other rows' colored logo boxes (the ring's colored strokes read on white
+   in both themes). */
+.contacts-writeback .wb-glyph {
+  background: var(--c-white);
 }
 
 .contacts-writeback .wb-auto {
@@ -934,7 +991,7 @@ body {
 }
 
 .contacts-writeback .btn {
-  align-self: flex-start;
+  align-self: center;
 }
 
 .source-actions {
@@ -1118,6 +1175,71 @@ body {
 
 .sync-fallback[open] > summary {
   margin-bottom: var(--space-md);
+}
+
+/* "No Dunbar on your phone yet?" install helper on the Pair-with-your-phone panel. A secondary,
+   collapsed-by-default disclosure (same marker treatment as .sync-fallback) so it never competes with
+   the primary pairing QR above; it carries a SMALL App Store QR (on the same white quiet-zone card the
+   rail QR uses) plus a text link, making install→re-scan one screen. */
+.pair-noapp {
+  margin-top: var(--space-md);
+}
+
+.pair-noapp > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--c-muted);
+  list-style: none;
+}
+
+.pair-noapp > summary::-webkit-details-marker {
+  display: none;
+}
+
+.pair-noapp > summary::before {
+  content: '▸ ';
+}
+
+.pair-noapp[open] > summary::before {
+  content: '▾ ';
+}
+
+.pair-noapp[open] > summary {
+  margin-bottom: var(--space-sm);
+}
+
+.pair-noapp-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.pair-noapp-store {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+/* Fixed white card behind the small App Store QR: matches .rail-qr-card so the dark modules keep a
+   light quiet zone (scannable) in both themes. */
+.pair-noapp-qr-card {
+  background: var(--c-white);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-xs, 4px);
+  box-shadow: var(--card-shadow);
+  line-height: 0;
+  flex: 0 0 auto;
+}
+
+.pair-noapp-qr {
+  display: block;
+  width: 96px;
+  height: 96px;
+  border-radius: 4px;
 }
 
 .handoff {
@@ -1715,6 +1837,16 @@ body {
      --c-bg fallback if color-mix is unavailable. */
   background: var(--c-bg);
   background: color-mix(in srgb, var(--c-bg) var(--window-frost-pct), transparent);
+  /* SCROLL-FLICKER FIX: unlike the app tabs (which live in a <webview> — a separate compositing
+     surface), the Assistant is in-process DOM sharing this renderer's compositor with the rail's
+     backdrop-filter. This box is a translucent (`color-mix` 90%) `overflow:auto` scroller with no
+     layer of its own, so each scroll frame Chromium repainted its semi-transparent surface against
+     the transparent window AND forced the overlapping .sidenav backdrop-filter to re-blur the moving
+     content behind it → the page flickered while scrolling. Promoting it to its own GPU layer makes
+     scrolling a compositor transform of an existing texture (no per-frame main-thread repaint / no
+     re-blur), and `contain: paint` bounds any repaint to this box. The frosted look is unchanged. */
+  transform: translateZ(0);
+  contain: paint;
   /* Firefox: thin, theme-colored scrollbar (matches the app's dark board scrollers). */
   scrollbar-width: thin;
   scrollbar-color: var(--c-border-strong) transparent;

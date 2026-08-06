@@ -8,7 +8,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { RAIL_MODE, selectRailMode, shareConfirmationToast } = require('../renderer/railBadge');
+const {
+  RAIL_MODE,
+  selectRailMode,
+  selectRailCta,
+  nextRailPreviewMode,
+  shareConfirmationToast,
+} = require('../renderer/railBadge');
 const { APP_STORE_URL } = require('../lib/appStore');
 
 test('unpaired shows the QR; paired shows the Share badge', () => {
@@ -16,6 +22,7 @@ test('unpaired shows the QR; paired shows the Share badge', () => {
   assert.equal(selectRailMode(true), RAIL_MODE.SHARE);
   assert.equal(RAIL_MODE.QR, 'qr');
   assert.equal(RAIL_MODE.SHARE, 'share');
+  assert.equal(RAIL_MODE.SETUP, 'setup');
 });
 
 test('an unknown/absent paired flag falls back to the QR (scan to download)', () => {
@@ -28,6 +35,62 @@ test('any truthy paired value selects the Share badge', () => {
   assert.equal(selectRailMode(1), RAIL_MODE.SHARE);
   assert.equal(selectRailMode('yes'), RAIL_MODE.SHARE);
   assert.equal(selectRailMode({}), RAIL_MODE.SHARE);
+});
+
+// ── 3-state selector (selectRailCta) ────────────────────────────────────────────────────────────────
+
+test('selectRailCta: not set up → setup, regardless of paired', () => {
+  assert.equal(selectRailCta({ assistantSetUp: false, paired: false }), RAIL_MODE.SETUP);
+  assert.equal(selectRailCta({ assistantSetUp: false, paired: true }), RAIL_MODE.SETUP);
+});
+
+test('selectRailCta: once set up, paired flag chooses qr (unpaired) vs share (paired)', () => {
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: false }), RAIL_MODE.QR);
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: true }), RAIL_MODE.SHARE);
+});
+
+test('selectRailCta: previewOverride WINS over the real state', () => {
+  // Real state would be SHARE (set up + paired), but the designer forces each of the three.
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: true, previewOverride: 'setup' }), RAIL_MODE.SETUP);
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: true, previewOverride: 'qr' }), RAIL_MODE.QR);
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: true, previewOverride: 'share' }), RAIL_MODE.SHARE);
+  // Real state would be SETUP (not set up), but the override still wins.
+  assert.equal(selectRailCta({ assistantSetUp: false, paired: false, previewOverride: 'share' }), RAIL_MODE.SHARE);
+});
+
+test('selectRailCta: an invalid/absent previewOverride is ignored (falls back to real state)', () => {
+  assert.equal(selectRailCta({ assistantSetUp: false, previewOverride: null }), RAIL_MODE.SETUP);
+  assert.equal(selectRailCta({ assistantSetUp: false, previewOverride: undefined }), RAIL_MODE.SETUP);
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: true, previewOverride: 'bogus' }), RAIL_MODE.SHARE);
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: true, previewOverride: '' }), RAIL_MODE.SHARE);
+});
+
+test('selectRailCta: sensible defaults for undefined inputs preserve today’s UX', () => {
+  // No state at all → assistantSetUp defaults to true (existing user), paired falsy → QR.
+  assert.equal(selectRailCta(), RAIL_MODE.QR);
+  assert.equal(selectRailCta({}), RAIL_MODE.QR);
+  // assistantSetUp undefined but paired → SHARE (never bumps a configured user back to setup).
+  assert.equal(selectRailCta({ paired: true }), RAIL_MODE.SHARE);
+  // Explicit falsy assistantSetUp (probed as not-set-up) → SETUP.
+  assert.equal(selectRailCta({ assistantSetUp: null }), RAIL_MODE.SETUP);
+  assert.equal(selectRailCta({ assistantSetUp: 0 }), RAIL_MODE.SETUP);
+});
+
+// ── Preview cycle helper (nextRailPreviewMode) ──────────────────────────────────────────────────────
+
+test('nextRailPreviewMode: cycles real(off)→setup→qr→share→real, then repeats', () => {
+  assert.equal(nextRailPreviewMode(null), RAIL_MODE.SETUP);
+  assert.equal(nextRailPreviewMode(RAIL_MODE.SETUP), RAIL_MODE.QR);
+  assert.equal(nextRailPreviewMode(RAIL_MODE.QR), RAIL_MODE.SHARE);
+  assert.equal(nextRailPreviewMode(RAIL_MODE.SHARE), null);
+  // A full loop returns to the start.
+  assert.equal(nextRailPreviewMode(nextRailPreviewMode(RAIL_MODE.SHARE)), RAIL_MODE.SETUP);
+});
+
+test('nextRailPreviewMode: unknown/invalid current is treated as off (first press → setup)', () => {
+  assert.equal(nextRailPreviewMode(undefined), RAIL_MODE.SETUP);
+  assert.equal(nextRailPreviewMode('bogus'), RAIL_MODE.SETUP);
+  assert.equal(nextRailPreviewMode(0), RAIL_MODE.SETUP);
 });
 
 test('share confirmation toast is a keyed success with clear copy', () => {

@@ -87,7 +87,7 @@ const contactsWriteback = require('./lib/contactsWriteback');
 const { listAddressBookPeople, readAddressBookCardById } = require('dunbar-app/src/contacts');
 const { createAutoWriteback } = require('./lib/autoWriteback');
 const { isDebugEnabled } = require('./lib/debugFlag');
-const { resolveAppViewScheme } = require('./lib/appViewTheme');
+const { resolveAppViewScheme, colorSchemeSignalScript } = require('./lib/appViewTheme');
 
 // Verbose assistant/sweep diagnostics ([assistant]/[textback]/[vcard]) are gated behind DUNBAR_DEBUG
 // (see lib/debugFlag.js) so a normal `npm start` stays quiet. When the flag is off, dlog is a no-op;
@@ -1268,6 +1268,12 @@ function setChromeTheme(pref) {
  * dark toggles (via nativeTheme's `updated` event) and in-app System/Light/Dark switches (via the
  * `set-chrome-theme` IPC). Best-effort + never throws: the guest may not be attached yet (a later
  * `dom-ready` re-applies) or a developer may hold its debugger (we skip rather than crash).
+ *
+ * NOTE: emulation keeps `matchMedia(...).matches` truthful but does NOT dispatch a MediaQueryList
+ * `change` event, so react-native-web's `useColorScheme()` won't re-render on a LIVE switch (a reload
+ * was needed). So we ALSO publish the resolved scheme into the guest (`window.__dunbarColorScheme` +
+ * a `dunbar-color-scheme` event) which the app subscribes to (dunbar-app use-theme.ts), making OS +
+ * in-app pref switches update the app view with no manual refresh.
  */
 function applyAppViewColorScheme() {
   const contents = appViewContents;
@@ -1291,6 +1297,11 @@ function applyAppViewColorScheme() {
     // its own media query — non-fatal, and the chrome is unaffected.
     console.warn(`[appview-theme] could not force app-view color scheme: ${describeError(err)}`);
   }
+  // Push the explicit signal so the app re-resolves live even though CDP media emulation fires no
+  // MediaQueryList `change` event. Independent of the debugger path above, and never fatal.
+  contents
+    .executeJavaScript(colorSchemeSignalScript(value), true)
+    .catch((err) => console.warn(`[appview-theme] color-scheme signal failed: ${describeError(err)}`));
 }
 
 /**

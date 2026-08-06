@@ -179,13 +179,20 @@ const els = {
   connectQr: document.getElementById('connect-qr'),
   connectNoLan: document.getElementById('connect-no-lan'),
   connectSyncStatus: document.getElementById('connect-sync-status'),
+  // "No Dunbar on your phone yet?" install helper on the Pair-with-your-phone panel: a small App Store
+  // QR + a link to the listing, so a user without the app can install then re-scan the pairing QR.
+  connectAppstoreQr: document.getElementById('connect-appstore-qr'),
+  connectAppstoreLink: document.getElementById('connect-appstore-link'),
   suppressionsSync: document.getElementById('suppressions-sync'),
-  // Bottom-of-rail invite: the App Store QR (unpaired) and the "Share Dunbar" badge (paired). One shows
-  // at a time; renderRailInvite() picks via the pure DunbarRailBadge.selectRailMode(paired).
+  // Bottom-of-rail invite: a 3-state CTA — "Set up Assistant" (Assistant not set up), the App Store QR
+  // (set up, unpaired), and the "Share Dunbar" badge (set up, paired). One shows at a time;
+  // renderRailInvite() picks via the pure DunbarRailBadge.selectRailCta({ paired, assistantSetUp, ... }).
   railInvite: document.querySelector('.rail-invite'),
+  railSetup: document.getElementById('rail-setup'),
   railQr: document.querySelector('.rail-qr[data-rail-mode="qr"]'),
   railQrImg: document.getElementById('rail-qr-img'),
   railShare: document.getElementById('rail-share'),
+  railPreviewHint: document.getElementById('rail-preview-hint'),
   fdaIndicator: document.getElementById('fda-indicator'),
   fdaGrant: document.getElementById('fda-grant'),
   fdaNote: document.getElementById('fda-note'),
@@ -568,40 +575,94 @@ function updateSyncProgress(progress) {
 // phone on the LAN — e.g. window.__dunbarShowToast({ kind: 'error', title: "Sync didn't finish", … }).
 window.__dunbarShowToast = showToast;
 
-// ── Bottom-of-rail invite: App Store QR (unpaired) → "Share Dunbar" badge (paired) ─────────────────
+// ── Bottom-of-rail CTA: "Set up Assistant" → App Store QR (unpaired) → "Share Dunbar" badge ─────────
 //
-// The pure decision — which of the two states to render for a paired flag, and the share-confirmation
-// toast copy — lives in renderer/railBadge.js (window.DunbarRailBadge), unit-tested under node. Here we
-// do only the DOM/IPC glue: fetch the offline QR once, poll main for the paired flag, swap QR ↔ badge,
-// and wire the badge to copy the App Store link (window.dunbar.appStoreUrl) with a confirmation toast.
+// The pure decision — which of the three states to render, and the share-confirmation toast copy —
+// lives in renderer/railBadge.js (window.DunbarRailBadge.selectRailCta), unit-tested under node. Here
+// we do only the DOM/IPC glue: fetch the offline QR once, poll main for the paired flag + the app
+// capabilities (Assistant-setup gate), swap Setup ↔ QR ↔ badge, and wire each state's action.
+//
+// Inputs to the selector:
+//   - paired         : window.dunbar.getPairingState (polled ~2s), a phone paired with this Mac.
+//   - assistantSetUp : fda && llm from window.dunbar.appCapabilities() (async → cached like the poll).
+//   - previewOverride: railPreviewMode, forced by the designer hook window.__dunbarRailPreview(mode).
 
-// The last paired flag we rendered, so the poll only touches the DOM when it actually changes. null
-// until the first render so the initial paint always applies.
+// The last (paired, assistantSetUp) we rendered, so the poll only touches the DOM when the resolved
+// mode can actually change. null until the first read so the initial paint always applies.
 let lastRailPaired = null;
+let lastRailAssistantSetUp = null;
 
-/** Show exactly the child matching `mode` ('qr' | 'share'); hide the other and reveal the container. */
-function renderRailInvite(paired) {
-  if (!els.railInvite) return;
+// Designer preview override: 'setup' | 'qr' | 'share' forces that state regardless of the real
+// paired/assistantSetUp values; null (the default) returns to the real state. Set via
+// window.__dunbarRailPreview(mode) — see below.
+let railPreviewMode = null;
+
+/** Compute the current rail mode from the cached inputs via the pure selector (with a safe fallback). */
+function currentRailMode() {
   const railBadge = window.DunbarRailBadge;
-  const mode = railBadge ? railBadge.selectRailMode(paired) : paired ? 'share' : 'qr';
+  if (railBadge && typeof railBadge.selectRailCta === 'function') {
+    return railBadge.selectRailCta({
+      paired: lastRailPaired,
+      // undefined (not yet probed) → selector defaults to "set up" so an existing user lands on qr/share.
+      assistantSetUp: lastRailAssistantSetUp === null ? undefined : lastRailAssistantSetUp,
+      previewOverride: railPreviewMode,
+    });
+  }
+  // Minimal fallback if the UMD module didn't load: honor an override, else old two-state behavior.
+  if (railPreviewMode === 'setup' || railPreviewMode === 'qr' || railPreviewMode === 'share') {
+    return railPreviewMode;
+  }
+  if (lastRailAssistantSetUp === false) return 'setup';
+  return lastRailPaired ? 'share' : 'qr';
+}
+
+/** Show exactly the child matching the resolved mode ('setup'|'qr'|'share'); hide the rest, reveal container. */
+function renderRailInvite() {
+  if (!els.railInvite) return;
+  const mode = currentRailMode();
+  if (els.railSetup) els.railSetup.hidden = mode !== 'setup';
   if (els.railQr) els.railQr.hidden = mode !== 'qr';
   if (els.railShare) els.railShare.hidden = mode !== 'share';
   els.railInvite.hidden = false;
 }
 
-/** Poll main for the pairing state and re-render only when it flips (QR ↔ Share). Never throws. */
+/**
+ * Poll main for the pairing state AND re-probe the Assistant-setup capability, re-rendering only when
+ * the resolved mode's inputs actually change. Never throws — a failed probe leaves the current state
+ * and the next tick retries. Treats "Assistant is set up" as `fda && llm` (same gate as the app view).
+ */
 async function refreshRailPairing() {
-  if (!(window.dunbar && typeof window.dunbar.getPairingState === 'function')) return;
-  try {
-    const state = await window.dunbar.getPairingState();
-    const paired = Boolean(state && state.paired);
-    if (paired !== lastRailPaired) {
-      lastRailPaired = paired;
-      renderRailInvite(paired);
+  let changed = false;
+
+  if (window.dunbar && typeof window.dunbar.getPairingState === 'function') {
+    try {
+      const state = await window.dunbar.getPairingState();
+      const paired = Boolean(state && state.paired);
+      if (paired !== lastRailPaired) {
+        lastRailPaired = paired;
+        changed = true;
+      }
+    } catch {
+      // best-effort — leave the last paired flag; the next tick retries
     }
-  } catch {
-    // best-effort — a failed probe leaves the current state; the next tick retries
   }
+
+  if (window.dunbar && typeof window.dunbar.appCapabilities === 'function') {
+    try {
+      const caps = await window.dunbar.appCapabilities();
+      const assistantSetUp = Boolean(caps && caps.fda && caps.llm);
+      if (assistantSetUp !== lastRailAssistantSetUp) {
+        lastRailAssistantSetUp = assistantSetUp;
+        changed = true;
+      }
+    } catch {
+      // best-effort — leave the last capability read; the next tick retries
+    }
+  }
+
+  // A preview override pins the mode, so real-state changes shouldn't repaint over it; still cache them
+  // (above) so clearing the override returns to the true state on the next render.
+  if (changed && railPreviewMode === null) renderRailInvite();
 }
 
 /**
@@ -621,6 +682,13 @@ function initRailInvite() {
         if (res && res.qrDataUrl) els.railQrImg.src = res.qrDataUrl;
       })
       .catch(() => {});
+  }
+
+  // "Set up Assistant" pill → open the Assistant chrome view (same entry as the left-nav Assistant tab).
+  if (els.railSetup) {
+    els.railSetup.addEventListener('click', () => {
+      if (typeof window.__dunbarOpenAssistant === 'function') window.__dunbarOpenAssistant();
+    });
   }
 
   // Share badge → copy the App Store link to the clipboard with a confirmation toast.
@@ -643,12 +711,110 @@ function initRailInvite() {
     });
   }
 
-  // Paint the QR immediately (the common unpaired case) so it shows even before the first pairing
-  // probe resolves; then reconcile to the real paired state and keep it in step on a light cadence.
-  renderRailInvite(false);
+  // Paint immediately (before the first pairing/capability probe resolves) so the rail is never blank;
+  // with no cached inputs yet the selector defaults to the QR (an existing user's qr/share baseline).
+  // Then reconcile to the real state and keep it in step on a light cadence.
+  renderRailInvite();
   refreshRailPairing();
   setInterval(refreshRailPairing, 2000);
 }
+
+/**
+ * Wire the "Don't have Dunbar on your phone yet?" install helper on the Pair-with-your-phone panel.
+ * The pairing QR is a universal link, so a scan with no app installed already lands on the App Store;
+ * this makes the same install→re-scan flow one screen by reusing the SAME offline App Store QR + link
+ * as the left-rail invite (window.dunbar.getAppStoreQr / appStoreUrl — no new dependency or service).
+ * Best-effort + idempotent for a single boot call; degrades quietly if the preload API or elements are
+ * missing (the disclosure still shows the install copy, just without the QR/link).
+ */
+function initConnectNoAppHint() {
+  if (els.connectAppstoreLink && window.dunbar && window.dunbar.appStoreUrl) {
+    els.connectAppstoreLink.href = window.dunbar.appStoreUrl;
+  }
+  if (els.connectAppstoreQr && window.dunbar && typeof window.dunbar.getAppStoreQr === 'function') {
+    window.dunbar
+      .getAppStoreQr()
+      .then((res) => {
+        if (res && res.qrDataUrl) {
+          els.connectAppstoreQr.src = res.qrDataUrl;
+          els.connectAppstoreQr.hidden = false;
+        }
+      })
+      .catch(() => {
+        // Leave the QR hidden; the install copy + the App Store link still stand on their own.
+      });
+  }
+}
+
+// The on-screen shortcut that cycles the rail preview (⌃⇧P). Kept next to the hint copy so both move
+// together if the combo ever changes.
+const RAIL_PREVIEW_COMBO_LABEL = '⌃⇧P';
+
+/** Show/refresh (or hide) the bottom-left "Rail preview" badge to match the current override. Reflects
+ *  the forced state and how to cycle/exit, so the feature is discoverable with no console. Hidden (and
+ *  emptied) whenever the override is off (real state). */
+function renderRailPreviewHint() {
+  const hint = els.railPreviewHint;
+  if (!hint) return;
+  if (railPreviewMode === null) {
+    hint.hidden = true;
+    hint.textContent = '';
+    return;
+  }
+  hint.textContent = '';
+  const line = document.createElement('span');
+  line.append('Rail preview: ');
+  const strong = document.createElement('strong');
+  strong.textContent = String(railPreviewMode).toUpperCase();
+  line.append(strong);
+  const keys = document.createElement('span');
+  keys.className = 'rail-preview-hint-keys';
+  keys.textContent = `Press ${RAIL_PREVIEW_COMBO_LABEL} to cycle · Esc to exit`;
+  hint.append(line, keys);
+  hint.hidden = false;
+}
+
+// Designer preview hook (host-side, same spirit as __dunbarShowToast / __dunbarOpenConnect): force the
+// bottom-of-rail CTA into any of its three states — WITHOUT needing to unpair or tear down the
+// Assistant — so every state is reviewable even while paired/already-set-up. Passing null clears the
+// override and returns to the real (paired + assistantSetUp) state. Drives both the console hook and
+// the on-screen ⌃⇧P cycle; always refreshes the discoverability badge to match.
+//   window.__dunbarRailPreview('setup'|'qr'|'share'|null)
+window.__dunbarRailPreview = function railPreview(mode) {
+  railPreviewMode = mode === 'setup' || mode === 'qr' || mode === 'share' ? mode : null;
+  renderRailInvite();
+  renderRailPreviewHint();
+  return railPreviewMode;
+};
+
+/** Advance the preview to the next state in the pure cycle (OFF→setup→qr→share→OFF) and re-render. The
+ *  ⌃⇧P shortcut and any other caller share this one path so behavior can't drift. */
+function cycleRailPreview() {
+  const railBadge = window.DunbarRailBadge;
+  const next =
+    railBadge && typeof railBadge.nextRailPreviewMode === 'function'
+      ? railBadge.nextRailPreviewMode(railPreviewMode)
+      : // Inline fallback if the UMD module didn't load: OFF→setup→qr→share→OFF.
+        { 'null': 'setup', setup: 'qr', qr: 'share', share: null }[String(railPreviewMode)];
+  window.__dunbarRailPreview(next == null ? null : next);
+}
+
+// On-screen, no-console cycle: ⌃⇧P steps the rail CTA preview through real→setup→qr→share→real. Guarded
+// so it never fires while typing in a field (input/textarea/contenteditable/select). This is the
+// designer-facing counterpart to the window.__dunbarRailPreview console hook.
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey)) return;
+  if (e.key !== 'P' && e.key !== 'p') return;
+  const t = e.target;
+  const tag = t && t.tagName ? t.tagName.toUpperCase() : '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+  e.preventDefault();
+  cycleRailPreview();
+});
+
+console.info(
+  `[rail] preview: press ${RAIL_PREVIEW_COMBO_LABEL} to cycle (real→setup→qr→share), Esc to exit — or window.__dunbarRailPreview('setup'|'qr'|'share'|null)`,
+);
 
 // The embedded app <webview>, shared across the shell so the full-DB sync can reload it after a
 // hydrate (assigned by initShell once the guest is dom-ready).
@@ -928,7 +1094,9 @@ async function onRequestSource(id) {
  */
 function setActionsEnabled() {
   const anySelected = [...els.sourceList.querySelectorAll('input[type="checkbox"]')].some(
-    (c) => c.checked && !c.disabled,
+    // Google Calendar's checkbox is a read-only connected-state indicator (not `disabled`, so it reads
+    // accent-blue), driven by its own Connect button — it must NOT count toward the batch import gate.
+    (c) => c.checked && !c.disabled && c.dataset.kind !== 'gcal',
   );
   els.importMac.disabled = !anySelected;
   return anySelected;
@@ -1138,6 +1306,9 @@ function renderContactsWritebackBlock() {
   const wrap = document.createElement('div');
   wrap.className = 'contacts-writeback';
 
+  // Mirror a normal connection row: [checkbox][Dunbar ring glyph][label][ⓘ info] on the left, with the
+  // "Sync all now" control pushed to the RIGHT via the shared .source-controls (margin-left:auto).
+  // The whole left cluster is one <label>, so clicking the glyph/text toggles the feature.
   const row = document.createElement('label');
   row.className = 'wb-toggle';
   const cb = document.createElement('input');
@@ -1146,31 +1317,29 @@ function renderContactsWritebackBlock() {
   cb.disabled = contactsWritebackBusy;
   cb.addEventListener('change', () => onToggleContactsWriteback(cb.checked));
   const labelText = document.createElement('span');
+  labelText.className = 'label';
   labelText.textContent = 'Let Dunbar update my Contacts';
-  row.append(cb, labelText);
+  row.append(cb, dunbarRingGlyph(), labelText);
   wrap.append(row);
 
-  const note = document.createElement('p');
-  note.className = 'wb-note';
-  note.textContent =
-    'Updates only friend information you edit in Dunbar to your Apple Contacts.';
-  wrap.append(note);
+  // The passive "…sync automatically" copy now lives in the SAME inline ⓘ affordance the other rows
+  // use for their instruction text, instead of a full-width note line.
+  wrap.append(infoAffordance('Your edits sync to Contacts automatically.'));
 
+  // Right-aligned controls, mirroring the source rows. "Needs Contacts access" is a warn badge; the
+  // one-shot full reconcile is the "Sync all now" ghost (only once enabled + authorized).
+  const buttons = [];
+  const badges = [];
   if (contactsWritebackEnabled && contactsWritebackAuth !== 'authorized') {
-    wrap.append(badge('Needs Contacts access', 'warn'));
+    badges.push(badge('Needs Contacts access', 'warn'));
   }
   if (contactsWritebackEnabled && contactsWritebackAuth === 'authorized') {
-    // Auto is now the default: edits made on a person card sync to the matching card automatically, so
-    // the manual button is replaced by a passive confirmation. A small "Sync all now" ghost stays for a
-    // one-shot full reconcile (e.g. after granting access, to catch edits made while it was off).
-    const auto = document.createElement('p');
-    auto.className = 'wb-auto';
-    auto.textContent = 'Your edits sync to Contacts automatically.';
-    wrap.append(auto);
     const b = button('Sync all now', 'ghost', onSyncEditsToContacts);
     b.disabled = contactsWritebackBusy;
-    wrap.append(b);
+    buttons.push(b);
   }
+  if (buttons.length || badges.length) wrap.append(controlsGroup(buttons, badges));
+
   if (contactsWritebackStatus) {
     const status = document.createElement('p');
     status.className = 'wb-status';
@@ -1178,6 +1347,26 @@ function renderContactsWritebackBlock() {
     wrap.append(status);
   }
   return wrap;
+}
+
+/**
+ * The Dunbar bullseye "ring" mark in the same 28px badge slot the other rows use for their brand logo
+ * (see sourceLogo). Drawn on transparency (no colored tile) since it represents Dunbar itself, not a
+ * third-party source. Decorative — the adjacent label already names the row.
+ */
+function dunbarRingGlyph() {
+  const badge = document.createElement('span');
+  badge.className = 'source-logo wb-glyph';
+  badge.setAttribute('aria-hidden', 'true');
+  badge.innerHTML =
+    '<svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true">' +
+    '<circle cx="24" cy="24" r="22" fill="none" stroke="#2F6FE0" stroke-width="4"/>' +
+    '<circle cx="24" cy="24" r="16.5" fill="none" stroke="#16A5B0" stroke-width="4"/>' +
+    '<circle cx="24" cy="24" r="11" fill="none" stroke="#2E9E4F" stroke-width="4"/>' +
+    '<circle cx="24" cy="24" r="6" fill="none" stroke="#F0862A" stroke-width="3.5"/>' +
+    '<circle cx="24" cy="24" r="2.4" fill="#E23B3B"/>' +
+    '</svg>';
+  return badge;
 }
 
 /**
@@ -1356,9 +1545,15 @@ function renderGcalRow(src) {
   checkbox.type = 'checkbox';
   checkbox.id = `src-${src.id}`;
   checkbox.dataset.sourceId = src.id;
-  // Reflects connected state; disabled because the Connect… button (not this checkbox) drives connect.
+  // Reflects connected state. The Connect… button (not this checkbox) drives connect, so the checkbox
+  // is READ-ONLY rather than `disabled`: a disabled checkbox renders grey, but we want it to read the
+  // same accent-blue as the other source rows. `data-kind="gcal"` keeps it out of the batch gate
+  // (setActionsEnabled), and the click guard + tabindex make it non-interactive without the grey look.
   checkbox.checked = gcalConnected;
-  checkbox.disabled = true;
+  checkbox.dataset.kind = 'gcal';
+  checkbox.tabIndex = -1;
+  checkbox.setAttribute('aria-readonly', 'true');
+  checkbox.addEventListener('click', (e) => e.preventDefault());
   checkbox.setAttribute(
     'aria-label',
     gcalConnected ? 'Google Calendar connected' : 'Google Calendar not connected — use Connect to enable',
@@ -3672,7 +3867,7 @@ function macCountLines(result) {
 }
 
 // Show the scannable QR only. The QR image (result.qrDataUrl) still ENCODES the full
-// `dunbar://import?…&mode=syncdevices&token=…` deep link — we just don't print that URL on screen.
+// `https://thedunbar.app/import?…&mode=syncdevices&token=…` universal link — we just don't print it.
 function renderHandoff(result) {
   els.handoff.hidden = false;
   if (result.deepLink && result.qrDataUrl) {
@@ -4218,6 +4413,9 @@ window.dunbar.onSyncDevicesConverged((data) => {
     }
   }, 4000);
   reloadAppView();
+  // A converge just changed the paired state — re-evaluate the bottom-of-rail CTA now instead of
+  // waiting up to ~2s for the next poll (QR → "Share Dunbar"). No-op while a preview override is set.
+  refreshRailPairing();
 });
 
 // Re-sync permissions when the user returns to the window — e.g. after granting Full Disk Access in
@@ -4272,7 +4470,12 @@ renderSectionFromCache();
         openAssistant();
         return;
       }
-      // Any app tab: close the Assistant chrome view first, then drive the embedded app to the route.
+      // Any app tab: light the clicked tab OPTIMISTICALLY (keyed to the webview route at click time)
+      // so closeAssistant()'s re-light just below — and the ~700ms route poll — can't flash the
+      // previously-active tab during the navigation's in-flight window. The poll clears this pick once
+      // the webview's route actually moves. Then close the Assistant chrome view and drive the app.
+      optimisticNavName = tab.dataset.name;
+      optimisticNavFromPath = currentPath;
       closeAssistant();
       navigateApp(tab.dataset.route);
     });
@@ -4283,6 +4486,10 @@ renderSectionFromCache();
   window.dunbar.onNavigateAppView((route) => {
     closeConnect();
     closeSync();
+    // Same optimistic highlight as a manual tab click so a nudge deep link lands on the destination
+    // tab without flashing the tab we're leaving (null for non-tab routes → fall back to the poll).
+    optimisticNavName = navNameForRoute(route);
+    optimisticNavFromPath = currentPath;
     closeAssistant();
     navigateApp(route);
   });
@@ -4294,18 +4501,28 @@ renderSectionFromCache();
   // the right app tab without waiting for the next poll.
   function highlightActive(path) {
     if (typeof path === 'string') currentPath = path;
+    // The active-tab decision (chrome view > optimistic click > polled route) is the pure, unit-tested
+    // DunbarNavHighlight.isTabActive — see renderer/navHighlight.js.
+    const state = { currentPath, openChromeView, optimisticName: optimisticNavName };
     navtabs.forEach((tab) => {
-      if (tab.dataset.view) {
-        tab.classList.toggle('active', openChromeView === tab.dataset.view);
-        return;
-      }
-      const name = tab.dataset.name;
-      const active =
-        !openChromeView &&
-        typeof currentPath === 'string' &&
-        (currentPath === `/${name}` || currentPath.endsWith(`/${name}`));
-      tab.classList.toggle('active', active);
+      tab.classList.toggle(
+        'active',
+        window.DunbarNavHighlight.isTabActive({ view: tab.dataset.view, name: tab.dataset.name }, state),
+      );
     });
+  }
+
+  // Map a route we're navigating the app to (a tab click's data-route, or a deep-link route like
+  // `/(tabs)/today?focusPerson=<id>`) to its app-tab `data-name`, so host-initiated navigations can
+  // light the destination tab optimistically. Non-tab routes (e.g. `/person/<id>`) return null → no
+  // optimistic pick, so the highlight falls back to the polled route.
+  function navNameForRoute(route) {
+    if (typeof route !== 'string') return null;
+    const clean = route.split('?')[0].split('#')[0].replace(/\/+$/, '');
+    const match = navtabs.find(
+      (tab) => tab.dataset.name && window.DunbarNavHighlight.pathMatchesName(clean, tab.dataset.name),
+    );
+    return match ? match.dataset.name : null;
   }
 
   // Guest→host: the last Connect-Sync open-request counter we've acted on. The app (guest) bumps
@@ -4349,6 +4566,16 @@ renderSectionFromCache();
   // The app <webview>'s last-reported route (group-stripped), cached so closeAssistant can re-light
   // the correct app tab immediately without waiting for the next 700ms poll.
   let currentPath = '';
+  // Optimistic nav-highlight target. A left-nav click (or a nudge deep link) lights its tab IMMEDIATELY
+  // — before the webview's route, polled at 700ms and thus up to a poll behind, catches up. Without it
+  // closeAssistant()'s re-light and the next poll both read the STALE cached route and flash the
+  // PREVIOUSLY-active tab (the reported bug: Insights → Assistant → Settings briefly re-lighting
+  // Insights). Holds the target tab's `data-name`; `optimisticNavFromPath` is the webview route at click
+  // time, so the poll can tell "still catching up" (keep the optimistic pick) from "the webview moved"
+  // (trust the route again). Null except during that catch-up window, so webview-INITIATED navigations
+  // (in-app buttons, redirects) still light straight from the polled route.
+  let optimisticNavName = null;
+  let optimisticNavFromPath = '';
   // Guest→host: the last in-app theme preference we've pushed to main. The app view publishes its
   // `theme_pref` ('system' | 'light' | 'dark') on `window.__dunbarThemePref`; when it differs from
   // this we forward it so the native chrome flips via `nativeTheme.themeSource` (see main.js). Null
@@ -4394,6 +4621,15 @@ renderSectionFromCache();
       )
       .then((state) => {
         if (!state) return;
+        // Retire an optimistic nav pick once the webview's route has actually LEFT the pre-click path:
+        // until then the polled route is still the previous tab (the lag we're papering over) and must
+        // not override the optimistic highlight; after it moves, the poll confirms/corrects it.
+        if (
+          optimisticNavName &&
+          window.DunbarNavHighlight.shouldClearOptimistic(state.path, optimisticNavFromPath)
+        ) {
+          optimisticNavName = null;
+        }
         highlightActive(state.path);
         // Remember where the guest is so a reload can rebuild an open panel route's stack instead of
         // rebooting into a rootless modal (see `reloadAppView`).
@@ -4455,10 +4691,23 @@ renderSectionFromCache();
   function closeConnect() {
     overlay.hidden = true;
   }
+  // Closing the Connections overlay (the ✕ or Escape) during ONBOARDING must behave exactly like
+  // "Skip for now" — NOT a bare hide. Onboarding hands off to this panel from the web `connect-sources`
+  // first-run, which renders only a bare background placeholder behind the overlay (dunbar-app), so
+  // merely hiding the overlay would strand the user on a BLANK screen (a dead end). Detect the
+  // onboarding entry by the onboarding-only "Skip" affordance being visible and, in that case, drive
+  // the app view to Circles just like Skip/Continue — completing onboarding (the `onboarding_complete`
+  // flag is already persisted by the web handoff) so the user always lands back in the app. Opened from
+  // Settings the Skip button is hidden, so this stays a plain close back to the prior app view.
+  function closeConnectOrSkip() {
+    const onboarding = Boolean(els.skipOnboarding) && !els.skipOnboarding.hidden;
+    closeConnect();
+    if (onboarding) navigateApp('/(tabs)/circles');
+  }
   // Host-side hook so the DUNBAR_OVERLAY QA screenshot path (main.js) can open the overlay now that
   // there's no button to click. Not part of the normal UX — Settings ▸ Connect sources is the entry.
   window.__dunbarOpenConnect = openConnect;
-  document.getElementById('close-connect').addEventListener('click', closeConnect);
+  document.getElementById('close-connect').addEventListener('click', closeConnectOrSkip);
 
   // ── Sync devices overlay ──────────────────────────────────────────────────────────
   // A DEDICATED overlay (separate from Connect & Sync), opened from the app's Settings ▸ Your data ▸
@@ -4502,6 +4751,9 @@ renderSectionFromCache();
     els.assistantView.hidden = false;
     setAppViewOccluded(true);
     openChromeView = 'assistant';
+    // Opening the Assistant chrome view takes over the selection, so drop any pending optimistic app-tab
+    // pick (e.g. a rapid app-tab click immediately followed by Assistant) — the chrome view owns it now.
+    optimisticNavName = null;
     highlightActive();
     // Restore the persisted accordion state (memory across navigation + restart): default EXPANDED on
     // first run (no stored value) so setup is visible, otherwise honor the user's last choice — e.g. it
@@ -4873,9 +5125,13 @@ renderSectionFromCache();
     if (els.emailConnect && !els.emailConnect.hidden) {
       closeEmailForm();
     } else if (!overlay.hidden) {
-      closeConnect();
+      closeConnectOrSkip();
     } else if (!syncOverlay.hidden) {
       closeSync();
+    } else if (railPreviewMode !== null) {
+      // Design-review only: with nothing else consuming Escape, exit an active rail-CTA preview back to
+      // the real state (added as the LAST fallback so it never steals Esc from an open overlay/modal).
+      window.__dunbarRailPreview(null);
     }
     // The Assistant is an in-app page, not a modal — Escape does NOT close it (you leave via the
     // sidenav), matching Circles/Settings and the other embedded app pages.
@@ -4959,6 +5215,9 @@ renderSectionFromCache();
   // Bottom-of-rail invite: fill the offline App Store QR, wire the Share badge, and start the
   // pair/unpair poll that swaps QR ↔ "Share Dunbar" live.
   initRailInvite();
+
+  // Pair-with-your-phone panel: fill the "No app yet?" install helper (App Store QR + listing link).
+  initConnectNoAppHint();
 
   // Poll the guest for its route (top-bar highlight) and any Connect & Sync open request from Settings.
   setInterval(pollGuestState, 700);

@@ -78,7 +78,9 @@ test('buildDeepLink reuses the import contract with mode=fulldb', () => {
   const link = buildDeepLink({ host: '192.168.1.9', port: 5051, token: 'tok' });
   const q = new URLSearchParams(link.split('?')[1]);
 
-  assert.ok(link.startsWith('dunbar://import?'));
+  // Now an https universal link (was dunbar://import) so a no-app scan degrades gracefully; params
+  // are unchanged and byte-for-byte match dunbar-app's builder.
+  assert.ok(link.startsWith('https://thedunbar.app/import?'));
   assert.equal(q.get('host'), '192.168.1.9');
   assert.equal(q.get('port'), '5051');
   assert.equal(q.get('token'), 'tok');
@@ -226,7 +228,7 @@ test('buildSyncDevicesDeepLink reuses the import contract with mode=syncdevices'
   const link = buildSyncDevicesDeepLink({ host: '192.168.1.9', port: 5051, token: 'tok' });
   const q = new URLSearchParams(link.split('?')[1]);
 
-  assert.ok(link.startsWith('dunbar://import?'));
+  assert.ok(link.startsWith('https://thedunbar.app/import?'));
   assert.equal(q.get('mode'), 'syncdevices');
   assert.equal(q.get('token'), 'tok');
 });

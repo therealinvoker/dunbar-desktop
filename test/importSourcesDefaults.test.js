@@ -22,11 +22,13 @@ test('Contacts defaults to CHECKED (contactsSelected initializes true)', () => {
 });
 
 test('Contacts write-back note uses the current shortened copy', () => {
-  const hasNewCopy = RENDERER.includes(
+  const hasNewCopy = RENDERER.includes('Your edits sync to Contacts automatically.');
+  const hasPrevCopy = RENDERER.includes(
     'Updates only friend information you edit in Dunbar to your Apple Contacts.',
   );
   const hasOldCopy = RENDERER.includes('Mac only. Updates only the name, phone, email, and address');
 
-  assert.strictEqual(hasNewCopy, true, 'the new Contacts write-back copy should be present');
-  assert.strictEqual(hasOldCopy, false, 'the old Contacts write-back copy should be removed');
+  assert.strictEqual(hasNewCopy, true, 'the new one-line Contacts write-back copy should be present');
+  assert.strictEqual(hasPrevCopy, false, 'the previous long Contacts write-back copy should be removed');
+  assert.strictEqual(hasOldCopy, false, 'the original verbose Contacts write-back copy should be removed');
 });
