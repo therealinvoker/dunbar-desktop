@@ -57,8 +57,9 @@ test('sendMessage: success returns { ok:true, via:"imessage" } and passes handle
 
   assert.deepStrictEqual(result, { ok: true, via: 'imessage' });
   assert.strictEqual(captured.cmd, 'osascript');
-  // `-` (script on stdin), then handle + body as argv — NEVER interpolated into the script.
-  assert.deepStrictEqual(captured.args, ['-', '+15551234567', body]);
+  // `-` (script on stdin), then handle + body + (empty) attachment path as argv — NEVER interpolated
+  // into the script. A body-only send passes '' for the attachment path so the script skips the file.
+  assert.deepStrictEqual(captured.args, ['-', '+15551234567', body, '']);
   assert.strictEqual(captured.stdin, messagesSend.SEND_SCRIPT);
   // The unsafe characters live only in argv, not in the script source we fed on stdin.
   assert.ok(!captured.stdin.includes('thedunbar.app'), 'body must not be interpolated into the script');
@@ -147,4 +148,144 @@ test('classifyError: recognizes the "not permitted" phrasing', () => {
 
   assert.strictEqual(denied, 'denied');
   assert.strictEqual(other, 'failed');
+});
+
+// ── Attachment path: command construction ─────────────────────────────────────────────────────────
+// A readable file is validated (via an injected fs) then its POSIX path is passed as the THIRD argv
+// item — never interpolated into the script — so the AppleScript `send (POSIX file …)` attaches it.
+test('sendMessage: passes a validated attachment path as the third argv item (body + file)', async () => {
+  const captured = {};
+  const spawnImpl = makeFakeSpawn({ stdout: 'imessage\n', code: 0 }, captured);
+  const okFs = { statSync: () => ({ isFile: () => true }), accessSync: () => {}, constants: { R_OK: 4 } };
+
+  const result = await messagesSend.sendMessage(
+    { handle: '+15551234567', body: 'Look at this', attachmentPath: '/tmp/dunbar/photo.jpg' },
+    { spawnImpl, fsImpl: okFs },
+  );
+
+  assert.deepStrictEqual(result, { ok: true, via: 'imessage' });
+  assert.deepStrictEqual(captured.args, ['-', '+15551234567', 'Look at this', '/tmp/dunbar/photo.jpg']);
+  assert.strictEqual(captured.stdin, messagesSend.SEND_SCRIPT);
+});
+
+test('sendMessage: allows an attachment-only send (no body) with a validated path', async () => {
+  const captured = {};
+  const spawnImpl = makeFakeSpawn({ stdout: 'imessage\n', code: 0 }, captured);
+  const okFs = { statSync: () => ({ isFile: () => true }), accessSync: () => {}, constants: { R_OK: 4 } };
+
+  const result = await messagesSend.sendMessage(
+    { handle: '+15551234567', body: '', attachmentPath: '/tmp/dunbar/clip.mov' },
+    { spawnImpl, fsImpl: okFs },
+  );
+
+  assert.deepStrictEqual(result, { ok: true, via: 'imessage' });
+  // Empty body argv → the script skips the text send and only sends the file.
+  assert.deepStrictEqual(captured.args, ['-', '+15551234567', '', '/tmp/dunbar/clip.mov']);
+});
+
+test('sendMessage: a missing attachment file maps to not-found and never spawns', async () => {
+  let spawned = false;
+  const spawnImpl = () => {
+    spawned = true;
+    throw new Error('should not spawn');
+  };
+  const missingFs = {
+    statSync: () => {
+      throw new Error('ENOENT');
+    },
+    accessSync: () => {},
+    constants: { R_OK: 4 },
+  };
+
+  const result = await messagesSend.sendMessage(
+    { handle: '+15551234567', body: 'hi', attachmentPath: '/tmp/gone.jpg' },
+    { spawnImpl, fsImpl: missingFs },
+  );
+
+  assert.strictEqual(result.ok, false);
+  assert.strictEqual(result.code, 'not-found');
+  assert.match(result.error, /not found/i);
+  assert.strictEqual(spawned, false);
+});
+
+test('sendMessage: an unreadable attachment file maps to not-found', async () => {
+  const unreadableFs = {
+    statSync: () => ({ isFile: () => true }),
+    accessSync: () => {
+      throw new Error('EACCES');
+    },
+    constants: { R_OK: 4 },
+  };
+
+  const result = await messagesSend.sendMessage(
+    { handle: '+15551234567', attachmentPath: '/tmp/secret.jpg' },
+    { spawnImpl: makeFakeSpawn(), fsImpl: unreadableFs },
+  );
+
+  assert.strictEqual(result.code, 'not-found');
+  assert.match(result.error, /not readable/i);
+});
+
+test('sendMessage: a denied send flags needsAutomationPermission for the app prompt', async () => {
+  const stderr = 'execution error: Not authorized to send Apple events to Messages. (-1743)';
+  const spawnImpl = makeFakeSpawn({ stderr, code: 1 });
+
+  const result = await messagesSend.sendMessage(
+    { handle: '+15551234567', body: 'hi' },
+    { spawnImpl },
+  );
+
+  assert.strictEqual(result.ok, false);
+  assert.strictEqual(result.code, 'denied');
+  assert.strictEqual(result.needsAutomationPermission, true);
+});
+
+test('validateAttachmentPath: null for a readable regular file, message for a directory', () => {
+  const fileFs = { statSync: () => ({ isFile: () => true }), accessSync: () => {}, constants: { R_OK: 4 } };
+  const dirFs = { statSync: () => ({ isFile: () => false }), accessSync: () => {}, constants: { R_OK: 4 } };
+
+  assert.strictEqual(messagesSend.validateAttachmentPath('/tmp/ok.jpg', fileFs), null);
+  assert.match(messagesSend.validateAttachmentPath('/tmp/adir', dirFs), /not a file/i);
+});
+
+// ── Temp attachment materialization (renderer bytes → disk) ───────────────────────────────────────
+test('writeTempAttachment: writes decoded bytes under a unique dir with a sanitized name', () => {
+  const writes = [];
+  const fakeFs = {
+    mkdtempSync: (prefix) => `${prefix}XXXX`,
+    writeFileSync: (p, buf) => writes.push({ p, buf }),
+  };
+
+  const filePath = messagesSend.writeTempAttachment(
+    { base64: Buffer.from('hello bytes').toString('base64'), filename: '../weird name!.JPG' },
+    { fsImpl: fakeFs, tmpDir: '/tmp' },
+  );
+
+  assert.match(filePath, /dunbar-attach-XXXX\/weird_name_\.JPG$/);
+  assert.strictEqual(writes.length, 1);
+  assert.strictEqual(writes[0].buf.toString('utf8'), 'hello bytes');
+});
+
+test('writeTempAttachment: throws without base64 data (nothing to write)', () => {
+  assert.throws(() => messagesSend.writeTempAttachment({ filename: 'x.jpg' }, { fsImpl: {} }), /base64/i);
+});
+
+test('cleanupTempAttachment: removes the temp dir and never throws', () => {
+  const removed = [];
+  const fakeFs = { rmSync: (p, opts) => removed.push({ p, opts }) };
+
+  messagesSend.cleanupTempAttachment('/tmp/dunbar-attach-abcd/photo.jpg', { fsImpl: fakeFs });
+  // A blank path is a no-op; a throwing fs is swallowed.
+  messagesSend.cleanupTempAttachment('', { fsImpl: fakeFs });
+  messagesSend.cleanupTempAttachment('/tmp/x/y.jpg', {
+    fsImpl: {
+      rmSync: () => {
+        throw new Error('boom');
+      },
+    },
+  });
+
+  assert.strictEqual(removed.length, 1);
+  assert.strictEqual(removed[0].p, '/tmp/dunbar-attach-abcd');
+  assert.deepStrictEqual(removed[0].opts, { recursive: true, force: true });
 });

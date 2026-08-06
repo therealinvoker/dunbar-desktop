@@ -3310,20 +3310,40 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
   });
 });
 
-// TRUE background SEND through macOS Messages for the Info Assistant's "Request updated information"
-// flow (desktop Apple-Messages channel). The renderer's app-view calls this via
-// `window.__dunbarMessagesSend({ handle, body })` (installed in preload-app.js) AFTER the human has
-// confirmed the message at the Preview step. Unlike the `sms:` clipboard+open hand-off, this drives
-// Messages via AppleScript (argv-passed handle/body — never interpolated) so the message is sent with
-// no compose window and no paste; iMessage is tried first, then SMS. NOT Full-Disk-Access gated (it
-// writes, doesn't read chat.db); instead the FIRST call triggers the one-time "Dunbar wants to control
-// Messages" Automation prompt. Always resolves (never throws) with a structured result:
-// { ok:true, via } on send, or { ok:false, code, error } (code:'denied' when Automation isn't
-// authorized) so the app can fall back to the clipboard+open composer. See lib/messagesSend.js.
+// TRUE background SEND through macOS Messages for (a) the Info Assistant's "Request updated
+// information" flow and (b) the single-friend "Messages" compose sending a photo/video. The renderer's
+// app-view calls this via `window.__dunbarMessagesSend({ handle, body, attachment })` (installed in
+// preload-app.js) AFTER the human has confirmed at the Preview step. Unlike the `sms:` clipboard+open
+// hand-off, this drives Messages via AppleScript (argv-passed handle/body/path — never interpolated) so
+// the message (and any file) is sent with no compose window and no paste; iMessage is tried first, then
+// SMS. NOT Full-Disk-Access gated (it writes, doesn't read chat.db); instead the FIRST call triggers
+// the one-time "Dunbar wants to control Messages" Automation prompt. The attachment arrives from the
+// sandboxed <webview> as base64 bytes (it can't hand us a real path), so we materialize it to a private
+// temp file for `send (POSIX file …)` and delete it right after. Always resolves (never throws) with a
+// structured result: { ok:true, via } on send, or { ok:false, code, error, needsAutomationPermission? }
+// (code:'denied' when Automation isn't authorized). See lib/messagesSend.js.
 ipcMain.handle('messages-send', async (_event, params = {}) => {
   const handle = typeof params.handle === 'string' ? params.handle : '';
   const body = typeof params.body === 'string' ? params.body : '';
-  return messagesSend.sendMessage({ handle, body });
+  const attachment =
+    params.attachment && typeof params.attachment === 'object' ? params.attachment : null;
+  // A caller may hand a real path directly (native), but the desktop <webview> can only send bytes.
+  let attachmentPath = typeof params.attachmentPath === 'string' ? params.attachmentPath : '';
+  let tempPath = '';
+  try {
+    if (!attachmentPath && attachment && typeof attachment.base64 === 'string' && attachment.base64) {
+      tempPath = messagesSend.writeTempAttachment({
+        base64: attachment.base64,
+        filename: attachment.filename,
+      });
+      attachmentPath = tempPath;
+    }
+    return await messagesSend.sendMessage({ handle, body, attachmentPath });
+  } catch (err) {
+    return { ok: false, code: 'failed', error: err && err.message ? err.message : String(err) };
+  } finally {
+    if (tempPath) messagesSend.cleanupTempAttachment(tempPath);
+  }
 });
 
 // Shared-circle relay fetch, run in MAIN (plain Node, system trust store) on behalf of the embedded

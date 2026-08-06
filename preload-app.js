@@ -123,24 +123,32 @@ globalThis.__dunbarMessages = {
   },
 };
 
-// ── Messages background-SEND bridge (Info Assistant "Request updated information") ─────────────────
-// The app's desktop Apple-Messages request-info path calls this AFTER the human confirms the message at
-// the Preview step, to SEND the composed message (carrying the private friend-update link) through
-// macOS Messages with NO compose window and NO paste — a true background send, unlike the `sms:`
-// clipboard+open hand-off. Async (ipcRenderer.invoke, NOT sendSync) so the AppleScript send (which on
-// its FIRST call shows the one-time "Dunbar wants to control Messages" Automation prompt) can never
-// block the sql.js IPC channel. Main runs the send via osascript (argv-passed handle/body, never
-// interpolated) and always resolves (never rejects) with { ok:true, via } or { ok:false, code, error };
-// the app's `sendDesktopMessage` maps a not-ok result to its clipboard+open fallback. Absent off-desktop
-// so the app-side wrapper degrades to `{ ok:false, code:'unsupported' }`.
+// ── Messages background-SEND bridge (Info Assistant + single-friend photo/video compose) ───────────
+// The app calls this AFTER the human confirms the message at the Preview step, to SEND the composed
+// message — and, for the single-friend "Messages" compose, an optional photo/video — through macOS
+// Messages with NO compose window and NO paste, a true background send unlike the `sms:` clipboard+open
+// hand-off. Async (ipcRenderer.invoke, NOT sendSync) so the AppleScript send (which on its FIRST call
+// shows the one-time "Dunbar wants to control Messages" Automation prompt) can never block the sql.js
+// IPC channel. The attachment is passed as base64 bytes (`{ base64, filename, mimeType }`) because the
+// sandboxed <webview> can't hand main a real file path; main materializes it to a temp file, sends, and
+// cleans it up. Main always resolves (never rejects) with { ok:true, via } or { ok:false, code, error,
+// needsAutomationPermission? }; the app's `sendDesktopMessage` maps a not-ok result to an honest,
+// actionable message. Absent off-desktop so the app-side wrapper degrades to `{ ok:false,
+// code:'unsupported' }`.
 globalThis.__dunbarMessagesSend = function messagesSend(params) {
-  const { handle, body } = params || {};
+  const { handle, body, attachment } = params || {};
   try {
-    return ipcRenderer.invoke('messages-send', { handle, body });
+    return ipcRenderer.invoke('messages-send', { handle, body, attachment });
   } catch (err) {
     return Promise.resolve({ ok: false, code: 'failed', error: String(err) });
   }
 };
+
+// Capability marker: this desktop build's Messages bridge can carry a file attachment (not just a
+// body). The app reads it (alongside the bridge function) to decide whether to OFFER the text-channel
+// attach control on desktop web — an OLDER build that only forwarded { handle, body } won't set this,
+// so the app keeps the attach control hidden rather than faking a capability that would drop the file.
+globalThis.__dunbarMessagesCanAttach = true;
 
 // ── Shared-circle relay fetch bridge ─────────────────────────────────────────────────────────────
 // The app's shared-circle relay client (dunbar-app/src/lib/shared-circles/relay-client.ts) makes
