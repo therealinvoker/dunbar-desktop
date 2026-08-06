@@ -277,20 +277,57 @@ test('digest probe: a schema migration invalidates even though it changes no row
   assert.strictEqual(afterMigration, null);
 });
 
-test('digest probe: hydrating a whole new database from peer bytes invalidates (the handle is replaced)', async () => {
+test('digest probe: hydrating from peer bytes re-prices the cache instead of leaving it empty', async () => {
+  // THE BUG THAT MADE THE PROBE USELESS IN PRODUCTION. Every paired pass ends with the phone pushing its
+  // DB here, and a hydrate replaces the handle — so the cache `/sync-snapshot.json` had filled seconds
+  // earlier was destroyed within the same pass, every pass. The device log showed the cycle verbatim:
+  // snapshot served → `/sync-push` → hydrating → next probe `digest: null` → another 17.7MB transfer,
+  // with the phone's gate ARMED the whole time and nothing to match against. The pre-hydrate digest must
+  // still NOT survive (the handle really did change), but the probe has to have a fresh answer.
   await freshDb();
   seedEverySyncedTable();
   appdb.readSnapshotJson();
   const cachedBefore = JSON.parse(appdb.readSnapshotDigestJson()).digest;
 
-  // A fresh sql.js handle restarts total_changes() at 0, so without the generation counter the stamp
-  // could coincide across a full-database swap and the pre-hydrate digest could survive it.
   appdb.hydrateFromBytes(appdb.exportBytes());
 
   const cachedAfter = JSON.parse(appdb.readSnapshotDigestJson()).digest;
 
   assert.ok(cachedBefore);
-  assert.strictEqual(cachedAfter, null);
+  assert.ok(cachedAfter, 'a hydrate must leave the probe able to answer, not force another full transfer');
+  assert.strictEqual(cachedAfter, snapshotDigest(appdb.readSnapshotJson()));
+});
+
+test('digest probe: the digest served after a hydrate is the one the NEXT snapshot body would hash to', async () => {
+  // The round trip the phone actually performs: probe, then (on a miss) pull, and compare. Whatever the
+  // probe vouches for has to be exactly what a `/sync-snapshot.json` fetch would produce for the same
+  // state, or the phone can never get a hit no matter how correct its own gate is.
+  await freshDb();
+  seedEverySyncedTable();
+  appdb.readSnapshotJson();
+  appdb.hydrateFromBytes(appdb.exportBytes());
+
+  const probed = JSON.parse(appdb.readSnapshotDigestJson());
+  const pulled = appdb.readSnapshotJson();
+
+  assert.strictEqual(probed.digest, snapshotDigest(pulled));
+  assert.strictEqual(probed.dv, appdb.SNAPSHOT_DIGEST_VERSION);
+});
+
+test('digest probe: a desktop write after the hydrate still invalidates (no stale vouching)', async () => {
+  // The refill must not become a way to vouch for a state the DB has since left — the iMessage importer
+  // and the app view both write between passes, and each of those genuinely changes the body.
+  await freshDb();
+  seedEverySyncedTable();
+  appdb.readSnapshotJson();
+  appdb.hydrateFromBytes(appdb.exportBytes());
+
+  const afterHydrate = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+  appdb.handle({ op: 'run', sql: "UPDATE people SET note = 'imported' WHERE id = 'p1'" });
+  const afterWrite = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+
+  assert.ok(afterHydrate);
+  assert.strictEqual(afterWrite, null);
 });
 
 test('digest probe: a re-serve after a mutation re-arms the cache with the NEW digest', async () => {
@@ -361,6 +398,33 @@ test('digest probe: on a real ~17MB phone snapshot, an unchanged database is vou
   assert.ok(body.length > 1_000_000, `expected a multi-MB real snapshot, got ${body.length} chars`);
   assert.strictEqual(vouched, snapshotDigest(body));
   assert.strictEqual(afterEdit, null);
+});
+
+test('digest probe: a real 17MB snapshot survives the push round trip with the SAME digest', async (t) => {
+  // The property the whole optimisation rests on, at production size. A paired pass ends with the phone
+  // pushing its DB back, so the digest the phone memoised (of the body it just pulled) is only useful if
+  // the desktop still vouches for that exact string AFTER hydrating those bytes. It does: `SELECT *`
+  // returns rowid order and a sql.js export/import preserves rowids, so an unchanged database re-serialises
+  // to identical bytes. That is what turns the refill above into a hit on the very NEXT pass rather than
+  // the one after it — and if it ever stopped holding, the phone would silently full-pull forever again.
+  const backup = findPhoneBackup();
+  if (!backup) {
+    t.skip('no local phone-*.sqlite backup to test against');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-digest-roundtrip-'));
+  const file = path.join(dir, 'dunbar.db');
+  fs.copyFileSync(backup, file);
+  await appdb.initAppDb(file);
+
+  const served = snapshotDigest(appdb.readSnapshotJson());
+  appdb.hydrateFromBytes(appdb.exportBytes());
+  const afterPush = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+  appdb.hydrateFromBytes(appdb.exportBytes());
+  const afterSecondPush = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+
+  assert.strictEqual(afterPush, served, 'the phone offers the digest of the body it pulled — it must match');
+  assert.strictEqual(afterSecondPush, served, 'and stay matched, or the steady state would last one pass');
 });
 
 test('digest probe: answering a probe on a real snapshot is orders of magnitude cheaper than serialising one', async (t) => {
