@@ -25,6 +25,28 @@ test('names the job that moved the gate, and the comparison that withheld the pr
   assert.match(result.line, /moved by: backfillContactThumbnails:2/);
 });
 
+test('calls out a dead total_changes() when no suppressed rows were ever counted', () => {
+  // `rows=0` after a pass that applied a ~24k-row snapshot means SQLite's row counter isn't reaching the
+  // phone's store — which disables the async-delivery credit AND the watermark reseat at once. That is a
+  // different fix from either of them, so the log has to say it rather than leave it to be inferred.
+  const result = noteSyncDebug(`${CULPRIT}; rows=0`, { now: 1000 });
+
+  assert.match(result.line, /suppressed rows counted so far: 0 — total_changes\(\) is NOT reaching the store/);
+});
+
+test('reports a healthy suppressed-row count without the warning', () => {
+  const result = noteSyncDebug(`${CULPRIT}; rows=24202`, { now: 1000 });
+
+  assert.match(result.line, /suppressed rows counted so far: 24202/);
+  assert.doesNotMatch(result.line, /NOT reaching the store/);
+});
+
+test('says nothing about suppressed rows when an older bundle omits the field', () => {
+  const result = noteSyncDebug(CULPRIT, { now: 1000 });
+
+  assert.doesNotMatch(result.line, /suppressed rows/);
+});
+
 test('reports a clean, armed pass so a good result is visible too', () => {
   const result = noteSyncDebug(CLEAN, { now: 1000 });
 
