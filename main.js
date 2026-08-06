@@ -53,6 +53,7 @@ const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
 const mdns = require('./lib/mdnsAdvertise');
+const syncPort = require('./lib/syncPort');
 const { initDesktopNudges } = require('./lib/notifications');
 const { initSelfUpdatePoll, buildHandleIndex, resolvePersonId } = require('./lib/selfUpdatePoll');
 const callHistory = require('./lib/callHistory');
@@ -534,9 +535,11 @@ let reusableSyncServer = null;
 // The live Bonjour/mDNS advertisement paired with the ALWAYS-ON reusable sync server. Kept SEPARATE
 // from `syncAdvertisement` (single-use mirror) so tearing down a mirror advert never stops the
 // reusable one, and so a paired phone's call-home can rediscover this Mac's REAL address + the
-// reusable server's ACTUAL (ephemeral) bound port after any desktop restart. Best-effort (see
+// reusable server's ACTUAL bound port after any desktop restart. Held through an advertiser that keys
+// the live registration on that port, so an advert can never outlive the port it names (a stale advert
+// is worse than none: the phone resolves it and dials a dead socket). Best-effort (see
 // lib/mdnsAdvertise): a publish failure never blocks the server. Torn down with the reusable server.
-let reusableSyncAdvertisement = null;
+const reusableSyncAdvertiser = mdns.createSyncAdvertiser();
 // The stable session token baked into the reusable QR, persisted under userData so reopening the panel
 // (and app restarts) reuse the SAME token rather than minting a fresh one each time. Read/created
 // lazily on first use — reading/writing our OWN userData file needs no macOS permission (no TCC "App
@@ -593,36 +596,23 @@ function getReusableSyncToken() {
  * `last_known_port` valid after a restart: without it every launch minted a fresh ephemeral port, so the
  * phone's fast path always hit a dead port and had to rely solely on mDNS to rediscover the Mac (and
  * silently no-op'd when mDNS didn't resolve). Read lazily; a missing/malformed file just means "bind
- * fresh and record it". Permission-free: only ever reads/writes Dunbar's own userData directory.
+ * fresh and record it". Permission-free: only ever reads/writes Dunbar's own userData directory. The
+ * read/write/validate rules live in lib/syncPort.js so they're unit-testable without Electron.
  */
 function readPreferredSyncPort() {
-  try {
-    const saved = parseInt(fs.readFileSync(path.join(app.getPath('userData'), 'sync-server-port'), 'utf8').trim(), 10);
-    if (Number.isInteger(saved) && saved > 0) return saved;
-  } catch {
-    // no saved port yet (first run) or unreadable/malformed — bind fresh and record it below
-  }
-  return undefined;
+  return syncPort.readPreferredSyncPort(app.getPath('userData'));
 }
 
 /**
- * Persist the reusable sync server's ACTUAL bound port so the next launch prefers it. Best-effort.
- * Logged whenever it changes: a rewrite means the port a paired phone has stored is now stale, so this
- * line is the breadcrumb that explains a later "phone can't reach the Mac" report.
+ * Persist the reusable sync server's ACTUAL bound port so the next launch prefers it. Best-effort, and
+ * called on EVERY successful bind rather than only on a change: skipping the write when the port
+ * matched left a first run (or a run after a failed write) with no file at all, which is precisely how
+ * a pairing loses its port. The log line is the breadcrumb that explains a later "phone can't reach the
+ * Mac" report, so a genuine move says so in those terms.
  */
 function writePreferredSyncPort(port, previousPort) {
-  if (!Number.isInteger(port) || port <= 0) return;
-  try {
-    fs.writeFileSync(path.join(app.getPath('userData'), 'sync-server-port'), String(port), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    console.log(
-      `[sync] persisted sync port ${previousPort ? `${previousPort} → ${port}` : `${port} (first run / no previous port)`} at userData/sync-server-port`,
-    );
-  } catch {
-    // couldn't persist (harmless) — we may re-pick a port next launch, and mDNS still bridges the gap
-  }
+  if (!syncPort.writePreferredSyncPort(app.getPath('userData'), port)) return;
+  console.log(syncPort.describePersistedSyncPort(port, previousPort));
 }
 
 /** Tear down the reusable Sync-devices server + its mDNS advertisement (idempotent; called on quit). */
@@ -693,9 +683,10 @@ async function ensureReusableSyncServer() {
       port: preferredPort,
       reusable: true,
     });
-    // Persist the ACTUAL bound port (only when it changed) so the NEXT launch prefers the same one —
-    // e.g. first run, or after an EADDRINUSE fallback minted a fresh ephemeral port.
-    if (reusableSyncServer.port !== preferredPort) writePreferredSyncPort(reusableSyncServer.port, preferredPort);
+    // Persist the ACTUAL bound port so the NEXT launch prefers the same one — on EVERY bind, not only
+    // on a change: the old "skip when unchanged" guard meant a first run whose write failed, or a file
+    // deleted underneath us, never got a second chance to record the port a phone is already paired to.
+    writePreferredSyncPort(reusableSyncServer.port, preferredPort);
     console.log(
       `[sync] reusable sync server listening on ${reusableSyncServer.host || '(no-lan)'}:${reusableSyncServer.port} token=${tokenTag(reusableSyncServer.token)}`,
     );
@@ -1006,14 +997,7 @@ function startSyncAdvertisement(started) {
 
 /** Stop the reusable server's mDNS advertisement (idempotent, best-effort). */
 function stopReusableSyncAdvertisement() {
-  if (reusableSyncAdvertisement) {
-    try {
-      reusableSyncAdvertisement.stop();
-    } catch {
-      // advertiser already torn down / never published
-    }
-    reusableSyncAdvertisement = null;
-  }
+  reusableSyncAdvertiser.stop();
 }
 
 /**
@@ -1027,19 +1011,19 @@ function stopReusableSyncAdvertisement() {
  * Best-effort; a publish failure is logged and never blocks the server.
  */
 function startReusableSyncAdvertisement(started) {
-  stopReusableSyncAdvertisement();
-  reusableSyncAdvertisement = mdns.advertiseSyncService({ port: started.port, token: started.token });
-  if (reusableSyncAdvertisement && reusableSyncAdvertisement.error) {
-    console.warn(
-      '[sync] reusable mDNS advertising unavailable; QR/deep-link only:',
-      reusableSyncAdvertisement.error.message,
-    );
+  // Keyed on the ACTUAL bound port: if the server ever re-binds elsewhere, this re-publishes so the
+  // advert can never point the phone at a port nothing is listening on. Unchanged coords are a no-op,
+  // so re-driving it on every bind doesn't churn the system responder.
+  const { handle, changed } = reusableSyncAdvertiser.ensure({ port: started.port, token: started.token });
+  if (!changed) return;
+  if (handle && handle.error) {
+    console.warn('[sync] reusable mDNS advertising unavailable; QR/deep-link only:', handle.error.message);
     return;
   }
   // This log line is the ONLY signal the user has that a paired phone can still find this Mac after a
   // port move, so it must reflect a REAL registration with the system responder — never a library's
   // optimistic internal state (see lib/mdnsAdvertise). An unconfirmed advert warns loudly instead.
-  reusableSyncAdvertisement.whenRegistered.then(({ ok, transport, detail }) => {
+  handle.whenRegistered.then(({ ok, transport, detail }) => {
     if (ok) {
       console.log(
         `[sync] reusable mDNS advertised _dunbarsync._tcp on port ${started.port} via ${transport} (registration CONFIRMED)`,

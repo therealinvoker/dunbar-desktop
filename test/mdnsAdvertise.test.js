@@ -19,6 +19,7 @@ const {
   buildAdvertiseConfig,
   buildDnsSdArgs,
   advertiseSyncService,
+  createSyncAdvertiser,
 } = require('../lib/mdnsAdvertise');
 
 /**
@@ -289,4 +290,103 @@ test('advertiseSyncService is a no-op without a port (nothing to advertise)', as
   assert.equal(result.ok, false);
   assert.equal(result.transport, 'none');
   assert.doesNotThrow(() => handle.stop());
+});
+
+// ── THE ADVERT MUST NAME THE PORT THAT IS ACTUALLY BOUND ─────────────────────────────────────────────
+//
+// A stale advert is worse than no advert: the phone's discovery resolves it, dials a dead socket, and
+// reports "Couldn't reach your Mac" while a healthy server listens on a different port.
+
+/** A recording stand-in for `advertiseSyncService` — captures the coords it was asked to publish. */
+function recordingAdvertiser() {
+  const published = [];
+  const advertiseFn = ({ port, token, name }) => {
+    const handle = { port, token, name, stopped: false, stop: () => { handle.stopped = true; } };
+    published.push(handle);
+    return handle;
+  };
+  return { published, advertiseFn };
+}
+
+test('createSyncAdvertiser publishes the port the server actually bound', () => {
+  const { published, advertiseFn } = recordingAdvertiser();
+  const advertiser = createSyncAdvertiser({ advertiseFn });
+
+  const { changed } = advertiser.ensure({ port: 55432, token: 'tok' });
+
+  assert.equal(changed, true);
+  assert.equal(advertiser.advertisedPort, 55432);
+  assert.deepEqual(published.map((p) => p.port), [55432]);
+  assert.equal(published[0].token, 'tok');
+});
+
+test('createSyncAdvertiser re-advertises when the bound port MOVES, retracting the stale record', () => {
+  // The EADDRINUSE fallback path: the server came up somewhere else, so the record on the wire has to
+  // follow it or it actively misleads the phone.
+  const { published, advertiseFn } = recordingAdvertiser();
+  const advertiser = createSyncAdvertiser({ advertiseFn });
+
+  advertiser.ensure({ port: 62348, token: 'tok' });
+  const { changed } = advertiser.ensure({ port: 55432, token: 'tok' });
+
+  assert.equal(changed, true);
+  assert.equal(advertiser.advertisedPort, 55432);
+  assert.deepEqual(published.map((p) => p.port), [62348, 55432]);
+  assert.equal(published[0].stopped, true, 'the advert for the old port must be retracted');
+  assert.equal(published[1].stopped, false);
+});
+
+test('createSyncAdvertiser is a no-op for unchanged coords (no responder churn)', () => {
+  // Re-registering on every bind would blank the service off the network between retractions, so the
+  // caller can drive this unconditionally only if an unchanged call does nothing.
+  const { published, advertiseFn } = recordingAdvertiser();
+  const advertiser = createSyncAdvertiser({ advertiseFn });
+
+  advertiser.ensure({ port: 55432, token: 'tok' });
+  const { changed } = advertiser.ensure({ port: 55432, token: 'tok' });
+
+  assert.equal(changed, false);
+  assert.equal(published.length, 1);
+  assert.equal(published[0].stopped, false);
+});
+
+test('createSyncAdvertiser re-advertises when the TOKEN rotates on the same port', () => {
+  // The phone only accepts an advert whose TXT token matches the one it stored at pairing, so a token
+  // change has to reach the wire too.
+  const { published, advertiseFn } = recordingAdvertiser();
+  const advertiser = createSyncAdvertiser({ advertiseFn });
+
+  advertiser.ensure({ port: 55432, token: 'old' });
+  advertiser.ensure({ port: 55432, token: 'new' });
+
+  assert.deepEqual(published.map((p) => p.token), ['old', 'new']);
+  assert.equal(published[0].stopped, true);
+});
+
+test('createSyncAdvertiser stop() retracts the advert and is idempotent', () => {
+  const { published, advertiseFn } = recordingAdvertiser();
+  const advertiser = createSyncAdvertiser({ advertiseFn });
+
+  advertiser.ensure({ port: 55432, token: 'tok' });
+  advertiser.stop();
+  advertiser.stop();
+
+  assert.equal(published[0].stopped, true);
+  assert.equal(advertiser.advertisedPort, 0);
+  assert.equal(advertiser.handle, null);
+});
+
+test('createSyncAdvertiser survives a stop() that throws (mDNS never takes the server down)', () => {
+  const advertiser = createSyncAdvertiser({
+    advertiseFn: () => ({
+      stop: () => {
+        throw new Error('responder already gone');
+      },
+    }),
+  });
+
+  advertiser.ensure({ port: 55432, token: 'tok' });
+
+  assert.doesNotThrow(() => advertiser.stop());
+  assert.equal(advertiser.advertisedPort, 0);
 });

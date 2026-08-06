@@ -1038,3 +1038,123 @@ test('records the identity even on a request it goes on to reject (403)', async 
   srv.stop();
   await srv.done;
 });
+
+// ── STABLE PORT SELECTION ────────────────────────────────────────────────────────────────────────────
+//
+// A paired phone dials the port it stored at pairing. Every one of these tests exists because of a live
+// incident in which that port moved out from under a phone and sync went dark until a manual re-pair.
+
+test('a persisted port is re-bound exactly, so a paired phone survives a restart', async () => {
+  // "Restart" the server twice on the SAME persisted port: the phone's stored coords stay valid only if
+  // the second bind lands on the identical port rather than minting a fresh ephemeral one.
+  const first = await startFullDbServer({ getBytes: () => Buffer.from('x'), token: 'tok', hosts: [] });
+  const persisted = first.port;
+  first.stop();
+  await first.done;
+
+  const second = await startFullDbServer({
+    getBytes: () => Buffer.from('x'),
+    token: 'tok',
+    hosts: [],
+    port: persisted,
+  });
+
+  assert.equal(second.port, persisted);
+  assert.equal(second.displacedPort, null);
+
+  second.stop();
+  await second.done;
+});
+
+test('a BUSY preferred port is retried, not surrendered, when the holder lets go', async () => {
+  // THE incident: a relaunch overlapped its own outgoing instance by a few seconds, the first EADDRINUSE
+  // was treated as final, and the pairing lost its port permanently. The port must be waited out.
+  const squatter = await startFullDbServer({ getBytes: () => Buffer.from('x'), token: 'squat', hosts: [] });
+  const contested = squatter.port;
+  // Release it mid-retry, exactly like an outgoing instance finishing its shutdown.
+  setTimeout(() => squatter.stop(), 120);
+
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('x'),
+    token: 'tok',
+    hosts: [],
+    port: contested,
+    portRetries: 20,
+    portRetryDelayMs: 25,
+  });
+
+  assert.equal(srv.port, contested);
+  assert.equal(srv.displacedPort, null);
+
+  srv.stop();
+  await srv.done;
+  await squatter.done;
+});
+
+test('a DURABLY taken port falls back, warns naming both ports, and reports the displaced one', async () => {
+  // When the port really is gone the fallback is correct — but it must be LOUD and it must tell the
+  // caller what to re-persist and re-advertise, or the move is invisible until the user reports it.
+  const squatter = await startFullDbServer({ getBytes: () => Buffer.from('x'), token: 'squat', hosts: [] });
+  const contested = squatter.port;
+
+  let srv;
+  const output = await withCapturedConsole(async () => {
+    srv = await startFullDbServer({
+      getBytes: () => Buffer.from('x'),
+      token: 'tok',
+      hosts: [],
+      port: contested,
+      portRetries: 1,
+      portRetryDelayMs: 5,
+    });
+  });
+
+  assert.notEqual(srv.port, contested);
+  assert.equal(srv.displacedPort, contested);
+  assert.match(output, /PORT MOVED/);
+  assert.match(output, new RegExp(String(contested)));
+  assert.match(output, new RegExp(String(srv.port)));
+  // Named for the reader who has to act on it: the existing pairing is what breaks.
+  assert.match(output, /EXISTING PAIRING/);
+  // The retry is visible too, so "it gave up instantly" is never a guess.
+  assert.match(output, /retrying in 5ms/);
+
+  srv.stop();
+  await srv.done;
+  squatter.stop();
+  await squatter.done;
+});
+
+test('the PORT MOVED warning fires exactly ONCE, not once per bind attempt', async () => {
+  // `listen()`'s callback stays registered across a failed attempt, so the retry+fallback path used to
+  // stack handlers and run the whole listen sequence twice — the live log carries the duplicate warning.
+  const squatter = await startFullDbServer({ getBytes: () => Buffer.from('x'), token: 'squat', hosts: [] });
+
+  let srv;
+  const output = await withCapturedConsole(async () => {
+    srv = await startFullDbServer({
+      getBytes: () => Buffer.from('x'),
+      token: 'tok',
+      hosts: [],
+      port: squatter.port,
+      portRetries: 2,
+      portRetryDelayMs: 5,
+    });
+  });
+
+  assert.equal(output.match(/PORT MOVED/g).length, 1);
+
+  srv.stop();
+  await srv.done;
+  squatter.stop();
+  await squatter.done;
+});
+
+test('a non-EADDRINUSE listen failure still rejects instead of silently moving the port', async () => {
+  // The retry/fallback budget must not swallow real errors — a port we cannot bind for a reason OTHER
+  // than "someone else has it" is a bug to surface, not a reason to hand the phone new coords.
+  await assert.rejects(
+    startFullDbServer({ getBytes: () => Buffer.from('x'), token: 'tok', hosts: [], port: 70000 }),
+    (err) => err && err.code !== 'EADDRINUSE',
+  );
+});
