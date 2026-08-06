@@ -266,6 +266,11 @@ const els = {
   assistantTextback: document.getElementById('assistant-textback'),
   assistantTextbackSummary: document.getElementById('assistant-textback-summary'),
   assistantTextbackList: document.getElementById('assistant-textback-list'),
+  // "Updated friends": the running list of friends who responded + had their details saved (accepted).
+  assistantUpdatedFriends: document.getElementById('assistant-updated-friends'),
+  assistantUpdatedFriendsToggle: document.getElementById('assistant-updated-friends-toggle'),
+  assistantUpdatedFriendsCount: document.getElementById('assistant-updated-friends-count'),
+  assistantUpdatedFriendsList: document.getElementById('assistant-updated-friends-list'),
   assistantNavtab: document.querySelector('.navtab[data-view="assistant"]'),
 };
 
@@ -2614,6 +2619,23 @@ function setAssistantSettingsOpen(open) {
   }
 }
 
+// Set once a review has surfaced something to review THIS SESSION, so the auto-collapse below fires only
+// ONCE — a manual re-expand via the gear then sticks for the rest of the session.
+let assistantSettingsCollapsedForReview = false;
+
+/**
+ * Minimize the settings accordion the first time a review is RUN this session (a sweep that surfaces
+ * pending suggested-updates). This is the review-flow counterpart of the Discover run's collapse: once
+ * there's something to review, fold the setup away so the review list + Discover take focus. Reuses the
+ * existing setAssistantSettingsOpen path (+ its persistence) and is fully reversible via the gear; the
+ * once-per-session guard keeps a re-expand from being stomped by a later sweep.
+ */
+function collapseAssistantSettingsForReview() {
+  if (assistantSettingsCollapsedForReview) return;
+  assistantSettingsCollapsedForReview = true;
+  setAssistantSettingsOpen(false);
+}
+
 /**
  * Master paint for the job snapshot: toggles the idle explainer vs the progress bar vs the review
  * list, and keeps the Discover button in step. Called from the progress subscription AND on view open
@@ -3548,6 +3570,9 @@ function applyInfoReviewProposals(proposals) {
     return;
   }
   renderInfoTextbackProposals(decision.pending);
+  // A review has now been RUN and surfaced something to review → minimize the settings accordion (once
+  // per session) so the review list + Discover take focus. Reversible via the gear.
+  collapseAssistantSettingsForReview();
   if (!decision.show) return;
   showToast({
     kind: 'success',
@@ -3745,6 +3770,9 @@ async function acceptInfoTextback(proposal, itemEl) {
     return;
   }
   rememberTextbackHandled(proposal);
+  // The friend responded AND their details were saved → record them for the "updated friends" list.
+  recordUpdatedFriend(proposal);
+  renderUpdatedFriends();
   removeTextbackItem(itemEl);
   showToast({
     key: 'assistant',
@@ -3757,6 +3785,137 @@ async function acceptInfoTextback(proposal, itemEl) {
 function dismissInfoTextback(proposal, itemEl) {
   rememberTextbackHandled(proposal);
   removeTextbackItem(itemEl);
+}
+
+// ── "Updated friends" (WS-F follow-on): friends who RESPONDED and had their details SAVED ────────────
+// The "updated friends" link surfaces a running history of accepted suggested-updates — friends who
+// texted/shared an answer that the user then accepted through the review flow (acceptInfoTextback →
+// info-textback-apply). Persisted in the STABLE chrome-origin localStorage (durable here, same store as
+// the dismissed set). We keep it minimal + privacy-preserving: personId, display name, the FIELD KEYS
+// that changed, and a timestamp — never the values (the list mirrors the review rows: name + which
+// field(s), newest first). This captures the chrome-side row Accept; a per-field accept done inside the
+// friend card (app view) applies through main directly and is not mirrored here (see report/follow-up).
+const UPDATED_FRIENDS_KEY = 'dunbar.updatedFriends';
+const UPDATED_FRIENDS_MAX = 50;
+
+/** The stored updated-friends entries (array; newest-first order is applied at render time). */
+function loadUpdatedFriends() {
+  try {
+    const raw = window.localStorage.getItem(UPDATED_FRIENDS_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Persist the updated-friends list (best-effort), capped to the most recent UPDATED_FRIENDS_MAX. */
+function saveUpdatedFriends(list) {
+  try {
+    window.localStorage.setItem(UPDATED_FRIENDS_KEY, JSON.stringify((list || []).slice(0, UPDATED_FRIENDS_MAX)));
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Record an ACCEPTED proposal as an "updated friend" (prepended, newest-first). Stores only the
+ *  friend's identity/name + which FIELD KEYS changed + a timestamp — never the extracted values. */
+function recordUpdatedFriend(proposal) {
+  if (!proposal) return;
+  const entry = {
+    personId: proposal.personId || null,
+    name: window.DunbarInfoReview.displayName(proposal),
+    fields: Array.isArray(proposal.fields) ? [...proposal.fields] : [],
+    at: Date.now(),
+  };
+  saveUpdatedFriends([entry, ...loadUpdatedFriends()]);
+}
+
+/** A friendly relative time for an updated-friend row ("Just now", "3 hours ago", else a date). */
+function formatUpdatedFriendWhen(at) {
+  const ts = Number(at) || 0;
+  if (!ts) return '';
+  const diff = Date.now() - ts;
+  const minute = 60000;
+  const hour = 3600000;
+  const day = 86400000;
+  if (diff < minute) return 'Just now';
+  if (diff < hour) { const m = Math.floor(diff / minute); return `${m} minute${m === 1 ? '' : 's'} ago`; }
+  if (diff < day) { const h = Math.floor(diff / hour); return `${h} hour${h === 1 ? '' : 's'} ago`; }
+  if (diff < 7 * day) { const d = Math.floor(diff / day); return `${d} day${d === 1 ? '' : 's'} ago`; }
+  try {
+    return new Date(ts).toLocaleDateString();
+  } catch {
+    return '';
+  }
+}
+
+/** Build ONE updated-friend row: avatar + "<Name> updated their <field(s)>." + a relative time. Reuses
+ *  the review row shell (.assistant-textback-item family) so the two lists read as one family. */
+function buildUpdatedFriendItem(entry) {
+  const item = document.createElement('div');
+  item.className = 'assistant-textback-item assistant-updated-friend-item';
+  const label = window.DunbarInfoReview.displayName(entry);
+  const personId = (entry && entry.personId) || null;
+  item.setAttribute('role', 'group');
+  item.setAttribute('aria-label', window.DunbarInfoReview.updatedFriendLine(entry));
+  item.append(buildContactAvatar({ personId }, label));
+
+  const body = document.createElement('div');
+  body.className = 'assistant-textback-body';
+  const primary = document.createElement('p');
+  primary.className = 'assistant-textback-primary';
+  const name = document.createElement('span');
+  name.className = 'assistant-textback-name';
+  name.textContent = label;
+  const phrase = window.DunbarInfoReview.fieldsPhrase(entry);
+  primary.append(name, document.createTextNode(phrase ? ` updated their ${phrase}.` : ' updated their details.'));
+  body.append(primary);
+
+  const when = formatUpdatedFriendWhen(entry && entry.at);
+  if (when) {
+    const meta = document.createElement('p');
+    meta.className = 'assistant-textback-value assistant-updated-friend-when';
+    meta.textContent = when;
+    body.append(meta);
+  }
+  item.append(body);
+  return item;
+}
+
+/** Paint the "updated friends" section from the persisted history (newest-first). Hidden until there is
+ *  at least one accepted update; the list stays collapsed until the "updated friends" link expands it. */
+function renderUpdatedFriends() {
+  const section = els.assistantUpdatedFriends;
+  const listEl = els.assistantUpdatedFriendsList;
+  if (!section || !listEl) return;
+  const entries = window.DunbarInfoReview.sortUpdatedFriendsNewestFirst(loadUpdatedFriends());
+  if (!entries.length) {
+    section.hidden = true;
+    listEl.replaceChildren();
+    return;
+  }
+  section.hidden = false;
+  listEl.replaceChildren(...entries.map(buildUpdatedFriendItem));
+  const summary = window.DunbarInfoReview.updatedFriendsSummary(entries);
+  if (els.assistantUpdatedFriendsCount) els.assistantUpdatedFriendsCount.textContent = summary;
+  if (els.assistantUpdatedFriendsToggle) {
+    els.assistantUpdatedFriendsToggle.setAttribute(
+      'aria-label',
+      `updated friends — show ${summary} who responded and updated their details`,
+    );
+  }
+}
+
+/** Expand/collapse the updated-friends list from the "updated friends" link (aria-expanded in step). */
+function toggleUpdatedFriends() {
+  const listEl = els.assistantUpdatedFriendsList;
+  if (!listEl) return;
+  const willOpen = listEl.hidden;
+  listEl.hidden = !willOpen;
+  if (els.assistantUpdatedFriendsToggle) {
+    els.assistantUpdatedFriendsToggle.setAttribute('aria-expanded', String(willOpen));
+  }
 }
 
 const IMPORT_TOAST_KEY = 'import';
@@ -4769,6 +4928,8 @@ renderSectionFromCache();
     // Surface any texted-back answers on the SAME view-open cadence as the prereq re-probe (no new
     // timer). It self-gates on Path-2 capabilities.
     runInfoTextbackSweep('assistant-open');
+    // Paint the "updated friends" history (accepted suggested-updates) from durable storage.
+    renderUpdatedFriends();
   }
   function closeAssistant() {
     if (!els.assistantView) return;
@@ -4801,6 +4962,11 @@ renderSectionFromCache();
       const isOpen = els.assistantSettingsBody ? !els.assistantSettingsBody.hidden : true;
       setAssistantSettingsOpen(!isOpen);
     });
+  }
+
+  // "Updated friends" link: expand/collapse the list of friends who responded + updated their details.
+  if (els.assistantUpdatedFriendsToggle) {
+    els.assistantUpdatedFriendsToggle.addEventListener('click', toggleUpdatedFriends);
   }
 
   // Discover (WS-E): start the background scan/extract/guard job in main and show progress + review.

@@ -18,6 +18,9 @@ const {
   proposalsKey,
   reviewToastCopy,
   computeReviewToast,
+  updatedFriendLine,
+  updatedFriendsSummary,
+  sortUpdatedFriendsNewestFirst,
 } = require('../renderer/infoReview');
 const { proposalFieldSignatures } = require('../lib/infoHandledSignature');
 
@@ -158,6 +161,47 @@ test('computeReviewToast shows when proposals are pending', () => {
   assert.equal(decision.cleared, false);
   assert.equal(decision.pending.length, 1);
   assert.equal(decision.title, 'Address update from Sam');
+});
+
+test('updatedFriendLine: name + which field(s) they updated (no values)', () => {
+  const one = updatedFriendLine(proposal({ name: 'Sam' }));
+  assert.equal(one, 'Sam updated their address');
+
+  const many = updatedFriendLine(
+    proposal({
+      name: 'Sam',
+      fields: ['mailing_address', 'birthday'],
+      answers: { mailing_address: '1 New Rd', birthday: { month: 3, day: 4 } },
+    }),
+  );
+  assert.equal(many, 'Sam updated their address and birthday');
+});
+
+test('updatedFriendLine: falls back to the handle then a neutral noun', () => {
+  const byHandle = updatedFriendLine({ reply: { handle: '+14155550100' }, fields: ['email'] });
+  assert.equal(byHandle, '+14155550100 updated their email');
+
+  const noFields = updatedFriendLine({ name: 'Ada', fields: [] });
+  assert.equal(noFields, 'Ada updated their details');
+});
+
+test('updatedFriendsSummary: singular vs plural count', () => {
+  assert.equal(updatedFriendsSummary([]), '0 friends');
+  assert.equal(updatedFriendsSummary([{ at: 1 }]), '1 friend');
+  assert.equal(updatedFriendsSummary([{ at: 1 }, { at: 2 }]), '2 friends');
+});
+
+test('sortUpdatedFriendsNewestFirst: newest `at` first, missing timestamps last, non-mutating', () => {
+  const input = [
+    { name: 'Old', at: 100 },
+    { name: 'New', at: 300 },
+    { name: 'None' },
+    { name: 'Mid', at: 200 },
+  ];
+  const sorted = sortUpdatedFriendsNewestFirst(input);
+
+  assert.deepEqual(sorted.map((e) => e.name), ['New', 'Mid', 'Old', 'None']);
+  assert.equal(input[0].name, 'Old', 'the original array is not reordered');
 });
 
 test('computeReviewToast suppresses a manually-dismissed set but re-shows a grown one', () => {

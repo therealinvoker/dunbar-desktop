@@ -2682,3 +2682,44 @@ body {
   color: var(--c-danger);
   text-decoration: underline;
 }
+
+/* ── Updated friends: history of friends who responded + had their details saved ─────────────────── */
+/* The intro row holds the "updated friends" link + a muted count; the list below reuses the review
+   list's row shell (.assistant-textback-item family) so both surfaces read as one family. */
+.assistant-updated-friends-intro {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-xs);
+  margin: 0;
+}
+
+/* Link-style toggle (accent, borderless, underline on hover/focus) mirroring the other in-panel
+   link affordances (.assistant-snippet-toggle) — no new tokens. */
+.assistant-updated-friends-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--c-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.assistant-updated-friends-link:hover,
+.assistant-updated-friends-link:focus-visible {
+  text-decoration: underline;
+}
+
+.assistant-updated-friends-count {
+  color: var(--c-muted);
+  font-size: 12.5px;
+}
+
+.assistant-updated-friends-list {
+  margin-top: var(--space-sm);
+}
+
+/* The relative-time line under an updated-friend row: same muted treatment as an extracted value. */
+.assistant-updated-friend-when {
+  font-size: 12px;
+}

@@ -603,6 +603,32 @@
                 ></div>
               </section>
 
+              <!-- Updated friends: a running history of friends who RESPONDED and had their details
+                   SAVED via the review flow (an accepted suggested-update). The "updated friends" link
+                   toggles an expandable list — each row is the friend's name + which field(s) they
+                   updated, newest first. Hidden until there's at least one; reuses the review list's row
+                   shell + tokens so the two lists read as one family. Populated from durable chrome
+                   storage by renderUpdatedFriends() (on view open + after each accept). -->
+              <section class="panel assistant-updated-friends" id="assistant-updated-friends" hidden>
+                <p class="panel-intro assistant-updated-friends-intro">
+                  <button
+                    type="button"
+                    id="assistant-updated-friends-toggle"
+                    class="assistant-updated-friends-link"
+                    aria-expanded="false"
+                    aria-controls="assistant-updated-friends-list"
+                  >updated friends</button>
+                  <span id="assistant-updated-friends-count" class="assistant-updated-friends-count"></span>
+                </p>
+                <div
+                  id="assistant-updated-friends-list"
+                  class="assistant-textback-list assistant-updated-friends-list"
+                  role="group"
+                  aria-labelledby="assistant-updated-friends-toggle"
+                  hidden
+                ></div>
+              </section>
+
               <!-- Actions. Two DISTINCT cards (each its own `.panel` surface), stacking with the panel
                    rhythm the rest of the Assistant page uses. Card 1 is Search; card 2 is the Assistant
                    Request drawer. Splitting the former single `.assistant-actions` list into two panels
