@@ -41,6 +41,28 @@ test('reports a healthy suppressed-row count without the warning', () => {
   assert.doesNotMatch(result.line, /NOT reaching the store/);
 });
 
+test('names the counted TABLE and says to trust it over the job attribution', () => {
+  // The two attributions disagreed on the device and the job one was wrong: a calendar-import `settings`
+  // write delivered a tick late was reported against `syncDailyNudgeFromSettings`, a job that writes
+  // nothing, and the search went to the notification code for a round. The log has to say which of the two
+  // to believe, because reading them as equally reliable is exactly what cost that round.
+  const result = noteSyncDebug(`${CULPRIT}; tbl=settings:2`, { now: 1000 });
+
+  assert.match(result.line, /tables actually counted: settings:2 — trust this over "moved by"/);
+});
+
+test('reports every counted table so two writers are both visible', () => {
+  const result = noteSyncDebug(`${CULPRIT}; tbl=settings:2; tbl=people:1`, { now: 1000 });
+
+  assert.match(result.line, /tables actually counted: settings:2, people:1/);
+});
+
+test('says nothing about tables when an older bundle omits the field', () => {
+  const result = noteSyncDebug(CULPRIT, { now: 1000 });
+
+  assert.doesNotMatch(result.line, /tables actually counted/);
+});
+
 test('says nothing about suppressed rows when an older bundle omits the field', () => {
   const result = noteSyncDebug(CULPRIT, { now: 1000 });
 
