@@ -6,8 +6,30 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const { RELATIONSHIP_OPTIONS } = require('./lib/relationshipOptions');
 const { appViewReplayRoute } = require('./lib/appViewRoute');
+const { APP_STORE_URL } = require('./lib/appStore');
 
 contextBridge.exposeInMainWorld('dunbar', {
+  /**
+   * The locale-neutral Dunbar App Store listing URL — the single lib/appStore.js constant, exposed so
+   * the sandboxed renderer's left-rail invite can copy it to the clipboard ("Share Dunbar") without a
+   * second copy of the string. contextBridge deep-clones it (read-only). The QR encodes the same URL.
+   */
+  appStoreUrl: APP_STORE_URL,
+
+  /**
+   * Left-rail invite: the App Store listing as an OFFLINE PNG data URL (generated in main via the
+   * bundled `qrcode` dep). → { qrDataUrl, url, error? }. Rendered by an <img> at the bottom of the nav.
+   */
+  getAppStoreQr: () => ipcRenderer.invoke('get-app-store-qr'),
+
+  /**
+   * Left-rail invite: whether a phone is paired with this Mac → { paired }. True once any phone
+   * snapshot exists under userData/backups (a converge/push happened). Polled to swap QR ↔ Share badge.
+   */
+  getPairingState: () => ipcRenderer.invoke('get-pairing-state'),
+
+  /** Copy text to the OS clipboard (the "Share Dunbar" badge copies the App Store link) → { ok }. */
+  copyText: (text) => ipcRenderer.invoke('copy-text', text),
   /**
    * Assistant (WS-E): the canonical, ordered relationship choices for the review list's editable
    * relationship dropdown — a static [{ value, label }] list DERIVED from the guard vocabulary

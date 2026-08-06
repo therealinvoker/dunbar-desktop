@@ -71,6 +71,8 @@ const infoHandledSignature = require('./lib/infoHandledSignature');
 const { filterProposalsForReview } = require('./lib/infoProposalFilter');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
+const { APP_STORE_URL } = require('./lib/appStore');
+const { pairedFromSnapshotNames } = require('./lib/pairingState');
 const windowState = require('./lib/windowState');
 const { isMailComposeUrl } = require('./lib/mailCompose');
 const { performRelayFetch } = require('./lib/relayFetch');
@@ -3692,4 +3694,44 @@ ipcMain.handle('sync-devices-stop', async () => {
 ipcMain.handle('connect-sync-serve', async () => {
   const started = await ensureReusableSyncServer();
   return reusableSyncQrPayload(started);
+});
+
+// ── Left-rail invite (bottom of the .sidenav): an App Store QR that becomes a "Share Dunbar" badge
+//    once a phone is paired. All three handlers below are permission-free and read no other-app data. ──
+
+// Render the App Store listing as an OFFLINE PNG data URL (via the bundled `qrcode` npm dep — the SAME
+// generator the pairing/sync QRs use, so no new dependency and no remote image service). Encodes the
+// locale-neutral URL so a scan opens the scanner's own App Store storefront. `margin:1` keeps a tight
+// quiet zone; the renderer sits it on a fixed light card so its dark modules stay legible in dark mode.
+ipcMain.handle('get-app-store-qr', async () => {
+  try {
+    const qrDataUrl = await QRCode.toDataURL(APP_STORE_URL, { margin: 1, width: 320 });
+    return { qrDataUrl, url: APP_STORE_URL };
+  } catch (err) {
+    return { qrDataUrl: null, url: APP_STORE_URL, error: describeError(err) };
+  }
+});
+
+// Has a phone paired with this Mac? Durable, permission-free proof: at least one phone snapshot exists
+// under userData/backups (written on every converge/push BEFORE hydrate — see lib/phoneBackup.js). The
+// renderer polls this to swap the rail QR for the Share badge; a missing/unreadable dir → not paired.
+ipcMain.handle('get-pairing-state', async () => {
+  let names = [];
+  try {
+    names = fs.readdirSync(phoneBackupDir());
+  } catch {
+    // no backups directory yet (never paired) — treat as unpaired, never throw
+  }
+  return { paired: pairedFromSnapshotNames(names) };
+});
+
+// Copy arbitrary text to the OS clipboard for the renderer (the sandboxed page can't reach Electron's
+// clipboard directly). Used by the "Share Dunbar" badge to put the App Store link on the clipboard.
+ipcMain.handle('copy-text', async (_event, text) => {
+  try {
+    clipboard.writeText(String(text == null ? '' : text));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: describeError(err) };
+  }
 });

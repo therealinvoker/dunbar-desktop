@@ -116,6 +116,34 @@
           <span>Settings</span>
         </button>
       </div>
+
+      <!-- Bottom-of-rail invite (margin-top:auto pins it to the very bottom, below the nav items without
+           disturbing them). ONE of two states shows at a time, chosen by renderer.js from the paired flag
+           (window.dunbar.getPairingState, polled): the QR when NO phone is paired, and the "Share Dunbar"
+           badge once one is. Both encode/copy the SAME locale-neutral App Store URL. The QR renders from
+           an OFFLINE data: URL (main's qrcode dep) onto a fixed light card so its dark modules stay
+           legible in the dark rail theme; the caption/badge use the theme ink/accent tokens. -->
+      <div class="rail-invite" hidden>
+        <!-- Unpaired: scan-to-download QR. The <img> src is filled by renderer.js from getAppStoreQr(). -->
+        <div class="rail-qr" data-rail-mode="qr" hidden>
+          <div class="rail-qr-card">
+            <img id="rail-qr-img" class="rail-qr-img" alt="Scan to download Dunbar from the App Store" />
+          </div>
+          <p class="rail-invite-caption">Get Dunbar<span class="rail-invite-subcaption">Scan to download</span></p>
+        </div>
+        <!-- Paired: share badge. Copies the App Store link to the clipboard with a confirmation toast. -->
+        <button id="rail-share" class="rail-share" data-rail-mode="share" type="button" hidden
+                aria-label="Share Dunbar — copy the App Store link">
+          <svg class="rail-share-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <circle cx="5" cy="10" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="14.5" cy="5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="14.5" cy="15" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <line x1="6.9" y1="8.9" x2="12.6" y2="6.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <line x1="6.9" y1="11.1" x2="12.6" y2="13.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <span class="rail-share-label">Share Dunbar</span>
+        </button>
+      </div>
     </nav>
 
 
@@ -708,6 +736,9 @@
     <!-- Pure decision logic for the "Suggested updates" review flow (signatures, filtering, toast copy
          + show/hide). Loaded BEFORE renderer.js so it can read window.DunbarInfoReview at eval time. -->
     <script src="infoReview.js"></script>
+    <!-- Pure QR-vs-"Share Dunbar" selection + share-confirmation copy for the bottom-of-rail invite.
+         Loaded BEFORE renderer.js so it can read window.DunbarRailBadge at eval time. -->
+    <script src="railBadge.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

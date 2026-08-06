@@ -180,6 +180,12 @@ const els = {
   connectNoLan: document.getElementById('connect-no-lan'),
   connectSyncStatus: document.getElementById('connect-sync-status'),
   suppressionsSync: document.getElementById('suppressions-sync'),
+  // Bottom-of-rail invite: the App Store QR (unpaired) and the "Share Dunbar" badge (paired). One shows
+  // at a time; renderRailInvite() picks via the pure DunbarRailBadge.selectRailMode(paired).
+  railInvite: document.querySelector('.rail-invite'),
+  railQr: document.querySelector('.rail-qr[data-rail-mode="qr"]'),
+  railQrImg: document.getElementById('rail-qr-img'),
+  railShare: document.getElementById('rail-share'),
   fdaIndicator: document.getElementById('fda-indicator'),
   fdaGrant: document.getElementById('fda-grant'),
   fdaNote: document.getElementById('fda-note'),
@@ -561,6 +567,88 @@ function updateSyncProgress(progress) {
 // Host-side hook (same spirit as __dunbarOpenSync): lets a QA/dev console fire a toast without a real
 // phone on the LAN — e.g. window.__dunbarShowToast({ kind: 'error', title: "Sync didn't finish", … }).
 window.__dunbarShowToast = showToast;
+
+// ── Bottom-of-rail invite: App Store QR (unpaired) → "Share Dunbar" badge (paired) ─────────────────
+//
+// The pure decision — which of the two states to render for a paired flag, and the share-confirmation
+// toast copy — lives in renderer/railBadge.js (window.DunbarRailBadge), unit-tested under node. Here we
+// do only the DOM/IPC glue: fetch the offline QR once, poll main for the paired flag, swap QR ↔ badge,
+// and wire the badge to copy the App Store link (window.dunbar.appStoreUrl) with a confirmation toast.
+
+// The last paired flag we rendered, so the poll only touches the DOM when it actually changes. null
+// until the first render so the initial paint always applies.
+let lastRailPaired = null;
+
+/** Show exactly the child matching `mode` ('qr' | 'share'); hide the other and reveal the container. */
+function renderRailInvite(paired) {
+  if (!els.railInvite) return;
+  const railBadge = window.DunbarRailBadge;
+  const mode = railBadge ? railBadge.selectRailMode(paired) : paired ? 'share' : 'qr';
+  if (els.railQr) els.railQr.hidden = mode !== 'qr';
+  if (els.railShare) els.railShare.hidden = mode !== 'share';
+  els.railInvite.hidden = false;
+}
+
+/** Poll main for the pairing state and re-render only when it flips (QR ↔ Share). Never throws. */
+async function refreshRailPairing() {
+  if (!(window.dunbar && typeof window.dunbar.getPairingState === 'function')) return;
+  try {
+    const state = await window.dunbar.getPairingState();
+    const paired = Boolean(state && state.paired);
+    if (paired !== lastRailPaired) {
+      lastRailPaired = paired;
+      renderRailInvite(paired);
+    }
+  } catch {
+    // best-effort — a failed probe leaves the current state; the next tick retries
+  }
+}
+
+/**
+ * Wire the bottom-of-rail invite: fill the QR from the offline data URL, wire the Share badge to copy
+ * the App Store link, then start the pairing poll (same spirit as the 700ms guest poll). Idempotent
+ * enough for a single boot call; degrades quietly if the preload API or elements are missing.
+ */
+function initRailInvite() {
+  if (!els.railInvite) return;
+
+  // Fill the QR image once from the offline data URL (main's qrcode dep). If it fails, the QR card
+  // simply shows no image; the Share path (once paired) is unaffected.
+  if (els.railQrImg && window.dunbar && typeof window.dunbar.getAppStoreQr === 'function') {
+    window.dunbar
+      .getAppStoreQr()
+      .then((res) => {
+        if (res && res.qrDataUrl) els.railQrImg.src = res.qrDataUrl;
+      })
+      .catch(() => {});
+  }
+
+  // Share badge → copy the App Store link to the clipboard with a confirmation toast.
+  if (els.railShare) {
+    els.railShare.addEventListener('click', async () => {
+      const url = (window.dunbar && window.dunbar.appStoreUrl) || '';
+      const railBadge = window.DunbarRailBadge;
+      try {
+        if (window.dunbar && typeof window.dunbar.copyText === 'function') {
+          await window.dunbar.copyText(url);
+        }
+        showToast(
+          railBadge
+            ? railBadge.shareConfirmationToast()
+            : { kind: 'success', key: 'rail-share', title: 'Link copied', body: 'The App Store link is on your clipboard.' },
+        );
+      } catch {
+        showToast({ kind: 'error', key: 'rail-share', title: 'Couldn’t copy the link', body: 'Try again in a moment.' });
+      }
+    });
+  }
+
+  // Paint the QR immediately (the common unpaired case) so it shows even before the first pairing
+  // probe resolves; then reconcile to the real paired state and keep it in step on a light cadence.
+  renderRailInvite(false);
+  refreshRailPairing();
+  setInterval(refreshRailPairing, 2000);
+}
 
 // The embedded app <webview>, shared across the shell so the full-DB sync can reload it after a
 // hydrate (assigned by initShell once the guest is dom-ready).
@@ -4867,6 +4955,10 @@ renderSectionFromCache();
   rehydrateGcalConnection();
 
   mountAppView();
+
+  // Bottom-of-rail invite: fill the offline App Store QR, wire the Share badge, and start the
+  // pair/unpair poll that swaps QR ↔ "Share Dunbar" live.
+  initRailInvite();
 
   // Poll the guest for its route (top-bar highlight) and any Connect & Sync open request from Settings.
   setInterval(pollGuestState, 700);
