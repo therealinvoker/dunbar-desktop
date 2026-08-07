@@ -195,7 +195,7 @@ test('planRowAccept: a linked row drops the birthday — the relative has a card
   assert.deepEqual(plan.payload.contacts[0].birthdayOverrides, {});
 });
 
-test('planRowAccept: a TYPED row sends no link and keeps its birthday', () => {
+test('planRowAccept: a TYPED row states "no link" explicitly and keeps its birthday', () => {
   const target = createContactTarget({ handle: '+1555', personId: 'p1', matched: true });
   const plan = planRowAccept(target, {
     ids: ['f1'],
@@ -206,8 +206,21 @@ test('planRowAccept: a TYPED row sends no link and keeps its birthday', () => {
     birthday: { valid: true, birthday: { month: 3, day: 2, year: null } },
   });
 
-  assert.deepEqual(plan.payload.contacts[0].linkOverrides, {});
+  // '' rather than an absent key: planApply falls back to a sign-off finding's own certain subject
+  // when a payload says NOTHING about a finding, so a reviewed row has to say "free text" out loud or
+  // typing over a pre-selected friend would be silently ignored.
+  assert.deepEqual(plan.payload.contacts[0].linkOverrides, { f1: '' });
   assert.deepEqual(plan.payload.contacts[0].birthdayOverrides, { f1: { month: 3, day: 2, year: null } });
+});
+
+test('planRowAccept: a BIRTHDAY row sends no linkOverrides key at all', () => {
+  const target = createContactTarget({ handle: '+1555', personId: 'p1', matched: true });
+  const plan = planRowAccept(target, {
+    ids: ['b1'],
+    finding: { id: 'b1', kind: 'birthday', person: 'Rufus', date: 'March 2', md: '3-2' },
+  });
+
+  assert.deepEqual(plan.payload.contacts[0].linkOverrides, {});
 });
 
 test('planRowAccept: a self-link is refused with its own reason, not "enter a name"', () => {

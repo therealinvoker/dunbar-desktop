@@ -253,6 +253,9 @@ const els = {
   // Discover results (WS-E): progress bar + per-contact review list.
   assistantResults: document.getElementById('assistant-results'),
   assistantProgressPanel: document.getElementById('assistant-progress-panel'),
+  assistantHouseholdPrompt: document.getElementById('assistant-household-prompt'),
+  assistantHouseholdSetup: document.getElementById('assistant-household-setup'),
+  assistantHouseholdSkip: document.getElementById('assistant-household-skip'),
   assistantProgressTitle: document.getElementById('assistant-progress-title'),
   assistantScanProgressBar: document.getElementById('assistant-scan-progress-bar'),
   assistantScanProgressFill: document.getElementById('assistant-scan-progress-fill'),
@@ -3231,11 +3234,18 @@ function buildRelativeOption(person, index, menuId) {
  *   • TYPED   — the free-text relationship row, unchanged.
  * Typing after a pick therefore CLEARS the link: the reviewer has gone back to naming someone.
  *
+ * `initial` OPENS THE ROW ALREADY LINKED (see assistantReview.suggestedRelativeLink): staging worked
+ * out who the relative is — certainly, for a sign-off, or because exactly one visible person carries
+ * that name — and the row shows that answer instead of making the reviewer re-find a person the
+ * pipeline already had. It is an offer, not a decision: the field reads as linked, the row's note says
+ * the link will also write the inverse onto the other card, and typing anything retracts it back to a
+ * plain name (the `input` handler below does that for a picked friend and a seeded one alike).
+ *
  * Search runs in main (lib/personSearch ranks and caps), so the page never receives the roster.
  * Returns the row's link state for the accept path; the menu mounts inside `primary`, which is
  * position:relative, so it overlays the card instead of reflowing the row.
  */
-function buildRelativeFriendPicker(primary, input, contact, { onChange } = {}) {
+function buildRelativeFriendPicker(primary, input, contact, { onChange, initial = null } = {}) {
   const menuId = `assistant-people-${Math.random().toString(36).slice(2, 9)}`;
   const menu = document.createElement('ul');
   menu.className = 'assistant-people-menu';
@@ -3252,7 +3262,14 @@ function buildRelativeFriendPicker(primary, input, contact, { onChange } = {}) {
 
   // The card's own person, if it has one: the one id that can never be linked here.
   const selfId = contact && contact.personId ? String(contact.personId) : '';
-  let link = null; // { personId, name } once a friend is picked
+  // Never seed the one pick repository.linkRelationship refuses; the card's own person is not a
+  // relative of themselves however the match arose.
+  const seed = initial && initial.personId && String(initial.personId) !== selfId ? initial : null;
+  let link = seed ? { personId: String(seed.personId), name: String(seed.name || '') } : null;
+  if (link) {
+    input.value = link.name;
+    input.classList.add('is-linked');
+  }
   let options = []; // the currently-rendered, SELECTABLE options
   let active = -1;
   let timer = null;
@@ -3438,7 +3455,16 @@ function buildFindingPrimary(primary, finding, { live = false, applied = false, 
   primary.append(relativeNameInput);
   // The name field is also a friend picker: the same box that takes a new name offers the existing
   // people it could be, so the relative can be LINKED to their own card instead of duplicated as text.
-  const relativeLink = buildRelativeFriendPicker(primary, relativeNameInput, contact, { onChange });
+  // It opens pre-linked when staging already knows who the relative is (a sign-off's own sender, or a
+  // name only one visible person carries) — the reviewer confirms or types over it.
+  const RA = window.DunbarAssistantReview;
+  const initial = RA && typeof RA.suggestedRelativeLink === 'function'
+    ? RA.suggestedRelativeLink(finding)
+    : null;
+  const relativeLink = buildRelativeFriendPicker(primary, relativeNameInput, contact, {
+    onChange,
+    initial,
+  });
   primary.append(document.createTextNode(' · '));
   const select = buildRelationshipSelect(finding.relationship);
   // The name is a field now, so it can be blank or mid-edit — label the dropdown off the finding only
@@ -4177,6 +4203,75 @@ function assistantStartRefusalBody(refusal) {
   return (refusal && refusal.error) || 'Dunbar couldn’t start the scan.';
 }
 
+// ── Pre-scan household question ───────────────────────────────────────────────────────────────────
+// Asked at most once, from the Discover click, before the run. The DECISION is pure
+// (assistantReview.shouldPromptForHousehold); this half is the panel and the two ways out of it.
+// There is no household editor here on purpose — the real one is the app's own family picker on the
+// Profile screen, which writes REAL links (relatedPersonId + the reciprocal row) that sync. A second
+// editor in the chrome would be a second way to get that wrong.
+
+/** Mark the household question asked, so it never returns on its own. Best-effort. */
+async function markHouseholdPromptSeen() {
+  const review = window.DunbarAssistantReview;
+  const key = review && review.HOUSEHOLD_PROMPT_SEEN_KEY;
+  if (!key) return;
+  try {
+    await window.dunbar.assistantSetSettings({ [key]: String(Date.now()) });
+  } catch { /* the prompt reappearing once is harmless; a failed scan is not */ }
+}
+
+/**
+ * Show the household question and resolve once the user has chosen. Resolves either way — the caller
+ * starts the scan regardless, which is what makes this skippable rather than a gate.
+ * @returns {Promise<void>}
+ */
+function askAboutHousehold() {
+  const panel = els.assistantHouseholdPrompt;
+  if (!panel || !els.assistantHouseholdSetup || !els.assistantHouseholdSkip) return Promise.resolve();
+  panel.hidden = false;
+  return new Promise((resolve) => {
+    const done = () => {
+      panel.hidden = true;
+      els.assistantHouseholdSetup.onclick = null;
+      els.assistantHouseholdSkip.onclick = null;
+      markHouseholdPromptSeen().finally(resolve);
+    };
+    els.assistantHouseholdSetup.onclick = () => {
+      // Hand off to the app's Profile screen (its Household section is the picker). The scan still
+      // starts behind them: making the user finish a form before Dunbar will look at their messages
+      // is exactly the nagging this is supposed to avoid.
+      try { navigateApp('/profile'); } catch { /* stay put; the scan still runs */ }
+      done();
+    };
+    els.assistantHouseholdSkip.onclick = done;
+  });
+}
+
+/**
+ * Show the household question if this Discover click is the one that should ask. The household + self
+ * status ride in on the ALLOWED gate answer; the seen flag is a synced setting, so a device that has
+ * already asked doesn't ask again.
+ * @param {{household?:{names?:string[],hasSelfPerson?:boolean}}|null} gate
+ */
+async function maybeAskAboutHousehold(gate) {
+  const review = window.DunbarAssistantReview;
+  if (!review || typeof review.shouldPromptForHousehold !== 'function') return;
+  const info = (gate && gate.household) || {};
+  let seen = null;
+  try {
+    const stored = (await window.dunbar.assistantGetSettings([review.HOUSEHOLD_PROMPT_SEEN_KEY])) || {};
+    seen = stored[review.HOUSEHOLD_PROMPT_SEEN_KEY];
+  } catch {
+    return; // can't tell whether we've asked → don't risk asking twice
+  }
+  const ask = review.shouldPromptForHousehold({
+    hasSelfPerson: Boolean(info.hasSelfPerson),
+    household: Array.isArray(info.names) ? info.names : [],
+    seen,
+  });
+  if (ask) await askAboutHousehold();
+}
+
 /** Kick off a background Discover run with the persisted provider/mode + selected scope. */
 async function startAssistantDiscover() {
   ensureAssistantProgressSub();
@@ -4184,8 +4279,9 @@ async function startAssistantDiscover() {
   // anything: a stale snapshot (most easily, a run that has since paused) otherwise gets the user a
   // click that quietly does nothing. Refuse loudly, repaint from the live snapshot, and leave the
   // settings accordion / progress panel alone — no run started.
+  let gate = null;
   try {
-    const gate = await window.dunbar.assistantCanDiscover();
+    gate = await window.dunbar.assistantCanDiscover();
     if (gate && gate.ok === false) {
       showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t start Discover', body: assistantStartRefusalBody(gate) });
       try { renderAssistantJob(await window.dunbar.assistantJobState()); } catch { /* events will drive it */ }
@@ -4194,6 +4290,11 @@ async function startAssistantDiscover() {
   } catch {
     // A dead/absent gate must not block the run — the handler re-checks authoritatively anyway.
   }
+  // Ask the household question first, if this is the once it gets asked. It never refuses the run:
+  // whatever the user does with the panel, the scan starts below.
+  try {
+    await maybeAskAboutHousehold(gate);
+  } catch { /* never let the prompt cost the user their scan */ }
   // Pressing "Discover relationships" (run START) collapses the settings accordion so the progress +
   // results take focus, and persists that so it stays collapsed across navigation/restart until the
   // user re-expands via the gear. This is the ONLY automatic collapse — completion/failure/cancel never

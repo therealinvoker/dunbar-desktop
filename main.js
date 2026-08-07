@@ -2603,7 +2603,14 @@ ipcMain.handle('assistant-discover', async (_event, opts = {}) => {
 // as the handler above → { ok:true } or { ok:false, error, state }.
 ipcMain.handle('assistant-can-discover', async () => {
   if (!assistant) return { ok: false, error: 'assistant not ready' };
-  return assistantJob.startRefusal(assistant.getState().state) || { ok: true, state: assistant.getState().state };
+  const refused = assistantJob.startRefusal(assistant.getState().state);
+  if (refused) return refused;
+  // The household rides along on the ALLOWED answer only: this is the one moment the chrome needs it
+  // (to decide whether to ask the pre-scan household question) and the one call that already happens
+  // exactly once per Discover click. Best-effort — an unreadable household just means we don't ask.
+  let household = { names: [], hasSelfPerson: false };
+  try { household = assistant.household(); } catch { /* leave the prompt unasked */ }
+  return { ok: true, state: assistant.getState().state, household };
 });
 
 // Return the job's current serializable snapshot (state + counts + staged results) so the renderer

@@ -240,6 +240,32 @@
     return { ...base, valid: true, blocked: null };
   }
 
+  /**
+   * PURE: the friend a family row should open with ALREADY PICKED in its picker, or null to open as a
+   * plain name field. Staging resolves two kinds of answer (see assistantJob.resolveFindingSubject)
+   * and both are pre-selected here, for the same reason: a link is a two-sided write, and the row that
+   * is about to make one should say so before it is accepted rather than after.
+   *
+   *   • `subjectPersonId` — the sign-off case. The subject IS the contact whose thread produced the
+   *     finding, so accepting links with or without the card (planApply falls back to it). Showing the
+   *     pick keeps the card honest about the write it is queuing.
+   *   • `nameMatchPersonId` — the name matched exactly one visible person. Nothing links this one
+   *     unattended; the pre-selection IS the whole mechanism, and typing over it retracts the offer.
+   *
+   * @param {object} finding
+   * @returns {{personId:string, name:string}|null}
+   */
+  function suggestedRelativeLink(finding) {
+    if (!finding || finding.kind !== 'family') return null;
+    const personId = String(finding.subjectPersonId || finding.nameMatchPersonId || '').trim();
+    if (!personId) return null;
+    const name = String(
+      (finding.subjectPersonId ? finding.subjectPersonName : finding.nameMatchPersonName) || finding.name || '',
+    ).trim();
+    if (!name) return null;
+    return { personId, name };
+  }
+
   /** Days in each month, indexed 1-12. February is the LONG one deliberately — see below. */
   const DAYS_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
@@ -598,10 +624,17 @@
     }
     // The LINK itself: which existing person this relative IS. planApply routes a row carrying one
     // through the bridge's reciprocal-link path instead of writing free text.
+    //
+    // A FAMILY row always states its answer, including the empty one. planApply falls back to a
+    // sign-off finding's own certain subject when a payload says nothing about a finding, which is
+    // what makes an unattended apply link; the card, though, has been looked at, so its silence would
+    // be indistinguishable from that. Sending '' is the reviewer typing over a pre-selected friend and
+    // meaning it — the free-text row they asked for, not the link the finding suggested.
     const linkOverrides = {};
     const linking = Boolean(row.name && row.name.valid && row.name.linked && row.name.personId);
-    if (linking) {
-      for (const id of ids) linkOverrides[id] = row.name.personId;
+    const family = Boolean(row.finding && row.finding.kind === 'family');
+    if (linking || family) {
+      for (const id of ids) linkOverrides[id] = linking ? row.name.personId : '';
     }
     // And the same rule again for the birthday: only a date the reviewer actually supplied is sent, so
     // an untouched row writes the relationship with whatever birthday the finding already carried.
@@ -674,6 +707,46 @@
     return reason || 'Dunbar couldn’t start the scan.';
   }
 
+  // ── The pre-scan household prompt ─────────────────────────────────────────────────────────────────
+  // Asked ONCE, immediately before the first Discover run: who lives with you? A spouse and children
+  // are named in every thread beside every kinship word in the language, which is the exact shape that
+  // produced "Paola · Mom" on four strangers' cards — so knowing them lets the guard refuse to offer
+  // them as anyone else's relative unless the message grammatically binds them (assistantGuards).
+  //
+  // A BACKSTOP, NOT THE FIX. The binding rules kill those four rows with no household data at all
+  // (test/assistantFamilySubject.test.js pins that with the household absent). So this prompt is never
+  // allowed to block, delay, or gate a scan — it is skippable, it is asked once, and skipping it is a
+  // complete answer.
+
+  /** `settings` key (synced, so the answer follows the user between devices) marking the prompt asked. */
+  const HOUSEHOLD_PROMPT_SEEN_KEY = 'assistant_household_prompt_seen';
+
+  /**
+   * PURE: should the pre-scan household prompt be shown for this Discover click?
+   *
+   * Only when all three hold — otherwise asking is either useless or nagging:
+   *   • the user has designated their own contact card (`hasSelfPerson`); without one there is nowhere
+   *     to write a household to, and the scan itself already refuses to run;
+   *   • their household is still empty; somebody who has already named a spouse has answered;
+   *   • they have not been asked before (`seen`).
+   *
+   * @param {{hasSelfPerson?:boolean, household?:string[], seen?:*}} state
+   * @returns {boolean}
+   */
+  function shouldPromptForHousehold(state) {
+    const s = state || {};
+    if (!s.hasSelfPerson) return false;
+    if (Array.isArray(s.household) && s.household.length > 0) return false;
+    return !isSeenValue(s.seen);
+  }
+
+  /** The settings table stores strings; treat any non-empty, non-'false'/'0' value as "already asked". */
+  function isSeenValue(value) {
+    if (value === true) return true;
+    const raw = String(value == null ? '' : value).trim().toLowerCase();
+    return raw !== '' && raw !== 'false' && raw !== '0';
+  }
+
   /**
    * A one-at-a-time latch for a card's per-row Accepts. Every handler acquires it SYNCHRONOUSLY before
    * the first await, so two clicks landing in the same tick can never both reach the write — which is
@@ -707,6 +780,7 @@
     isPlaceholderName,
     resolveFindingName,
     resolveRelativeIdentity,
+    suggestedRelativeLink,
     resolveFindingBirthday,
     parseBirthdayText,
     formatBirthday,
@@ -722,6 +796,8 @@
     planRowAccept,
     summarizeRowResults,
     startRefusalMessage,
+    HOUSEHOLD_PROMPT_SEEN_KEY,
+    shouldPromptForHousehold,
     createAcceptLock,
   };
 });

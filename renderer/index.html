@@ -742,6 +742,22 @@
               <!-- Discover results (WS-E). Hidden until a job starts. Shows a determinate progress
                    bar while scanning/extracting/applying, then the per-contact review list. The user
                    can navigate away and back — on return the view rehydrates from assistant-job-state. -->
+              <!-- Pre-scan household question (WS-H). Shown ONCE, on the first Discover click, and
+                   only when the user has designated their own contact card and named nobody in their
+                   household yet. It cannot block a scan: "Not now" starts the run immediately, and
+                   either button marks the question asked so it never returns on its own. -->
+              <section class="panel" id="assistant-household-prompt" hidden>
+                <h2>Who lives with you?</h2>
+                <p class="muted">
+                  Your partner and children come up in nearly every conversation, so Dunbar can mistake
+                  them for someone else’s relative. Naming them on your own profile stops that.
+                </p>
+                <div class="row">
+                  <button type="button" id="assistant-household-setup" class="btn primary">Add my household</button>
+                  <button type="button" id="assistant-household-skip" class="btn ghost">Not now</button>
+                </div>
+              </section>
+
               <section class="panel" id="assistant-results" hidden>
                 <!-- Progress: shown while scanning / extracting / applying. The bar carries
                      role="progressbar" (mirroring the Sync overlay's transfer bar) so assistive tech
