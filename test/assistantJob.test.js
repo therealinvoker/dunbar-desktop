@@ -13,6 +13,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const job = require('../lib/assistantJob');
+const { rejectionSignature, findingRejectionSignature } = require('../lib/assistantRejections');
 
 // ── synthetic fixtures ────────────────────────────────────────────────────────────────────────────
 
@@ -193,28 +194,20 @@ test('buildTeaser: a CONFIRMED birthday reads "🎂 <Name>’s birthday · <date
   assert.ok(!teaser.text.includes('\n'));
 });
 
-test('buildTeaser: a date-range message is teased as "Date mentioned", NOT a birthday (reported bug)', () => {
+test('buildTeaser: a date-range message is not teased at all, let alone as a birthday (reported bug)', () => {
   const guarded = { family: [], birthdays: [{ person: 'mom', date: 'June 18' }] };
   const sourceText = 'My mom will be coming here around June 18th- July 10th so it works out perfect';
 
-  const teaser = job.buildTeaser(guarded, { sourceText, contactName: 'Kate' });
-
-  assert.ok(teaser.text.includes('Date mentioned · June 18'));
-  assert.ok(!teaser.text.toLowerCase().includes('birthday')); // never asserts a birthday
-  assert.ok(!teaser.text.includes('🎂'));
-  assert.ok(!teaser.text.includes('mom')); // no phantom name from the noisy person word
-  assert.ok(!teaser.text.includes('Kate')); // and no phantom "Kate's birthday" from the contact name
+  // A date the words don't call a birthday is no longer staged, so teasing it would announce a review
+  // row that never arrives.
+  assert.strictEqual(job.buildTeaser(guarded, { sourceText, contactName: 'Kate' }), null);
 });
 
-test('buildTeaser: the "December 11th after school" message is teased as a date, not a birthday', () => {
+test('buildTeaser: the "December 11th after school" message is not teased', () => {
   const guarded = { family: [], birthdays: [{ person: 'them', date: 'December 11' }] };
   const sourceText = 'Babe December 11th after school - we all go to Vancouver';
 
-  const teaser = job.buildTeaser(guarded, { sourceText });
-
-  assert.ok(teaser.text.includes('Date mentioned · December 11'));
-  assert.ok(!teaser.text.toLowerCase().includes('birthday'));
-  assert.ok(!teaser.text.includes('them'));
+  assert.strictEqual(job.buildTeaser(guarded, { sourceText }), null);
 });
 
 test('buildTeaser: a CONFIRMED birthday with a pronoun subject uses the no-name birthday phrasing', () => {
@@ -227,13 +220,10 @@ test('buildTeaser: a CONFIRMED birthday with a pronoun subject uses the no-name 
   assert.ok(!teaser.text.includes('them')); // the pronoun is never surfaced as a name
 });
 
-test('buildTeaser: with no source text a date defaults to "Date mentioned" (never an unevidenced birthday)', () => {
+test('buildTeaser: with no source text a date is never teased as an unevidenced birthday', () => {
   const guarded = { family: [], birthdays: [{ person: 'Sarah', date: 'March 3' }] };
 
-  const teaser = job.buildTeaser(guarded);
-
-  assert.ok(teaser.text.includes('Date mentioned · March 3'));
-  assert.ok(!teaser.text.toLowerCase().includes('birthday'));
+  assert.strictEqual(job.buildTeaser(guarded), null);
 });
 
 test('buildTeaser: returns null when nothing survived the guard (and for null/garbage input)', () => {
@@ -252,7 +242,7 @@ test('buildTeaser: only guard-PASSED findings are teased (privacy) — a halluci
   const guarded = guards.guardExtraction(rawExtraction, sourceText);
   const teaser = job.buildTeaser(guarded, { contactName: 'Sara' });
 
-  assert.deepStrictEqual(guarded, { family: [], birthdays: [] });
+  assert.deepStrictEqual(guarded, { family: [], birthdays: [], ownerBirthdays: [] });
   assert.strictEqual(teaser, null);
 });
 
@@ -261,7 +251,8 @@ test('stageAggregate: builds per-contact findings with resolution + confidence f
   const aggregated = {
     '+15551234567': {
       family: [{ name: 'Sarah', relationship: 'wife', birthday: 'March 3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 's' }] }],
-      birthdays: [{ person: 'Sarah', date: 'March 3', md: '3-3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 's' }] }],
+      // The evidence has to SAY birthday: a bare date mention is no longer staged at all.
+      birthdays: [{ person: 'Sarah', date: 'March 3', md: '3-3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 'Sarah’s birthday is March 3' }] }],
     },
   };
   const index = job.buildContactIndex(CONTACTS);
@@ -443,6 +434,25 @@ test('resolveOwnerProfile: defaults the self id + label to "You" when a profile 
   assert.strictEqual(profile.matched, true);
 });
 
+test('resolveOwnerProfile: the DESIGNATED self person outranks a self-contact handle match', () => {
+  // The user picked their own card in Settings ▸ Profile (settings.user_self_person_id, validated by
+  // main.js to be a real visible row). That is the owner's own statement of which row is them, so it
+  // wins over a handle that happens to match some other row.
+  const index = job.buildContactIndex([
+    { personId: 'handle_match', name: 'Ryan Holmes', values: ['+1 (555) 000-0000'], photoUri: 'data:image/png;base64,SELF' },
+  ]);
+
+  const profile = job.resolveOwnerProfile(
+    { displayName: 'Ryan Holmes', handles: ['+1 (555) 000-0000'], selfPersonId: 'contact_REAL' },
+    index,
+  );
+
+  assert.strictEqual(profile.personId, 'contact_REAL');
+  assert.strictEqual(profile.matched, true);
+  // The name/avatar still come from the matched contact — only the WRITE TARGET is the designated row.
+  assert.strictEqual(profile.photoUri, 'data:image/png;base64,SELF');
+});
+
 test('resolveOwnerProfile: an unknown owner (no profile) stays unlinked and labels "You"', () => {
   const index = job.buildContactIndex(CONTACTS);
 
@@ -509,6 +519,247 @@ test('planApply: an owner card (self id, not create-as-new) fills the existing s
   assert.strictEqual(rel.input.id, job.SELF_PROFILE_PERSON_ID);
 });
 
+// ── the relative's name: corrections, and role words posing as names ────────────────────────────
+// Reported: "kiddo · Child" on a contact's card, from "I just can't talk about till after the kiddo is
+// born". The relationship is real; "kiddo" is not a name. The finding survives so the reviewer can
+// supply the name, but nothing may write the role word.
+test('makeFinding: a role-word name is flagged and can never be applied unattended', () => {
+  const slot = {
+    name: 'kiddo',
+    relationship: 'child',
+    namePlaceholder: true,
+    models: ['fake', 'other'],
+    sources: [{ id: '1001', source: 'imessage', text: 'I just can’t talk about till after the kiddo is born ha!' }],
+  };
+
+  const finding = job.makeFinding('family', '+15557770000', slot, 2);
+
+  assert.strictEqual(finding.namePlaceholder, true);
+  assert.strictEqual(finding.autoEligible, false, 'there is nothing to write until a human names it');
+  assert.strictEqual(finding.defaultAccept, false);
+});
+
+test('makeFinding: a real named relative carries no placeholder flag', () => {
+  const slot = {
+    name: 'Sarah',
+    relationship: 'daughter',
+    models: ['fake'],
+    sources: [{ id: '1001', source: 'imessage', text: 'my daughter Sarah' }],
+  };
+
+  const finding = job.makeFinding('family', '+15551234567', slot, 1);
+
+  assert.strictEqual(finding.namePlaceholder, undefined);
+});
+
+test('planApply: a reviewer-corrected name is what gets written', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Alexx', relationship: 'sister' }],
+  ]);
+  const payload = {
+    contacts: [{
+      handle: 'h', personId: 'p1', acceptedFindingIds: ['f-fam'], nameOverrides: { 'f-fam': 'Alex' },
+    }],
+  };
+
+  const { intents, invalid } = job.planApply(findingById, payload);
+
+  assert.strictEqual(invalid.length, 0);
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.strictEqual(rel.input.relationships[0].name, 'Alex');
+  assert.strictEqual(rel.input.relationships[0].relationship, 'sister', 'the untouched half is unchanged');
+});
+
+test('planApply: with no override the model\'s own name is written, exactly as before', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Alex', relationship: 'sister' }],
+  ]);
+
+  const { intents } = job.planApply(findingById, {
+    contacts: [{ handle: 'h', personId: 'p1', acceptedFindingIds: ['f-fam'] }],
+  });
+
+  assert.strictEqual(intents.find((i) => i.op === 'addRelationships').input.relationships[0].name, 'Alex');
+});
+
+test('planApply: refuses to record a relative whose name is a role word', () => {
+  const findingById = new Map([
+    ['f-kiddo', { id: 'f-kiddo', kind: 'family', name: 'kiddo', relationship: 'child', namePlaceholder: true }],
+    ['f-alex', { id: 'f-alex', kind: 'family', name: 'Alex', relationship: 'sister' }],
+  ]);
+
+  // No name supplied for the placeholder row — the card disables Accept, and this is the backstop.
+  const missing = job.planApply(findingById, {
+    contacts: [{ handle: 'h', personId: 'p1', acceptedFindingIds: ['f-kiddo'] }],
+  });
+  assert.deepStrictEqual(missing.intents, []);
+  assert.strictEqual(missing.invalid[0].findingId, 'f-kiddo');
+  assert.match(missing.invalid[0].reason, /real name is required/);
+
+  // A role word typed in as the override is refused too — on ANY family row, flagged or not.
+  const roleWord = job.planApply(findingById, {
+    contacts: [{ handle: 'h', personId: 'p1', acceptedFindingIds: ['f-alex'], nameOverrides: { 'f-alex': 'baby' } }],
+  });
+  assert.deepStrictEqual(roleWord.intents, []);
+  assert.match(roleWord.invalid[0].reason, /real name is required/);
+
+  // …and a real name goes through.
+  const named = job.planApply(findingById, {
+    contacts: [{ handle: 'h', personId: 'p1', acceptedFindingIds: ['f-kiddo'], nameOverrides: { 'f-kiddo': 'Emma' } }],
+  });
+  assert.strictEqual(named.invalid.length, 0);
+  assert.strictEqual(named.intents.find((i) => i.op === 'addRelationships').input.relationships[0].name, 'Emma');
+});
+
+// ── an edited accept must not be re-offered on the next scan ────────────────────────────────────
+// Correcting a MISSPELLED name and accepting writes the corrected relative, but changes NOTHING about
+// extraction. These pin the three facts the renderer's post-accept suppression rests on: the same
+// suggestion really does come back, storing the MODEL's original signature really does stop it, and a
+// genuinely different relative named later really does still get through.
+//
+// The original case here was "kiddo" hand-named to "Theo". Staging now REFUSES a placeholder name
+// outright, so that row never reaches a reviewer to be corrected (pinned below). What survives is the
+// case that still exists: a real name the model got wrong. Relationship-family equivalence can't catch
+// it either — "Sara" and the stored "Sarah" are different names — so the rejection is still load-bearing.
+const REPEAT_TEXT = 'my daughter Sara starts kindergarten in the fall!';
+const REPEAT_HANDLE = '+15557770000';
+const rejections = require('../lib/assistantRejections');
+
+/** One full scan of the same message(s), through the real aggregate → stage → reject-filter path. */
+function scanFamily(records, rejected) {
+  const guards = require('../lib/assistantGuards');
+  const index = job.buildContactIndex([{ personId: 'p-jon', name: 'Jon Cartwright', values: [REPEAT_HANDLE] }]);
+  const aggregated = guards.aggregate(records, { resolveName: () => 'Jon Cartwright' });
+  return job.filterRejectedContacts(job.stageAggregate(aggregated, index, { providerCount: 1 }), rejected);
+}
+
+const saraRecord = {
+  candidate: { id: '9001', source: 'imessage', handle: REPEAT_HANDLE, date: '2024-02-14', is_from_me: 0, text: REPEAT_TEXT },
+  model: 'fake',
+  ok: true,
+  extraction: { family: [{ name: 'Sara', relationship: 'daughter' }], birthdays: [] },
+};
+
+test('a corrected-and-accepted suggestion is re-offered verbatim by the next scan', () => {
+  const first = scanFamily([saraRecord], new Set());
+  const finding = first[0].findings[0];
+
+  // The reviewer fixes the spelling and accepts; the corrected relative is written.
+  const { intents, invalid } = job.planApply(new Map([[finding.id, finding]]), {
+    contacts: [{
+      handle: REPEAT_HANDLE, personId: 'p-jon', acceptedFindingIds: [finding.id],
+      nameOverrides: { [finding.id]: 'Sarah' },
+    }],
+  });
+  assert.strictEqual(invalid.length, 0);
+  assert.strictEqual(intents.find((i) => i.op === 'addRelationships').input.relationships[0].name, 'Sarah');
+
+  // A scan starts from an empty staged list, and staging's dedupe against the card compares NAMES — so
+  // the stored "Sarah" does not answer for the model's "Sara". Without a rejection it comes straight
+  // back, asking for a correction the reviewer already made.
+  const second = scanFamily([saraRecord], new Set());
+  assert.strictEqual(second[0].findings.length, 1);
+  assert.strictEqual(second[0].findings[0].name, 'Sara');
+  assert.strictEqual(second[0].findings[0].id, finding.id, 'deterministic ids collide with nothing');
+});
+
+test('the MODEL\'s original signature is what stops the repeat', () => {
+  const first = scanFamily([saraRecord], new Set());
+  // Exactly the payload the renderer sends after an edited accept: the identity + phrasing main
+  // stamped on the finding, which is the model's "Sara · daughter", NOT the reviewer's "Sarah".
+  const fields = rejections.findingRejectionFields(first[0], first[0].findings[0]);
+  assert.strictEqual(fields.subjectName, 'Sara');
+  assert.strictEqual(fields.relationship, 'daughter');
+
+  const rejected = new Set([rejections.rejectionSignature(fields)]);
+
+  assert.deepStrictEqual(scanFamily([saraRecord], rejected), [], 'the row is gone for good');
+});
+
+test('a genuinely different relative, named in a later message, still surfaces', () => {
+  const fields = rejections.findingRejectionFields(
+    scanFamily([saraRecord], new Set())[0],
+    scanFamily([saraRecord], new Set())[0].findings[0],
+  );
+  const rejected = new Set([rejections.rejectionSignature(fields)]);
+  const laterRecord = {
+    candidate: { id: '9002', source: 'imessage', handle: REPEAT_HANDLE, date: '2025-09-01', is_from_me: 0, text: 'my daughter Mia started school this week' },
+    model: 'fake',
+    ok: true,
+    extraction: { family: [{ name: 'Mia', relationship: 'daughter' }], birthdays: [] },
+  };
+
+  const contacts = scanFamily([saraRecord, laterRecord], rejected);
+
+  // Different subject, different signature — the suppression is narrow, not a mute on the contact.
+  assert.deepStrictEqual(
+    contacts[0].findings.map((f) => `${f.name} · ${f.relationship}`),
+    ['Mia · daughter'],
+  );
+});
+
+// ── a "name" that names NOBODY produces no row at all ───────────────────────────────────────────
+// A family finding whose name is made of kinship words asks the reviewer to type a third party's name
+// out of their own head, on the strength of a message that only establishes the person HAS a mother.
+// Nothing to recognise, nothing to review — so staging refuses to emit it. This is the one
+// implementation: a rehydrate's re-derivation replays through stageAggregate too.
+const staged1 = (text, family) => scanFamily([{
+  candidate: { id: '8001', source: 'imessage', handle: REPEAT_HANDLE, date: '2025-01-05', is_from_me: 0, text },
+  model: 'fake',
+  ok: true,
+  extraction: { family: [family], birthdays: [] },
+}], new Set());
+
+for (const [label, text, family] of [
+  ['the name IS the relationship', 'for what it\'s worth, my mom is pro data centre.', { name: 'mom', relationship: 'mom' }],
+  ['the same, for a sibling', 'Things are ok. I haven\'t had a lot of contact with my brother.', { name: 'brother', relationship: 'brother' }],
+  ['a plural, which is not one nameable person', 'our kids are finally back in school', { name: 'our kids', relationship: 'children' }],
+  ['a compound kinship phrase', 'my mother in law is visiting next week', { name: 'mother in law', relationship: 'mom' }],
+  // Parse garbage: "creation" is noise bolted onto a kinship word, so the kinship word is the only
+  // real content and the row still names nobody. A naive "every token is kinship" test would keep it.
+  ['a parse artefact around a kinship word', 'We petitioned mother creation for guidance, and my mom agreed.', { name: 'mother creation', relationship: 'mom' }],
+]) {
+  test(`staging emits nothing when ${label}`, () => {
+    assert.deepStrictEqual(staged1(text, family), [], 'no row, and therefore no card');
+  });
+}
+
+// ── …but a stand-in that DOES point at one person is kept, and still asks for the name ──────────
+// These are rows the reviewer can act on: they may not have typed a name, but "skies" and "kiddo"
+// pick out somebody specific, so naming them is recognition rather than invention. Pinned so a later
+// change can't quietly widen the drop back out over them.
+for (const [label, text, family, expected] of [
+  ['a lowercase stand-in for a specific person', 'Wish I had my wife skies here', { name: 'skies', relationship: 'wife' }, 'skies · wife'],
+  ['initials', 'My dad jj said he would drive us to the airport.', { name: 'jj', relationship: 'dad' }, 'jj · dad'],
+  ['a diminutive used instead of a name', 'I just can’t talk about till after the kiddo is born ha!', { name: 'kiddo', relationship: 'child' }, 'kiddo · child'],
+]) {
+  test(`staging KEEPS ${label}, flagged for a name`, () => {
+    const contacts = staged1(text, family);
+
+    assert.strictEqual(contacts.length, 1, `${expected} should still have a card`);
+    assert.deepStrictEqual(contacts[0].findings.map((f) => `${f.name} · ${f.relationship}`), [expected]);
+    // The row is honest about what it lacks: the review card shows the empty field, the dashed border
+    // and "Needs a name", and Accept stays disabled until one is supplied.
+    assert.strictEqual(contacts[0].findings[0].namePlaceholder, true);
+    assert.strictEqual(contacts[0].findings[0].autoEligible, false, 'never applied unattended');
+  });
+}
+
+// The regression that matters most: the rule keys on the NAME having a referent, never on the
+// relationship being a parent/sibling. Same sentence, same relationship, one real name in it.
+test('staging still surfaces the same shape of sentence when it actually names someone', () => {
+  const contacts = staged1(
+    'for what it\'s worth, my mom Susan is pro data centre.',
+    { name: 'Susan', relationship: 'mom' },
+  );
+
+  assert.deepStrictEqual(
+    contacts[0].findings.map((f) => `${f.name} · ${f.relationship}`),
+    ['Susan · mom'],
+  );
+  assert.ok(!contacts[0].findings[0].namePlaceholder);
+});
+
 // ── makeFinding: birthday-vs-date-in-text classification ────────────────────────────────────────
 test('makeFinding: a date backed by explicit birthday language IS a confirmed birthday', () => {
   const slot = {
@@ -560,12 +811,437 @@ test('makeFinding: a pronoun subject is dropped even when the birthday is confir
   assert.strictEqual(finding.person, 'them'); // raw person preserved (reject signature stays stable)
 });
 
+// ── birthday subject rejection + owner-card birthdays ───────────────────────────────────────────
+// The two messages VERBATIM from the user's own scan that produced "Jeff's birthday · December 30"
+// and "Matt's birthday · December 30" with the subjects "cheater" and "Ryan".
+const OUTBOUND_CHEATER_BIRTHDAY = 'It was actually my cheater birthday. My real birthday is December 30, '
+  + 'but that’s an impossible time to get people together. You were missed!';
+const OUTBOUND_BANGER_BIRTHDAY = 'Hey Matt. It was a banger, I’m still recovering, ha ha. You know this was '
+  + 'a cheater birthday for me because it’s when everybody can make it. My actual birthday is December 30 '
+  + 'which is a terrible time. We’re gonna be in Baja until February but let’s catch up when I’m back.';
+const OWNER_IDENTITY = { displayName: 'Ryan Holmes', handles: ['+14155550199'], selfPersonId: 'self-person-1' };
+
+test('makeFinding: a common noun lifted out of the message is never surfaced as the subject', () => {
+  const slot = {
+    person: 'cheater',
+    date: 'December 30',
+    md: '12-30',
+    models: ['fake'],
+    sources: [{ id: '1001', source: 'imessage', text: OUTBOUND_CHEATER_BIRTHDAY }],
+  };
+
+  const finding = job.makeFinding('birthday', '+12145364007', slot, 1, { owner: OWNER_IDENTITY });
+
+  assert.strictEqual(finding.birthdayConfirmed, true, 'the words do say "birthday"');
+  assert.strictEqual(finding.subjectName, null, '"cheater" is not a name');
+  assert.strictEqual(finding.person, 'cheater', 'the raw word is preserved for a stable reject signature');
+});
+
+test('makeFinding: the owner\'s own name is not a third-party subject', () => {
+  const slot = {
+    person: 'Ryan',
+    date: 'December 30',
+    md: '12-30',
+    models: ['fake'],
+    sources: [{ id: '1002', source: 'imessage', text: OUTBOUND_BANGER_BIRTHDAY }],
+  };
+
+  const finding = job.makeFinding('birthday', '+16047265908', slot, 1, { owner: OWNER_IDENTITY });
+
+  assert.strictEqual(finding.subjectName, null);
+});
+
+test('makeFinding: an owner-card birthday is flagged, confirmed, and has no subject name', () => {
+  const slot = {
+    person: '',
+    date: 'December 30',
+    md: '12-30',
+    ownerBirthday: true,
+    models: ['fake'],
+    sources: [{ id: '1001', source: 'imessage', text: OUTBOUND_CHEATER_BIRTHDAY }],
+  };
+
+  const finding = job.makeFinding('birthday', 'me/unknown', slot, 1, { owner: OWNER_IDENTITY });
+
+  assert.strictEqual(finding.ownerBirthday, true);
+  assert.strictEqual(finding.birthdayConfirmed, true);
+  assert.strictEqual(finding.subjectName, null, 'the subject is the user; the card says so');
+  assert.strictEqual(finding.date, 'December 30');
+});
+
+test('makeFinding: a family finding never gains the birthday-only owner flag', () => {
+  const slot = { name: 'Sarah', relationship: 'wife', ownerBirthday: true, models: ['fake'], sources: [] };
+
+  const finding = job.makeFinding('family', '+15551234567', slot, 1, { owner: OWNER_IDENTITY });
+
+  assert.strictEqual(finding.ownerBirthday, undefined);
+});
+
+test('buildTeaser: a birthday attributed to the USER is teased as theirs', () => {
+  const guards = require('../lib/assistantGuards');
+  const guarded = guards.guardExtraction(
+    { birthdays: [{ person: 'cheater', date: 'December 30' }] },
+    OUTBOUND_CHEATER_BIRTHDAY,
+    { isFromMe: 1, contactName: 'Jeff Rosenthal', owner: OWNER_IDENTITY },
+  );
+
+  const teaser = job.buildTeaser(guarded, { contactName: 'Jeff Rosenthal', sourceText: OUTBOUND_CHEATER_BIRTHDAY });
+
+  assert.deepStrictEqual(teaser, { text: '🎂 Your birthday · December 30', kind: 'birthday' });
+});
+
+test('stageAggregate: an owner birthday stages onto the You card at the REAL self person', () => {
+  const aggregated = {
+    'me/unknown': {
+      family: [],
+      birthdays: [{
+        person: '',
+        date: 'December 30',
+        ownerBirthday: true,
+        models: ['fake'],
+        sources: [{ id: '1001', source: 'imessage', text: OUTBOUND_CHEATER_BIRTHDAY }],
+      }],
+    },
+  };
+
+  const staged = job.stageAggregate(aggregated, job.buildContactIndex(CONTACTS), {
+    providerCount: 1,
+    owner: OWNER_IDENTITY,
+  });
+
+  assert.strictEqual(staged.length, 1);
+  assert.strictEqual(staged[0].isOwner, true);
+  assert.strictEqual(staged[0].personId, 'self-person-1', 'the designated self row, never the synthetic id');
+  assert.strictEqual(staged[0].findings[0].ownerBirthday, true);
+  assert.strictEqual(staged[0].findings[0].birthdayConfirmed, true);
+});
+
+// ── restageBirthdays (checkpoint re-derivation) ─────────────────────────────────────────────────
+/** A staged contact holding one birthday finding in the PRE-FIX shape (no birthdayConfirmed/subjectName). */
+function staleBirthdayContact(handle, personId, personName, person, date, text, isFromMe) {
+  return {
+    handle,
+    personId,
+    personName,
+    matched: true,
+    findings: [{
+      kind: 'birthday',
+      models: ['apple-fm'],
+      sources: [{ id: `${handle}-1`, source: 'imessage', date: '2024-10-25', is_from_me: isFromMe, snippet: text, text }],
+      sourceKinds: ['imessage'],
+      bothModelsAgreed: false,
+      id: `${handle}::birthday::${person.toLowerCase()}|12-30`,
+      person,
+      date,
+      md: '12-30',
+      highConfidence: true,
+      autoEligible: true,
+      defaultAccept: true,
+    }],
+  };
+}
+
+test('restageBirthdays: a checkpoint written before birthdayConfirmed existed gains it on replay', () => {
+  const stale = [staleBirthdayContact('+15551234567', 'p1', 'Sarah Contact', 'Sarah', 'March 3', "Sarah's birthday is March 3", 0)];
+  stale[0].findings[0].md = '3-3';
+  stale[0].findings[0].id = '+15551234567::birthday::sarah|3-3';
+  assert.strictEqual('birthdayConfirmed' in stale[0].findings[0], false, 'the stale shape has no such field');
+
+  const restaged = job.restageBirthdays(stale, {
+    index: job.buildContactIndex(CONTACTS),
+    owner: OWNER_IDENTITY,
+  });
+
+  const finding = restaged[0].findings[0];
+  assert.strictEqual(finding.birthdayConfirmed, true, 'not undefined, and not defaulted to false');
+  assert.strictEqual(finding.subjectName, 'Sarah');
+});
+
+test('restageBirthdays: the two live December 30 findings move to the You card and merge', () => {
+  const stale = [
+    staleBirthdayContact('+12145364007', 'p-jeff', 'Jeff Rosenthal', 'cheater', 'December 30', OUTBOUND_CHEATER_BIRTHDAY, 1),
+    staleBirthdayContact('+16047265908', 'p-matt', 'Matt Switzer', 'Ryan', 'December 30', OUTBOUND_BANGER_BIRTHDAY, 1),
+  ];
+
+  const restaged = job.restageBirthdays(stale, { index: null, owner: OWNER_IDENTITY });
+
+  assert.deepStrictEqual(restaged.map((c) => c.handle), ['me/unknown'], 'neither friend keeps a birthday');
+  const owner = restaged[0];
+  assert.strictEqual(owner.isOwner, true);
+  assert.strictEqual(owner.personId, 'self-person-1');
+  assert.strictEqual(owner.findings.length, 1, 'both messages fold into one finding');
+  assert.strictEqual(owner.findings[0].ownerBirthday, true);
+  assert.strictEqual(owner.findings[0].birthdayConfirmed, true);
+  assert.strictEqual(owner.findings[0].date, 'December 30');
+  assert.strictEqual(owner.findings[0].sources.length, 2, 'both messages are kept as evidence');
+});
+
+test('restageBirthdays: family findings and already-applied birthdays are left exactly as they were', () => {
+  const applied = staleBirthdayContact('+12145364007', 'p-jeff', 'Jeff Rosenthal', 'cheater', 'December 30', OUTBOUND_CHEATER_BIRTHDAY, 1);
+  applied.findings[0].applyResult = { status: 'applied' };
+  const family = { id: 'fam-1', kind: 'family', name: 'Sarah', relationship: 'wife', models: ['apple-fm'], sources: [] };
+  applied.findings.push(family);
+
+  const restaged = job.restageBirthdays([applied], { index: null, owner: OWNER_IDENTITY });
+
+  assert.strictEqual(restaged.length, 1, 'nothing moved to the You card');
+  assert.strictEqual(restaged[0].handle, '+12145364007');
+  assert.deepStrictEqual(restaged[0].findings.map((f) => f.id), [applied.findings[0].id, 'fam-1']);
+  assert.deepStrictEqual(restaged[0].findings[1], family, 'the family finding is untouched');
+});
+
+test('restageBirthdays: no birthday findings at all is a no-op that returns the same array', () => {
+  const contacts = [{ handle: '+15551234567', personId: 'p1', personName: 'Sarah', matched: true, findings: [{ id: 'f', kind: 'family', name: 'Sarah', relationship: 'wife', models: [], sources: [] }] }];
+
+  assert.strictEqual(job.restageBirthdays(contacts, { owner: OWNER_IDENTITY }), contacts);
+  assert.deepStrictEqual(job.restageBirthdays([], {}), []);
+});
+
+// ── restageFindings: family rows replay too ─────────────────────────────────────────────────────
+// The user's nine-day-old checkpoint predates BOTH the placeholder rule and the self-reference guard,
+// so its family rows carry neither: "mom" is offered as if it were a name with Accept enabled, and
+// "Uncle Rick · uncle" sits on Rick Holmes's own card. Replaying the persisted evidence through
+// today's guards is what reaches an existing queue without asking the user to re-scan.
+/** A staged FAMILY finding in the pre-fix shape (no namePlaceholder field at all). */
+function staleFamilyContact(handle, personId, personName, name, relationship, text) {
+  return {
+    handle,
+    personId,
+    personName,
+    matched: true,
+    findings: [{
+      kind: 'family',
+      models: ['apple-fm'],
+      sources: [{ id: `${handle}-1`, source: 'imessage', date: '2025-07-01', is_from_me: 0, snippet: text, text }],
+      sourceKinds: ['imessage'],
+      bothModelsAgreed: false,
+      id: `${handle}::family::${name.toLowerCase()}|${relationship}`,
+      name,
+      relationship,
+      birthday: null,
+      highConfidence: true,
+      autoEligible: true,
+      defaultAccept: true,
+    }],
+  };
+}
+
+test('restageFindings: a row naming nobody is DROPPED from an old checkpoint', () => {
+  const stale = [staleFamilyContact('+15551110000', 'p-joel', 'Joel Hansen', 'mom', 'mom', 'for what it\'s worth, my mom is pro data centre.')];
+  assert.strictEqual('namePlaceholder' in stale[0].findings[0], false, 'the stale shape has no such field');
+
+  const restaged = job.restageFindings(stale, { index: null, owner: OWNER_IDENTITY });
+
+  assert.deepStrictEqual(restaged, [], 'no row, and the emptied card goes with it');
+});
+
+// Same replay, opposite outcome — the two paths share ONE implementation, so a rehydrated queue and a
+// fresh scan cannot disagree about which placeholders are worth showing.
+test('restageFindings: a stand-in that names someone is KEPT and gains the flag it lacked', () => {
+  const stale = [staleFamilyContact('+15552223333', 'p-sharam', 'Sharam Rafaziti', 'skies', 'wife', 'Wish I had my wife skies here')];
+  assert.strictEqual('namePlaceholder' in stale[0].findings[0], false);
+
+  const restaged = job.restageFindings(stale, { index: null, owner: OWNER_IDENTITY });
+
+  assert.strictEqual(restaged.length, 1);
+  assert.strictEqual(restaged[0].findings[0].name, 'skies');
+  assert.strictEqual(restaged[0].findings[0].namePlaceholder, true, 'the replay is what puts the flag on');
+});
+
+test('restageFindings: a REAL name in an old checkpoint survives the replay', () => {
+  const stale = [staleFamilyContact('+15551110000', 'p-joel', 'Joel Hansen', 'Susan', 'mom', 'for what it\'s worth, my mom Susan is pro data centre.')];
+
+  const restaged = job.restageFindings(stale, { index: null, owner: OWNER_IDENTITY });
+
+  assert.strictEqual(restaged.length, 1);
+  assert.deepStrictEqual(
+    restaged[0].findings.map((f) => `${f.name} · ${f.relationship}`),
+    ['Susan · mom'],
+  );
+});
+
+// "Uncle Rick" classifies as a real NAME, so the placeholder rule never touches it — it needs the
+// self-reference guard specifically, which refuses to make a person their own relative.
+test('restageFindings: the self-reference row is dropped by the guard, not by the name rule', () => {
+  const stale = [staleFamilyContact('+15552220000', 'p-rick', 'Rick Holmes', 'Uncle Rick', 'uncle', 'Happy birthday! — Uncle Rick')];
+  const guards = require('../lib/assistantGuards');
+  assert.notStrictEqual(guards.classifyFamilyName('Uncle Rick', 'Happy birthday! — Uncle Rick'), 'placeholder');
+
+  const restaged = job.restageFindings(stale, { index: null, owner: OWNER_IDENTITY });
+
+  assert.ok(!restaged.some((c) => c.findings.some((f) => f.name === 'Uncle Rick')));
+});
+
+test('restageFindings: an APPLIED family row is passed through untouched and never replayed', () => {
+  const stale = [staleFamilyContact('+15551110000', 'p-joel', 'Joel Hansen', 'mom', 'mom', 'my mom is pro data centre.')];
+  stale[0].findings[0].applyResult = { status: 'applied' };
+  const before = JSON.parse(JSON.stringify(stale[0].findings[0]));
+
+  const restaged = job.restageFindings(stale, { index: null, owner: OWNER_IDENTITY });
+
+  assert.strictEqual(restaged.length, 1, 'a settled row keeps its card');
+  assert.deepStrictEqual(restaged[0].findings[0], before, 'the outcome is not re-derived away');
+});
+
+// ── suppressKnownFindings: what the card already says is not a suggestion ────────────────────────
+const relEquiv = require('../lib/relationshipEquivalence');
+
+/** The `known` shape loadKnownFacts builds, from plain rows. */
+function knownFacts({ relationships = [], birthdays = [] } = {}) {
+  return {
+    relationships: relEquiv.buildRelationshipIndex(relationships),
+    birthdays: new Map(birthdays.map((b) => [b.personId, { month: b.month, day: b.day, key: `${b.month}-${b.day}` }])),
+  };
+}
+
+function familyFinding(id, name, relationship) {
+  return { id, kind: 'family', name, relationship, models: ['fake'], sources: [] };
+}
+
+// The reported case. Grace's card says "Rufus · son" and "Clinton · husband" BECAUSE the reviewer
+// corrected two findings that read "· child" — so a re-scan proposing "· child" again is the
+// correction being thrown away, fourteen times over across the queue.
+test('suppressKnownFindings: a relationship the card already carries is not re-offered', () => {
+  const contacts = [{
+    handle: 'h-grace',
+    personId: 'p-grace',
+    findings: [
+      familyFinding('f1', 'Rufus', 'child'),
+      familyFinding('f2', 'Clinton', 'child'),
+      familyFinding('f3', 'Maya', 'child'),
+    ],
+  }];
+  const known = knownFacts({
+    relationships: [
+      { personId: 'p-grace', name: 'Rufus', relationship: 'Child', source: 'assistant' },
+      { personId: 'p-grace', name: 'Clinton Carter', relationship: 'Partner/Spouse', source: 'manual' },
+    ],
+  });
+
+  const out = job.suppressKnownFindings(contacts, known);
+
+  // Rufus is already recorded as a child; Clinton is recorded as a SPOUSE, which does not answer a
+  // "child" claim — the correction there changed the kinship, so the row is genuinely still open.
+  assert.deepStrictEqual(out[0].findings.map((f) => f.name), ['Clinton', 'Maya']);
+});
+
+test('suppressKnownFindings: a genuinely NEW relative on the same card still surfaces', () => {
+  const contacts = [{ handle: 'h', personId: 'p-grace', findings: [familyFinding('f', 'Maya', 'daughter')] }];
+  const known = knownFacts({ relationships: [{ personId: 'p-grace', name: 'Rufus', relationship: 'Child' }] });
+
+  assert.deepStrictEqual(job.suppressKnownFindings(contacts, known)[0].findings.map((f) => f.name), ['Maya']);
+});
+
+test('suppressKnownFindings: a settled row is never suppressed — it records an outcome', () => {
+  const applied = { ...familyFinding('f', 'Rufus', 'child'), applyResult: { status: 'applied' } };
+  const known = knownFacts({ relationships: [{ personId: 'p-grace', name: 'Rufus', relationship: 'son' }] });
+
+  const out = job.suppressKnownFindings([{ handle: 'h', personId: 'p-grace', findings: [applied] }], known);
+
+  assert.deepStrictEqual(out[0].findings, [applied]);
+});
+
+test('suppressKnownFindings: an unmatched contact has no card to check against', () => {
+  const contacts = [{ handle: 'h', personId: null, findings: [familyFinding('f', 'Rufus', 'child')] }];
+  const known = knownFacts({ relationships: [{ personId: 'p-grace', name: 'Rufus', relationship: 'son' }] });
+
+  assert.strictEqual(job.suppressKnownFindings(contacts, known)[0].findings.length, 1);
+});
+
+const bdayFinding = (id, md) => ({ id, kind: 'birthday', person: '', date: 'December 30', md, models: ['fake'], sources: [] });
+
+test('suppressKnownFindings: the birthday already on file is dropped, a DIFFERENT one is flagged', () => {
+  const known = knownFacts({ birthdays: [{ personId: 'p-self', month: 12, day: 30 }] });
+
+  const same = job.suppressKnownFindings(
+    [{ handle: 'me/unknown', personId: 'p-self', findings: [bdayFinding('f', '12-30')] }],
+    known,
+  );
+  assert.deepStrictEqual(same, [], 'nothing to decide — the card already says exactly this');
+
+  const different = job.suppressKnownFindings(
+    [{ handle: 'me/unknown', personId: 'p-self', findings: [{ ...bdayFinding('f', '3-3'), date: 'March 3' }] }],
+    known,
+  );
+  // Kept, but annotated: the write is fill-empty-only, so this row can only land by overwriting, and
+  // the review card needs to say so rather than spending an Accept on a certain "already set".
+  assert.deepStrictEqual(different[0].findings[0].existingBirthday, { month: 12, day: 30 });
+});
+
+test('suppressKnownFindings: a person with no birthday on file gets no annotation', () => {
+  const out = job.suppressKnownFindings(
+    [{ handle: 'h', personId: 'p1', findings: [bdayFinding('f', '12-30')] }],
+    knownFacts({}),
+  );
+
+  assert.strictEqual(out[0].findings[0].existingBirthday, undefined);
+});
+
+test('suppressKnownFindings: with nothing known it returns the input untouched', () => {
+  const contacts = [{ handle: 'h', personId: 'p1', findings: [familyFinding('f', 'Rufus', 'child')] }];
+
+  assert.strictEqual(job.suppressKnownFindings(contacts, null), contacts);
+  assert.strictEqual(job.suppressKnownFindings(contacts, {}), contacts);
+});
+
+test('planApply: an owner-card birthday writes to the real self person, honouring replace', () => {
+  const findingById = new Map([
+    ['f-bday', { id: 'f-bday', kind: 'birthday', person: '', date: 'December 30', md: '12-30', ownerBirthday: true }],
+  ]);
+
+  const fill = job.planApply(findingById, {
+    contacts: [{ handle: 'me/unknown', personId: 'self-person-1', acceptedFindingIds: ['f-bday'] }],
+  });
+  assert.ok(!fill.intents.some((i) => i.op === 'create'), 'the owner is never created as a new person');
+  assert.deepStrictEqual(fill.intents[0], {
+    op: 'update',
+    findingId: 'f-bday',
+    contactTag: 'c0',
+    input: { id: 'self-person-1', birthday: { month: 12, day: 30, year: null }, overwrite: false },
+  });
+
+  // Fill-empty-only by default: replacing a birthday the user already has is an explicit opt-in.
+  const replace = job.planApply(findingById, {
+    contacts: [{ handle: 'me/unknown', personId: 'self-person-1', acceptedFindingIds: ['f-bday'], replaceFindingIds: ['f-bday'] }],
+  });
+  assert.strictEqual(replace.intents[0].input.overwrite, true);
+});
+
+test('apply: an owner birthday with no designated self person fails loudly instead of orphaning', async () => {
+  // The user has a profile but never picked which contact is them, so the owner card can only offer
+  // the synthetic "you" id — an id with no people row behind it. Writing a birthday against it would
+  // land nowhere and read back nowhere, so the finding is refused with an actionable reason.
+  const writes = [];
+  const j = job.createAssistantJob({
+    scanImessage: () => [{ id: '1', source: 'imessage', handle: 'me/unknown', date: '2024-10-25', is_from_me: 1, text: OUTBOUND_CHEATER_BIRTHDAY }],
+    scanWhatsapp: () => [],
+    getProvider: () => ({
+      isAvailable: async () => ({ available: true }),
+      extract: async () => [{ ok: true, extraction: { family: [], birthdays: [{ person: 'cheater', date: 'December 30' }] } }],
+    }),
+    listContacts: () => [],
+    getOwnerIdentity: () => ({ displayName: 'Ryan Holmes', handles: [], selfPersonId: job.SELF_PROFILE_PERSON_ID }),
+    forwardWrite: async (op, input) => { writes.push({ op, input }); return { ok: true, id: 'x', fields: [] }; },
+  });
+
+  await j.start({ provider: 'fake', scope: 'all' });
+  const owner = j.getState().contacts.find((c) => c.isOwner);
+  assert.ok(owner, 'the owner card holds the birthday');
+  assert.strictEqual(owner.findings[0].ownerBirthday, true);
+
+  const result = await j.apply({ contacts: [{ handle: owner.handle, personId: owner.personId, acceptedFindingIds: [owner.findings[0].id] }] });
+
+  assert.deepStrictEqual(writes, [], 'nothing is written against the synthetic self id');
+  assert.strictEqual(result.results[0].status, 'invalid');
+  assert.strictEqual(result.results[0].reason, job.NO_SELF_PERSON_REASON);
+});
+
 // ── per-match rejections filter ─────────────────────────────────────────────────────────────────
 test('filterRejectedContacts: drops the rejected finding and any contact left empty', () => {
   const aggregated = {
     '+15551234567': {
       family: [{ name: 'Sarah', relationship: 'wife', birthday: 'March 3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 's' }] }],
-      birthdays: [{ person: 'Sarah', date: 'March 3', md: '3-3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 's' }] }],
+      birthdays: [{ person: 'Sarah', date: 'March 3', md: '3-3', models: ['fake'], sources: [{ id: '1001', source: 'imessage', snippet: 'her birthday is March 3' }] }],
     },
     '15559998888': {
       family: [{ name: 'Tommy', relationship: 'son', models: ['fake'], sources: [{ id: '5001', source: 'whatsapp', snippet: 't' }] }],
@@ -597,6 +1273,73 @@ test('filterRejectedContacts: an empty rejection set returns the contacts unchan
 
   assert.strictEqual(filtered.length, 1);
   assert.strictEqual(filtered[0].findings.length, 1);
+});
+
+test('filterRejectedContacts: rejecting ONE birthday leaves the contact\'s other dates alone', () => {
+  // The reported bug: a contact with several rows whose subject word is never displayed collapsed to
+  // a single signature (identity + '' + the model's raw `person` word), so rejecting one suppressed
+  // them all. The date is part of the v2 signature, so it no longer does.
+  const src = (id, text) => [{ id, source: 'imessage', text, snippet: text }];
+  const aggregated = {
+    '+15551234567': {
+      family: [],
+      birthdays: [
+        { person: 'them', date: 'June 18', models: ['fake'], sources: src('1', 'their birthday is June 18th') },
+        { person: 'them', date: 'December 11', models: ['fake'], sources: src('2', 'birthday party December 11th after school') },
+      ],
+    },
+  };
+  const staged = job.stageAggregate(aggregated, job.buildContactIndex(CONTACTS), { providerCount: 1 });
+  const june = staged[0].findings.find((f) => f.date === 'June 18');
+
+  const filtered = job.filterRejectedContacts(staged, new Set([findingRejectionSignature(staged[0], june)]));
+
+  assert.deepStrictEqual(filtered[0].findings.map((f) => f.date), ['December 11']);
+});
+
+test('filterRejectedContacts: two rows that READ the same are one recommendation, one rejection', () => {
+  // "Birthday · December 11" twice — the model's hidden `person` word differs ("them" vs "mom"), but
+  // neither is ever displayed, so both share a signature and one click clears the pair.
+  const src = (id, text) => [{ id, source: 'imessage', text, snippet: text }];
+  const aggregated = {
+    '+15551234567': {
+      family: [],
+      birthdays: [
+        { person: 'them', date: 'December 11', models: ['fake'], sources: src('1', 'birthday party December 11th after school') },
+        { person: 'mom', date: 'December 11', models: ['fake'], sources: src('2', 'birthday on December 11 with mom') },
+      ],
+    },
+  };
+  const staged = job.stageAggregate(aggregated, job.buildContactIndex(CONTACTS), { providerCount: 1 });
+  const [first, second] = staged[0].findings;
+
+  assert.strictEqual(
+    findingRejectionSignature(staged[0], first),
+    findingRejectionSignature(staged[0], second),
+    'two indistinguishable rows share one signature',
+  );
+  const filtered = job.filterRejectedContacts(staged, new Set([findingRejectionSignature(staged[0], first)]));
+  assert.strictEqual(filtered.length, 0, 'one rejection clears the pair (and empties the contact)');
+});
+
+test('withRejectionIdentity stamps each finding with the signature + fields the renderer echoes back', () => {
+  const staged = job.stageAggregate({
+    '+15551234567': {
+      family: [{ name: 'Sarah', relationship: 'wife', models: ['fake'], sources: [] }],
+      birthdays: [{ person: 'Sarah', date: 'March 3', models: ['fake'], sources: [] }],
+    },
+  }, job.buildContactIndex(CONTACTS), { providerCount: 1 });
+
+  const stamped = job.withRejectionIdentity(staged);
+
+  for (const f of stamped[0].findings) {
+    assert.ok(f.rejection.signature, 'every finding carries a signature');
+    // Re-hashing the forwarded fields (what the reject IPC sends) lands on the same signature, so the
+    // write path and the filter path can never disagree.
+    assert.strictEqual(rejectionSignature(f.rejection.fields), f.rejection.signature);
+  }
+  // Stamping is snapshot-only: the staged/checkpointed findings stay derivation-free.
+  assert.ok(!('rejection' in staged[0].findings[0]));
 });
 
 test('start: a persisted rejection drops the match from the review view AND from rehydrate', async () => {
@@ -650,6 +1393,121 @@ test('planApply: matched contact → update(birthday) + addRelationships(family)
   assert.ok(rel, 'family → addRelationships intent');
   assert.strictEqual(rel.input.relationships[0].relationship, 'wife');
   assert.deepStrictEqual(rel.input.relationships[0].birthday, { month: 3, day: 3, year: null });
+});
+
+// ── the reviewer-supplied relationship birthday (Assistant family rows) ───────────────────────────
+test('planApply: a reviewer-supplied birthday fills a family row that had none', () => {
+  // The ordinary case, and the reason the feature exists: the model almost never extracts a
+  // relative's birthday, so the review row is the only place the triple can come from.
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Alex', relationship: 'sister' }],
+  ]);
+
+  const { intents, invalid } = job.planApply(findingById, {
+    contacts: [{
+      handle: 'h', personId: 'p1', acceptedFindingIds: ['f-fam'],
+      birthdayOverrides: { 'f-fam': { month: 3, day: 2, year: 1988 } },
+    }],
+  });
+
+  assert.strictEqual(invalid.length, 0);
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.deepStrictEqual(rel.input.relationships[0].birthday, { month: 3, day: 2, year: 1988 });
+});
+
+test('planApply: a supplied birthday with no year writes a null year, not a missing field', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Alex', relationship: 'sister' }],
+  ]);
+
+  const { intents } = job.planApply(findingById, {
+    contacts: [{
+      handle: 'h', personId: 'p1', acceptedFindingIds: ['f-fam'],
+      birthdayOverrides: { 'f-fam': { month: 3, day: 2, year: null } },
+    }],
+  });
+
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.deepStrictEqual(rel.input.relationships[0].birthday, { month: 3, day: 2, year: null });
+});
+
+test('planApply: a supplied birthday overrides the one the model extracted', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Sarah', relationship: 'wife', birthday: 'March 3' }],
+  ]);
+
+  const { intents } = job.planApply(findingById, {
+    contacts: [{
+      handle: 'h', personId: 'p1', acceptedFindingIds: ['f-fam'],
+      birthdayOverrides: { 'f-fam': { month: 7, day: 14, year: null } },
+    }],
+  });
+
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.deepStrictEqual(rel.input.relationships[0].birthday, { month: 7, day: 14, year: null });
+});
+
+test('planApply: an unusable override falls back to the finding rather than failing the write', () => {
+  // The birthday is the OPTIONAL half of a family write, so a malformed one (a stale renderer, a
+  // replayed payload) must not cost the reviewer the relationship they actually accepted.
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Sarah', relationship: 'wife', birthday: 'March 3' }],
+    ['f-bare', { id: 'f-bare', kind: 'family', name: 'Alex', relationship: 'sister' }],
+  ]);
+
+  const kept = job.planApply(findingById, {
+    contacts: [{
+      handle: 'h', personId: 'p1', acceptedFindingIds: ['f-fam'],
+      birthdayOverrides: { 'f-fam': { month: 13, day: 40 } },
+    }],
+  });
+  const none = job.planApply(findingById, {
+    contacts: [{
+      handle: 'h', personId: 'p1', acceptedFindingIds: ['f-bare'],
+      birthdayOverrides: { 'f-bare': { month: 'x', day: null } },
+    }],
+  });
+
+  assert.strictEqual(kept.invalid.length, 0);
+  assert.deepStrictEqual(
+    kept.intents.find((i) => i.op === 'addRelationships').input.relationships[0].birthday,
+    { month: 3, day: 3, year: null },
+  );
+  assert.strictEqual(
+    none.intents.find((i) => i.op === 'addRelationships').input.relationships[0].birthday,
+    undefined,
+  );
+});
+
+test('planApply: no birthdayOverrides writes exactly what it always did', () => {
+  const findingById = new Map([
+    ['f-fam', { id: 'f-fam', kind: 'family', name: 'Alex', relationship: 'sister' }],
+  ]);
+
+  const { intents } = job.planApply(findingById, {
+    contacts: [{ handle: 'h', personId: 'p1', acceptedFindingIds: ['f-fam'] }],
+  });
+
+  const rel = intents.find((i) => i.op === 'addRelationships');
+  assert.deepStrictEqual(rel.input.relationships[0], { name: 'Alex', relationship: 'sister', source: 'assistant' });
+});
+
+test('normalizeRelationshipBirthday bounds a supplied date without a DOM', () => {
+  const ok = job.normalizeRelationshipBirthday({ month: 3, day: 2, year: 1988 });
+  const noYear = job.normalizeRelationshipBirthday({ month: 3, day: 2 });
+  const emptyYear = job.normalizeRelationshipBirthday({ month: 3, day: 2, year: '' });
+  const refused = [
+    job.normalizeRelationshipBirthday(null),
+    job.normalizeRelationshipBirthday({ month: 13, day: 1 }),
+    job.normalizeRelationshipBirthday({ month: 1, day: 32 }),
+    job.normalizeRelationshipBirthday({ month: 1, day: 1, year: 1800 }),
+    job.normalizeRelationshipBirthday({ month: 1, day: 1, year: new Date().getFullYear() + 1 }),
+  ];
+
+  assert.deepStrictEqual(ok, { month: 3, day: 2, year: 1988 });
+  assert.deepStrictEqual(noYear, { month: 3, day: 2, year: null });
+  assert.deepStrictEqual(emptyYear, { month: 3, day: 2, year: null });
+  assert.deepStrictEqual(refused, [null, null, null, null, null]);
 });
 
 test('planApply: create-as-new emits a create intent first, children thread the new id', () => {
@@ -760,6 +1618,169 @@ test('start (review mode): idle→scanning→extracting→ready, stages all find
   assert.strictEqual(snap.counts.total, 2);
   assert.strictEqual(snap.reviewCount, 3); // Sarah family+birthday + Tommy family
   assert.strictEqual(bridge.calls.length, 0, 'review mode writes nothing pre-confirm');
+});
+
+// ── the CALENDAR source, end to end through the real job ─────────────────────────────────────────
+// The pure mining rules are covered in calendarBirthdays.test.js; what these pin is the wiring —
+// that a mined birthday reaches the review list with the right provenance, that it does so with no
+// messages at all, and that it survives the checkpoint re-derivation on relaunch.
+const CAL_PEOPLE = [{ id: 'p1', name: 'Sarah Chen', hidden: false, birthdayMonth: null, birthdayDay: null }];
+const CAL_EVENTS = [
+  { title: 'Sarah Chens birthday', occurredAt: Date.UTC(2024, 2, 2), allDay: true, eventType: null },
+  { title: 'Sarah Chens birthday', occurredAt: Date.UTC(2025, 2, 2), allDay: true, eventType: null },
+];
+
+test('start: a recurring calendar birthday reaches the review list, badged as calendar evidence', async () => {
+  const j = job.createAssistantJob({
+    scanImessage: () => [],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    listCalendarEvents: () => CAL_EVENTS,
+    listPeopleForBirthdays: () => CAL_PEOPLE,
+    forwardWrite: makeFakeBridge().forwardWrite,
+  });
+
+  await j.start({ provider: 'fake', scope: 'all', reviewMode: 'review' });
+  const snap = j.getState();
+  const sarah = snap.contacts.find((c) => c.personId === 'p1');
+
+  assert.ok(sarah, 'a contact the messages never mentioned still gets a card');
+  assert.strictEqual(sarah.findings.length, 1);
+  assert.strictEqual(sarah.findings[0].kind, 'birthday');
+  assert.strictEqual(sarah.findings[0].date, 'March 2');
+  assert.deepStrictEqual(sarah.findings[0].sourceKinds, ['calendar']);
+});
+
+test('start: a calendar birthday is CONFIRMED, so it is never labelled a bare date mention', async () => {
+  // The gate every birthday row passes through: `hasBirthdayCue` over the evidence text. A calendar
+  // title IS birthday language, so this should hold naturally — but a row that failed it would render
+  // as "Date mentioned" and be excluded from auto-apply, which would be silently wrong.
+  const j = job.createAssistantJob({
+    scanImessage: () => [],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    listCalendarEvents: () => CAL_EVENTS,
+    listPeopleForBirthdays: () => CAL_PEOPLE,
+    forwardWrite: makeFakeBridge().forwardWrite,
+  });
+
+  await j.start({ provider: 'fake', scope: 'all', reviewMode: 'review' });
+  const finding = j.getState().contacts.find((c) => c.personId === 'p1').findings[0];
+
+  assert.strictEqual(finding.birthdayConfirmed, true);
+  assert.strictEqual(finding.subjectName, 'Sarah Chen');
+});
+
+test('start: a calendar birthday lands on the SAME card as that person\'s message findings', async () => {
+  // Reusing the handle the message scan already resolved is what keeps one person to one card,
+  // instead of splitting them across a `person:<id>` card and a phone-number card.
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    listCalendarEvents: () => [
+      { title: 'Sarah Chens birthday', occurredAt: Date.UTC(2024, 6, 4), allDay: true },
+      { title: 'Sarah Chens birthday', occurredAt: Date.UTC(2025, 6, 4), allDay: true },
+    ],
+    listPeopleForBirthdays: () => CAL_PEOPLE,
+    forwardWrite: makeFakeBridge().forwardWrite,
+  });
+
+  await j.start({ provider: 'fake', scope: 'all', reviewMode: 'review' });
+  const cards = j.getState().contacts.filter((c) => c.personId === 'p1');
+
+  assert.strictEqual(cards.length, 1, 'one person, one card');
+  assert.strictEqual(cards[0].handle, SARAH.handle);
+});
+
+test('start: a recurring calendar birthday beats a message that names a DIFFERENT day', async () => {
+  // Two rows asserting two different birthdays for one person is worse than either alone. The
+  // calendar's evidence — the same title on the same month-day across years — is the date itself.
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    listCalendarEvents: () => CAL_EVENTS,
+    listPeopleForBirthdays: () => CAL_PEOPLE,
+    forwardWrite: makeFakeBridge().forwardWrite,
+  });
+
+  await j.start({ provider: 'fake', scope: 'all', reviewMode: 'review' });
+  const birthdays = j.getState().contacts
+    .find((c) => c.personId === 'p1').findings.filter((f) => f.kind === 'birthday');
+
+  assert.strictEqual(birthdays.length, 1);
+  assert.strictEqual(birthdays[0].date, 'March 2', 'the calendar\'s date, not the message\'s March 3');
+  assert.deepStrictEqual(birthdays[0].sourceKinds, ['calendar']);
+});
+
+test('start: a calendar birthday survives the checkpoint re-derivation on relaunch', async () => {
+  // The re-derivation replays every unsettled birthday through the same date-presence guard a message
+  // goes through. A finding evidenced only by a bare title carries no date and would vanish here.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-cal-'));
+  const checkpointPath = path.join(dir, 'assistant-scan.json');
+  const j = job.createAssistantJob({
+    scanImessage: () => [],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    listCalendarEvents: () => CAL_EVENTS,
+    listPeopleForBirthdays: () => CAL_PEOPLE,
+    forwardWrite: makeFakeBridge().forwardWrite,
+    checkpointPath,
+  });
+  await j.start({ provider: 'fake', scope: 'all', reviewMode: 'review' });
+
+  // Relaunch reads the checkpoint alone — no calendar reader is injected, exactly as a cold start
+  // before the next scan.
+  const relaunched = job.createAssistantJob({ checkpointPath });
+  const rehydrated = relaunched.rehydrate();
+  const finding = relaunched.getState().contacts.find((c) => c.personId === 'p1').findings[0];
+
+  assert.strictEqual(rehydrated, true);
+  assert.strictEqual(finding.date, 'March 2');
+  assert.strictEqual(finding.birthdayConfirmed, true);
+});
+
+test('start: a rejected calendar birthday stays rejected across a rescan', async () => {
+  const make = (rejections) => job.createAssistantJob({
+    scanImessage: () => [],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    listCalendarEvents: () => CAL_EVENTS,
+    listPeopleForBirthdays: () => CAL_PEOPLE,
+    listRejections: () => rejections,
+    forwardWrite: makeFakeBridge().forwardWrite,
+  });
+  const first = make([]);
+  await first.start({ provider: 'fake', scope: 'all', reviewMode: 'review' });
+  const contact = first.getState().contacts.find((c) => c.personId === 'p1');
+  // Exactly what the reject IPC sends: the identity main itself stamped on the finding.
+  const fields = contact.findings[0].rejection.fields;
+
+  const rescan = make([{ signature: rejectionSignature(fields) }]);
+  await rescan.start({ provider: 'fake', scope: 'all', reviewMode: 'review' });
+
+  assert.strictEqual(rescan.getState().reviewCount, 0);
+});
+
+test('start: no calendar reader at all leaves the run exactly as it was', async () => {
+  const j = job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [TOMMY],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    forwardWrite: makeFakeBridge().forwardWrite,
+  });
+
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+
+  assert.strictEqual(j.getState().reviewCount, 3);
 });
 
 // ── owner identity: prompt plumbing + deterministic self-guard ───────────────────────────────────
@@ -888,6 +1909,184 @@ test('apply: unmatched contact create-as-new creates a person then writes relati
   assert.strictEqual(relCall.input.id, 'new_1', 'created id threaded into the relationship write');
 });
 
+// ── owner-targeted writes: never anchor to the synthetic self id ────────────────────────────────
+// A family finding on the "You" card ("Ellie is your daughter", or a sign-off "Rick Holmes is your
+// uncle") targets the owner. When the owner card is backed only by the SYNTHETIC profile there is no
+// `people` row behind its id, so the write would insert a relationship anchored to nothing: success
+// toast, invisible row, data silently lost. That is the bug these two tests pin down.
+
+/** A note-to-self candidate whose family fact lands on the owner's "You" card. */
+const OWNER_NOTE = {
+  id: '9001',
+  source: 'imessage',
+  text: 'my daughter Ellie starts school today',
+  handle: 'me/unknown',
+  date: '2025-09-01',
+  is_from_me: 0,
+};
+
+function ownerJob({ forwardWrite, selfPersonId }) {
+  return job.createAssistantJob({
+    scanImessage: () => [OWNER_NOTE],
+    scanWhatsapp: () => [],
+    getProvider: () => ({
+      id: 'fake',
+      isAvailable: async () => ({ available: true }),
+      extract: async (cands) =>
+        cands.map((c) => ({ id: c.id, ok: true, extraction: { family: [{ name: 'Ellie', relationship: 'daughter' }], birthdays: [] } })),
+    }),
+    listContacts: () => CONTACTS,
+    getOwnerIdentity: () => ({ displayName: 'Ryan Holmes', handles: ['+1 (604) 785-2476'], selfPersonId }),
+    forwardWrite,
+  });
+}
+
+test('apply: an owner finding is REFUSED with an actionable reason when no real self person exists', async () => {
+  const bridge = makeFakeBridge();
+  const j = ownerJob({ forwardWrite: bridge.forwardWrite, selfPersonId: job.SELF_PROFILE_PERSON_ID });
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const contact = j.getState().contacts[0];
+  assert.strictEqual(contact.personId, job.SELF_PROFILE_PERSON_ID, 'the card links to the synthetic self id');
+
+  const applied = await j.apply({
+    contacts: [{ handle: contact.handle, personId: contact.personId, acceptedFindingIds: contact.findings.map((f) => f.id) }],
+  });
+
+  assert.strictEqual(applied.results.length, 1);
+  assert.strictEqual(applied.results[0].status, 'invalid');
+  assert.strictEqual(applied.results[0].reason, job.NO_SELF_PERSON_REASON);
+  assert.deepStrictEqual(bridge.calls, [], 'nothing is written — no orphan row, no false success');
+});
+
+test('apply: an owner finding writes to the DESIGNATED self person row when there is one', async () => {
+  const bridge = makeFakeBridge();
+  const j = ownerJob({ forwardWrite: bridge.forwardWrite, selfPersonId: 'contact_33BBCB4E' });
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const contact = j.getState().contacts[0];
+
+  const applied = await j.apply({
+    contacts: [{ handle: contact.handle, personId: contact.personId, acceptedFindingIds: contact.findings.map((f) => f.id) }],
+  });
+
+  assert.ok(applied.results.every((r) => r.status === 'applied'));
+  const rel = bridge.calls.find((c) => c.op === 'addRelationships');
+  assert.strictEqual(rel.input.id, 'contact_33BBCB4E', 'anchored to a real people row, not the sentinel');
+});
+
+// ── create-once: the staged contact adopts the person a create-as-new made ───────────────────────
+// The review list applies ONE suggestion at a time, so an unmatched contact's first Accept creates the
+// person and every later Accept on that card must fill it. planApply creates whenever `personId` is
+// falsy, so the staged contact has to remember what was created for it.
+test('adoptCreatedPeople points the staged contact at the person its create made', () => {
+  const staged = [
+    { handle: 'h-a', personId: null, matched: false, personName: null, findings: [] },
+    { handle: 'h-b', personId: 'p9', matched: true, personName: 'Already There', findings: [] },
+  ];
+  const payload = {
+    contacts: [
+      { handle: 'h-a', createAsNew: true, newPerson: { name: ' Stranger ' } },
+      { handle: 'h-b', createAsNew: false },
+    ],
+  };
+
+  const adopted = job.adoptCreatedPeople(staged, payload, { c0: 'new_1', c1: 'new_2' });
+
+  assert.strictEqual(adopted, 1);
+  assert.strictEqual(staged[0].personId, 'new_1');
+  assert.strictEqual(staged[0].matched, true);
+  assert.strictEqual(staged[0].personName, 'Stranger');
+  assert.strictEqual(staged[1].personId, 'p9', 'a contact that already has a person is never re-pointed');
+});
+
+test('adoptCreatedPeople is inert when nothing was created', () => {
+  const staged = [{ handle: 'h', personId: null, matched: false, findings: [] }];
+
+  assert.strictEqual(job.adoptCreatedPeople(staged, { contacts: [{ handle: 'h' }] }, {}), 0);
+  assert.strictEqual(job.adoptCreatedPeople(staged, null, null), 0);
+  assert.strictEqual(staged[0].personId, null);
+});
+
+test('apply: a SECOND accept on a created contact fills that person instead of creating another', async () => {
+  const bridge = makeFakeBridge();
+  const stranger = { ...SARAH, handle: '+15550000000', text: "my son Max was born on July 4 and my wife Ada's birthday is March 3" };
+  const j = job.createAssistantJob({
+    scanImessage: () => [stranger],
+    scanWhatsapp: () => [],
+    getProvider: () => ({
+      id: 'fake',
+      isAvailable: async () => ({ available: true }),
+      extract: async (cands) => cands.map((c) => ({
+        id: c.id,
+        ok: true,
+        extraction: { family: [{ name: 'Max', relationship: 'son' }, { name: 'Ada', relationship: 'wife' }], birthdays: [] },
+      })),
+    }),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+  });
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const contact = j.getState().contacts[0];
+  assert.strictEqual(contact.matched, false);
+  assert.ok(contact.findings.length >= 2, 'the card needs two rows to accept in turn');
+  const [first, second] = contact.findings;
+
+  // Row 1's Accept: no person yet, so it creates one.
+  await j.apply({
+    contacts: [{ handle: contact.handle, personId: null, createAsNew: true, newPerson: { name: 'Stranger' }, acceptedFindingIds: [first.id] }],
+  });
+  const afterFirst = j.getState().contacts[0];
+  assert.strictEqual(afterFirst.personId, 'new_1', 'the staged contact now points at the created person');
+  assert.strictEqual(afterFirst.matched, true);
+
+  // Row 2's Accept, sent the way the card does it — reusing the id the first accept produced.
+  await j.apply({
+    contacts: [{ handle: contact.handle, personId: afterFirst.personId, createAsNew: false, acceptedFindingIds: [second.id] }],
+  });
+
+  assert.strictEqual(bridge.created, 1, 'exactly ONE person was ever created for this handle');
+  const relCalls = bridge.calls.filter((c) => c.op === 'addRelationships');
+  assert.ok(relCalls.every((c) => c.input.id === 'new_1'), 'both rows wrote to the same person');
+});
+
+test('apply: a stale create-as-new on an already-created contact cannot make a second person', async () => {
+  // Belt-and-braces for a card that was never told about the adoption (a rebuilt card, a reload):
+  // planApply keys off `personId`, not the payload's intent, so a payload that still says createAsNew
+  // fills the person the earlier accept created.
+  const bridge = makeFakeBridge();
+  const stranger = { ...SARAH, handle: '+15550000000', text: "my son Max was born on July 4 and my wife Ada's birthday is March 3" };
+  const j = job.createAssistantJob({
+    scanImessage: () => [stranger],
+    scanWhatsapp: () => [],
+    getProvider: () => ({
+      id: 'fake',
+      isAvailable: async () => ({ available: true }),
+      extract: async (cands) => cands.map((c) => ({
+        id: c.id,
+        ok: true,
+        extraction: { family: [{ name: 'Max', relationship: 'son' }, { name: 'Ada', relationship: 'wife' }], birthdays: [] },
+      })),
+    }),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+  });
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const contact = j.getState().contacts[0];
+  const [first, second] = contact.findings;
+
+  await j.apply({
+    contacts: [{ handle: contact.handle, personId: null, createAsNew: true, newPerson: { name: 'Stranger' }, acceptedFindingIds: [first.id] }],
+  });
+  // The stale payload: it still says createAsNew, but the contact now has a person.
+  const stale = j.getState().contacts[0];
+  await j.apply({
+    contacts: [{ handle: contact.handle, personId: stale.personId, createAsNew: true, newPerson: { name: 'Stranger' }, acceptedFindingIds: [second.id] }],
+  });
+
+  assert.strictEqual(bridge.created, 1, 'personId wins over a stale createAsNew — no duplicate person');
+  const relCalls = bridge.calls.filter((c) => c.op === 'addRelationships');
+  assert.ok(relCalls.every((c) => c.input.id === 'new_1'));
+});
+
 test('apply: per-contact apply stays in ready until all findings are applied, then done', async () => {
   const bridge = makeFakeBridge();
   const j = job.createAssistantJob({
@@ -910,6 +2109,34 @@ test('apply: per-contact apply stays in ready until all findings are applied, th
   // Apply Tommy — nothing left → done.
   await j.apply({ contacts: [{ handle: tommy.handle, personId: tommy.personId, acceptedFindingIds: tommy.findings.map((f) => f.id) }] });
   assert.strictEqual(j.getState().state, 'done');
+});
+
+test('apply: the applying snapshot is labelled "contact" scope, and the scan\'s auto-apply "auto"', async () => {
+  // The renderer keys the whole-section "Saving your changes…" takeover off this: right for the scan's
+  // own auto-apply pass, wrong for one card's "Apply accepted" (which reports on the card itself).
+  const bridge = makeFakeBridge();
+  const scopes = [];
+  const make = (reviewMode) => job.createAssistantJob({
+    scanImessage: () => [SARAH],
+    scanWhatsapp: () => [],
+    getProvider: () => makeFakeProvider(),
+    listContacts: () => CONTACTS,
+    forwardWrite: bridge.forwardWrite,
+    emit: (s) => { if (s.state === 'applying') scopes.push([reviewMode, s.applyScope]); },
+  });
+
+  // Auto mode: the run itself applies → 'auto'.
+  await make('auto').start({ provider: 'fake', scope: '2y', reviewMode: 'auto' });
+
+  // Review mode: the reviewer applies one card → 'contact'.
+  const j = make('review');
+  await j.start({ provider: 'fake', scope: '2y', reviewMode: 'review' });
+  const contact = j.getState().contacts[0];
+  await j.apply({ contacts: [{ handle: contact.handle, personId: contact.personId, acceptedFindingIds: contact.findings.map((f) => f.id) }] });
+
+  assert.deepStrictEqual(scopes, [['auto', 'auto'], ['review', 'contact']]);
+  // The label is only meaningful while applying — it never leaks into a settled snapshot.
+  assert.strictEqual(j.getState().applyScope, null);
 });
 
 // ── cancel ────────────────────────────────────────────────────────────────────────────────────────
@@ -1220,6 +2447,67 @@ test('rehydrate: a stale checkpoint owner card is re-resolved to the current pro
     assert.strictEqual(owner.photoUri, 'data:image/jpeg;base64,PROFILE', 'shows the profile avatar');
     assert.strictEqual(owner.matched, true);
     assert.strictEqual(owner.findings.length, 1, 'findings survive the re-resolution');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rehydrate: a checkpoint written before birthdayConfirmed existed is re-derived AND re-saved', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-job-'));
+  const checkpointPath = path.join(dir, 'assistant-scan.json');
+  try {
+    // The shape actually found on disk: a settled scan from BEFORE makeFinding learned to compute
+    // birthdayConfirmed/subjectName, so those fields are simply absent — which is why the review card
+    // read "Date mentioned · December 30" for the user's real birthday. CHECKPOINT_VERSION guards the
+    // envelope, not the finding, so this rehydrates rather than being discarded.
+    const staleCheckpoint = {
+      v: job.CHECKPOINT_VERSION,
+      state: 'ready',
+      counts: { scanned: 1, candidates: 1, processed: 1, total: 1 },
+      meta: { provider: 'apple-fm', scope: 'all', reviewMode: 'review', providerCount: 1, startedAt: 1, finishedAt: 2 },
+      autoApplied: null,
+      staged: [{
+        handle: '+12145364007',
+        personId: 'p-jeff',
+        personName: 'Jeff Rosenthal',
+        matched: true,
+        findings: [{
+          kind: 'birthday',
+          models: ['apple-fm'],
+          sources: [{ id: '176965', source: 'imessage', date: '2024-10-25', is_from_me: 1, snippet: OUTBOUND_CHEATER_BIRTHDAY, text: OUTBOUND_CHEATER_BIRTHDAY }],
+          sourceKinds: ['imessage'],
+          bothModelsAgreed: false,
+          id: '+12145364007::birthday::cheater|12-30',
+          person: 'cheater',
+          date: 'December 30',
+          md: '12-30',
+          highConfidence: true,
+          autoEligible: true,
+          defaultAccept: true,
+        }],
+      }],
+    };
+    fs.writeFileSync(checkpointPath, JSON.stringify(staleCheckpoint));
+
+    const relaunched = job.createAssistantJob({
+      checkpointPath,
+      listContacts: () => [],
+      getOwnerIdentity: () => ({ displayName: 'Ryan Holmes', handles: [], selfPersonId: 'self-person-1' }),
+    });
+    assert.strictEqual(relaunched.rehydrate(), true);
+
+    const contacts = relaunched.getState().contacts;
+    assert.deepStrictEqual(contacts.map((c) => c.handle), ['me/unknown'], 'it was never Jeff’s birthday');
+    const finding = contacts[0].findings[0];
+    assert.strictEqual(finding.birthdayConfirmed, true, 'no longer undefined');
+    assert.strictEqual(finding.ownerBirthday, true);
+    assert.strictEqual(contacts[0].personId, 'self-person-1');
+
+    // The corrected staging is written back, so the on-disk copy stops being stale and the next
+    // launch (and anyone inspecting the file) sees the fixed classification.
+    const onDisk = JSON.parse(fs.readFileSync(checkpointPath, 'utf8'));
+    assert.strictEqual(onDisk.staged[0].handle, 'me/unknown');
+    assert.strictEqual(onDisk.staged[0].findings[0].birthdayConfirmed, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -224,6 +224,21 @@ old runs are pruned by count + total size ([`scripts/dev-log.sh`](scripts/dev-lo
 > the restart you perform to investigate a problem destroys the log that explains it. This has already
 > happened once, during a sync-port outage.
 
+## Diagnosing a CPU spike
+
+Don't reconstruct it from symptoms — record it. Relaunch with the diagnostics on, reproduce, then read
+the session back:
+
+```sh
+DUNBAR_PROFILE=1 npm run start:log   # ⌃⇧D captures a .cpuprofile on demand;
+                                     # a sustained spike auto-captures one
+node scripts/diagnose.mjs            # peak CPU per process, top IPC channels + DB queries,
+                                     # threshold breaches, captured .cpuprofile paths
+```
+
+Off by default and installs nothing when off. Full details, including what is and isn't recorded (no
+PII) and every knob: [`docs/diagnostics.md`](docs/diagnostics.md).
+
 ## Branching & sync
 
 Keep branches short-lived and integrate often. A long-lived catch-all branch that accumulates
@@ -257,5 +272,6 @@ unrelated features while `main` moves is how you end up reconciling a scary dive
 
 - [`docs/versioning.md`](docs/versioning.md) — the unified version line + the build gate.
 - [`docs/signing.md`](docs/signing.md) — code-signing, notarization, env vars, verification.
+- [`docs/diagnostics.md`](docs/diagnostics.md) — opt-in CPU/IPC/DB profiling (`DUNBAR_PROFILE=1`).
 - [`../dunbar-app/AGENTS.md`](../dunbar-app/AGENTS.md) and
   [`../dunbar-app/docs/architecture.md`](../dunbar-app/docs/architecture.md) — the embedded app.

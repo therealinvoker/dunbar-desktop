@@ -18,6 +18,7 @@ loadLocalEnv([path.join(__dirname, '.env.notary'), path.join(__dirname, '.env.gc
 const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, nativeImage, Menu, clipboard } = require('electron');
 const QRCode = require('qrcode');
 const { autoUpdater } = require('electron-updater');
+const { resolveNotesText, releasesUrlFor } = require('./lib/releaseNotes');
 
 // ── macOS app identity (runtime half) ─────────────────────────────────────────────────────────────
 // Name the app "Dunbar" as EARLY as possible — before app.whenReady() and before any Dock/menu use —
@@ -31,6 +32,54 @@ const { autoUpdater } = require('electron-updater');
 // CFBundleDisplayName are set by electron-builder's `productName` (see the "build" block in
 // package.json). So: dev Dock may still say "Electron"; the packaged Dunbar.app says "Dunbar".
 app.setName('Dunbar');
+
+// ── macOS deep linking: `dunbar://` scheme registration + single-instance lock ────────────────────
+// Make this app the OS handler for the `dunbar://` custom scheme so the website's circle-invite page
+// can hand off to it (`dunbar://circle-invite?token=<token>`, or the path form). This is the RUNTIME
+// half — it covers dev (`electron .`, where it registers the running Electron binary, which is
+// expected) and complements the PACKAGED declaration in electron-builder.cjs (`protocols` →
+// CFBundleURLTypes). Guarded so a registration failure never blocks launch.
+try {
+  if (!app.isDefaultProtocolClient('dunbar')) {
+    const ok = app.setAsDefaultProtocolClient('dunbar');
+    console.log(`[deeplink] setAsDefaultProtocolClient('dunbar') -> ${ok}`);
+  }
+} catch (err) {
+  console.warn(`[deeplink] could not register the dunbar:// scheme: ${err && err.message ? err.message : err}`);
+}
+
+// Single-instance lock: a `dunbar://` link (or a re-launch) must reach the ALREADY-RUNNING Dunbar
+// rather than spawn a second copy that would fight over the single userData DB and the LAN/mDNS
+// servers. This is appropriate here — Dunbar is a normal double-clickable macOS app that owns exactly
+// one DB + set of servers, so a second live instance is never wanted. The loser hands its argv (which
+// on Windows/Linux carries the URL; macOS delivers it via `open-url` instead) to the winner through
+// `second-instance`, then quits. A top-level `return` stops the rest of this module from booting in
+// the losing process.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  console.log('[deeplink] another Dunbar instance holds the single-instance lock — quitting this one');
+  app.quit();
+  return;
+}
+
+// macOS delivers custom-scheme opens (BOTH cold start and while already running) through `open-url`.
+// Registered here at top level so a cold-start URL that arrives before `whenReady` is still caught;
+// handleDeepLink buffers it until the embedded app view is ready to receive the route.
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  handleDeepLink(url);
+});
+
+// A second launch (e.g. the user re-opens a `dunbar://` link) forwards its argv here so the FIRST
+// instance handles it. Harmless on macOS (where `open-url` is the real path) but covers the edge
+// cases / other platforms: raise the window and route any `dunbar://` URL found on argv.
+app.on('second-instance', (_event, argv) => {
+  raiseMainWindow();
+  const urlArg = Array.isArray(argv)
+    ? argv.find((a) => typeof a === 'string' && a.toLowerCase().startsWith('dunbar://'))
+    : null;
+  if (urlArg) handleDeepLink(urlArg);
+});
 
 // Dunbar app-tile icon (opaque background) reused for the dock, window, and packaged bundle.
 const ICON_PNG = path.join(__dirname, 'assets', 'icon.png');
@@ -47,6 +96,7 @@ const fmHelper = require('./lib/fmHelper');
 const modelProviders = require('./lib/modelProviders');
 const modelDownload = require('./lib/modelDownload');
 const assistantJob = require('./lib/assistantJob');
+const personSearch = require('./lib/personSearch');
 const messages = require('./lib/messages');
 const messagesSend = require('./lib/messagesSend');
 const { startAppServer } = require('./lib/appServer');
@@ -74,6 +124,7 @@ const phoneBackup = require('./lib/phoneBackup');
 const { APP_STORE_URL } = require('./lib/appStore');
 const { pairedFromSnapshotNames } = require('./lib/pairingState');
 const windowState = require('./lib/windowState');
+const { isRailPreviewCombo } = require('./lib/railPreviewShortcut');
 const { isMailComposeUrl } = require('./lib/mailCompose');
 const { performRelayFetch } = require('./lib/relayFetch');
 const { forwardGeocode } = require('./lib/forwardGeocode');
@@ -88,6 +139,19 @@ const { listAddressBookPeople, readAddressBookCardById } = require('dunbar-app/s
 const { createAutoWriteback } = require('./lib/autoWriteback');
 const { isDebugEnabled } = require('./lib/debugFlag');
 const { resolveAppViewScheme, colorSchemeSignalScript } = require('./lib/appViewTheme');
+const { parseDeepLink, routeForDeepLink } = require('./lib/deepLink');
+
+// ── Performance diagnostics (opt-in: DUNBAR_PROFILE=1) ────────────────────────────────────────────
+// Records per-process CPU/memory, IPC + DB + write-bridge rates, app-view long tasks, and captures V8
+// `.cpuprofile`s (⌃⇧D, or automatically on a sustained CPU spike) into
+// ~/Library/Application Support/Dunbar/diagnostics/. Read a session back with
+// `node scripts/diagnose.mjs`. See lib/diagnostics/index.js for the full rationale.
+//
+// installEarly() MUST run here — before the first ipcMain registration — because the IPC counter works
+// by patching registration. It is a hard no-op when DUNBAR_PROFILE is unset: nothing is patched, no
+// timers exist, and normal launches are unaffected.
+const diagnostics = require('./lib/diagnostics');
+diagnostics.installEarly();
 
 // Verbose assistant/sweep diagnostics ([assistant]/[textback]/[vcard]) are gated behind DUNBAR_DEBUG
 // (see lib/debugFlag.js) so a normal `npm start` stays quiet. When the flag is off, dlog is a no-op;
@@ -775,6 +839,15 @@ function createWindow() {
     webPreferences.nodeIntegration = false;
   });
 
+  // Also catch the designer rail-preview shortcut (⌃⇧P) when the SHELL chrome (rail/top-bar) holds
+  // focus. The guest gets its own handler on attach (see web-contents-created); both funnel to the same
+  // shell-renderer cycle, so a single press never double-cycles regardless of which side has focus.
+  attachRailPreviewShortcut(mainWindow.webContents);
+
+  // Name this process in the diagnostics samples and claim ⌃⇧D for a CPU-profile capture while the
+  // shell has focus. No-op unless DUNBAR_PROFILE=1.
+  diagnostics.attachWebContents(mainWindow.webContents, 'shell');
+
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   // Spike QA hook: DUNBAR_SNAP=/path.png captures the window a few seconds after load.
@@ -831,22 +904,56 @@ function runUpdateCheck(reason) {
 }
 
 /**
+ * Locally-bundled release notes (release-notes/generated.json), written at build time by
+ * scripts/gen-release-notes.mjs. Used ONLY as a fallback when the update feed itself carries no
+ * releaseNotes (see resolveNotesText). Best-effort: any read/parse failure yields null.
+ */
+function loadLocalReleaseNotes() {
+  try {
+    const p = path.join(__dirname, 'release-notes', 'generated.json');
+    if (!fs.existsSync(p)) return null;
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch (err) {
+    console.log('[update] could not read bundled release notes:', describeError(err));
+    return null;
+  }
+}
+
+/**
  * A newer version finished downloading. Ask (once) whether to restart into it now or later — never
- * force-quit. "Restart now" calls quitAndInstall(); "Later" leaves the update staged (electron-updater
- * installs it on the next normal quit). Best-effort: a dialog failure is logged, not fatal.
+ * force-quit. Now also shows the summarized, customer-facing "what's new" for the update (from the
+ * feed's UpdateInfo.releaseNotes, else the locally-bundled generated notes) and offers a
+ * "See what's new" button that opens the full release-notes page on the website.
+ *   "Restart now"     → quitAndInstall().
+ *   "See what's new"  → open https://thedunbar.app/releases#<version>, then re-show this dialog.
+ *   "Later"           → leave the update staged (electron-updater installs it on the next quit).
+ * Best-effort: a dialog failure is logged, not fatal.
  */
 function promptInstallDownloadedUpdate(info) {
   if (updateDialogOpen) return;
   updateDialogOpen = true;
   const version = info && info.version ? `Dunbar ${info.version}` : 'A new version of Dunbar';
   const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+
+  const notesText = resolveNotesText(info, loadLocalReleaseNotes());
+  const baseDetail = `${version} has been downloaded. Restart to finish installing — your data is untouched.`;
+  const detail = notesText ? `${baseDetail}\n\nWhat's new\n${notesText}` : baseDetail;
+
+  // "See what's new" is only meaningful when we know the version to anchor to.
+  const showNotesButton = Boolean(info && info.version);
+  const buttons = showNotesButton
+    ? ['Restart now', 'See what’s new', 'Later']
+    : ['Restart now', 'Later'];
+  const seeNotesId = showNotesButton ? 1 : -1;
+  const laterId = showNotesButton ? 2 : 1;
+
   const opts = {
     type: 'info',
-    buttons: ['Restart now', 'Later'],
+    buttons,
     defaultId: 0,
-    cancelId: 1,
+    cancelId: laterId,
     message: 'A Dunbar update is ready',
-    detail: `${version} has been downloaded. Restart to finish installing — your data is untouched.`,
+    detail,
     noLink: true,
   };
   const handle = ({ response }) => {
@@ -855,6 +962,12 @@ function promptInstallDownloadedUpdate(info) {
       console.log('[update] user chose Restart now → quitAndInstall');
       // Defer so the dialog fully dismisses before the app tears down to relaunch.
       setImmediate(() => autoUpdater.quitAndInstall());
+    } else if (response === seeNotesId) {
+      const url = releasesUrlFor(info && info.version);
+      console.log(`[update] user chose See what’s new → opening ${url}`);
+      shell.openExternal(url).catch((err) => console.log('[update] openExternal failed:', describeError(err)));
+      // Re-show the prompt so Restart/Later stay one click away after they read the notes.
+      setImmediate(() => promptInstallDownloadedUpdate(info));
     } else {
       console.log('[update] user chose Later → update stays staged for the next quit');
     }
@@ -912,6 +1025,133 @@ function navigateAppView(route) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('dunbar-navigate-app', route);
   }
+}
+
+// ── macOS deep-link routing (the `dunbar://` invite handoff) ───────────────────────────────────────
+// A `dunbar://circle-invite?token=…` link (parsed by lib/deepLink) must land the EMBEDDED app view on
+// the join screen `/circle-invite/<token>` — the same expo-router route the mobile app uses. We reach
+// it by reusing the EXISTING navigation mechanism (navigateAppView → `dunbar-navigate-app` IPC →
+// renderer → `dunbar:navigate` CustomEvent → DesktopNavBridge inside dunbar-app), i.e. the very same
+// bridge the top-bar tabs and the daily-nudge deep link use — no new navigation path is invented.
+//
+// Cold start / readiness: a link can arrive before the window, the <webview>, or (most often) the
+// guest's expo-router have mounted. We BUFFER the route and flush it once the guest publishes
+// `window.__dunbarPathname` (the same "router is mounted and listening" signal the panel-route reload
+// replay keys off). FAIL-LOUD: a malformed link, or one we never manage to deliver, is logged (never
+// silently dropped).
+
+// The most-recent deep-link route awaiting delivery to the app view (newest wins). Null when idle.
+let pendingDeepLinkRoute = null;
+// Guards the readiness poll so many rapid links share a single waiter loop.
+let deepLinkFlushTimer = null;
+
+/** Bring the main window to the front (restore if minimized). No-op before the window exists. */
+function raiseMainWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
+
+/**
+ * True once the embedded app view's guest router is mounted and listening for `dunbar:navigate`. The
+ * guest publishes `window.__dunbarPathname` from a DesktopNavBridge effect, so its presence is the
+ * same readiness signal `reloadAppView`'s replay uses. Any executeJavaScript failure (guest
+ * torn down / mid-reload) reads as "not ready yet".
+ */
+async function appViewRouterMounted() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (!appViewContents || appViewContents.isDestroyed()) return false;
+  try {
+    return await appViewContents.executeJavaScript('(typeof window.__dunbarPathname === "string")');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Deliver the buffered deep-link route to the app view once its guest router is ready. Polls (~150ms)
+ * up to a deadline; on readiness it raises the window and drives the app view through navigateAppView
+ * (the same bridge a tab click / daily nudge uses). Fail-loud: if the app view never becomes ready in
+ * time the route is logged as UNDELIVERED rather than dropped in silence.
+ */
+function flushDeepLink() {
+  if (!pendingDeepLinkRoute) return;
+  if (deepLinkFlushTimer) return; // a waiter is already polling
+  const deadline = Date.now() + 60000;
+  const tick = async () => {
+    deepLinkFlushTimer = null;
+    if (!pendingDeepLinkRoute) return;
+    const route = pendingDeepLinkRoute;
+    if (await appViewRouterMounted()) {
+      pendingDeepLinkRoute = null;
+      raiseMainWindow();
+      console.log(`[deeplink] app view ready — routing to ${route}`);
+      navigateAppView(route);
+      return;
+    }
+    if (Date.now() < deadline) {
+      deepLinkFlushTimer = setTimeout(tick, 150);
+    } else {
+      console.error(
+        `[deeplink] app view never became ready within 60s — deep-link route NOT delivered: ${route}`,
+      );
+    }
+  };
+  deepLinkFlushTimer = setTimeout(tick, 0);
+}
+
+/**
+ * Parse + route an incoming `dunbar://…` deep link. Raises the window immediately (so the app comes
+ * forward even while the view boots) and buffers the route for delivery once the app view is ready.
+ * Fail-loud on a malformed/unrelated link — it is logged and ignored, never routed.
+ */
+function handleDeepLink(url) {
+  console.log(`[deeplink] received: ${url}`);
+  const parsed = parseDeepLink(url);
+  if (!parsed) {
+    console.warn(`[deeplink] ignored — not a recognized dunbar:// invite link: ${url}`);
+    return;
+  }
+  const route = routeForDeepLink(parsed);
+  if (!route) {
+    console.error(
+      `[deeplink] parsed kind=${parsed.kind} but could not build a route (token=${tokenTag(parsed.token)})`,
+    );
+    return;
+  }
+  console.log(`[deeplink] parsed kind=${parsed.kind} token=${tokenTag(parsed.token)} -> ${route}`);
+  raiseMainWindow();
+  pendingDeepLinkRoute = route;
+  flushDeepLink();
+}
+
+/**
+ * Designer rail-preview shortcut (⌃⇧P) forward. The cycle logic + `railPreviewMode` state live in the
+ * SHELL renderer, but the combo has to be caught at the main process (via `before-input-event`) because
+ * the app <webview> guest usually owns keyboard focus, so a plain renderer keydown never fires. Both the
+ * guest and the shell webContents route here; we hand the shell renderer a single IPC nudge to run its
+ * one cycle path — never main's job to know the modes.
+ */
+function cycleRailPreviewFromShortcut() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('dunbar-cycle-rail-preview');
+  }
+}
+
+/**
+ * Attach the ⌃⇧P interceptor to a webContents. Claims the combo before the page sees it (⌃⇧P has no
+ * text meaning, so this is safe) and forwards to the shell renderer. Used for BOTH the guest app-view
+ * and the shell chrome so the shortcut works no matter which has focus.
+ */
+function attachRailPreviewShortcut(contents) {
+  if (!contents || contents.isDestroyed()) return;
+  contents.on('before-input-event', (event, input) => {
+    if (!isRailPreviewCombo(input)) return;
+    event.preventDefault();
+    cycleRailPreviewFromShortcut();
+  });
 }
 
 /** True when the Expo Web export exists so the embedded app view can be served. */
@@ -1353,6 +1593,10 @@ app.whenReady().then(async () => {
     applyAppViewColorScheme();
   });
 
+  // Open the diagnostics session (no-op unless DUNBAR_PROFILE=1) before the DB comes up, so the
+  // startup hydrate — historically a heavy pass — is inside the recorded window.
+  diagnostics.start({ userDataDir: app.getPath('userData'), appVersion: app.getVersion() });
+
   // Bring up the desktop app DB before any window that might read it. Canonical file in userData.
   await appdb.initAppDb(path.join(app.getPath('userData'), 'dunbar.db'));
   // Point the Contacts write-back state at its desktop-local JSON file (toggle + per-person watermark;
@@ -1433,6 +1677,14 @@ app.whenReady().then(async () => {
     // once per run/rehydrate so a rejected finding is dropped from the view, on rehydrate, and on any
     // future scan — permanently, across relaunches.
     listRejections: () => appdb.listAssistantRejections(),
+    // What the person cards ALREADY say. A scan builds findings from the model alone, so without this
+    // it re-offers every relationship the reviewer has accepted — in the model's words, not the
+    // corrected ones they actually saved.
+    listRelationships: () => appdb.listRelationships(),
+    // The CALENDAR source: every birthday-titled event already imported (plus the solo ones the app's
+    // importer parks device-locally), and the people a title's subject name is resolved against.
+    listCalendarEvents: () => appdb.listCalendarBirthdayEvents(),
+    listPeopleForBirthdays: () => appdb.listPeopleForBirthdayMatch(),
     // Account-owner identity, sourced from the SAME synced `settings` the app uses to build the
     // request-info template ("this is {user_display_name}'s assistant Dunbar"). The owner's own
     // phone/email (the profile handles) let the self-guard also match handle-shaped subjects. Purely
@@ -1440,6 +1692,11 @@ app.whenReady().then(async () => {
     getOwnerIdentity: () => {
       const profile = appdb.getUserProfile();
       const handles = [profile.phone, profile.email].filter(Boolean);
+      // The user's REAL self person row, when they designated one in Settings ▸ Profile — the only
+      // authoritative answer to "which people row is the owner", and already validated to still
+      // exist and be visible. This is what makes an owner-targeted write land somewhere the app can
+      // render; the synthetic id below cannot, because no `people` row backs it.
+      const selfPersonId = appdb.getSelfPersonId();
       // Once the user has ANY profile (name, a handle, or a photo), link the owner review card to their
       // synthetic self/"You" person: thread the profile avatar (CSP-safe data: URI) + the reserved self
       // person id so resolveOwnerProfile shows their real name + avatar and apply stays on the
@@ -1449,7 +1706,7 @@ app.whenReady().then(async () => {
         displayName: profile.displayName,
         handles,
         photoUri: profile.photoUri,
-        selfPersonId: hasProfile ? assistantJob.SELF_PROFILE_PERSON_ID : null,
+        selfPersonId: selfPersonId || (hasProfile ? assistantJob.SELF_PROFILE_PERSON_ID : null),
       };
     },
     forwardWrite: mcpWriteBridge.forwardWrite,
@@ -1472,6 +1729,17 @@ app.whenReady().then(async () => {
       contents.on('destroyed', () => {
         if (appViewContents === contents) appViewContents = null;
       });
+
+      // Designer rail-preview shortcut: the guest holds keyboard focus in normal use, so intercept ⌃⇧P
+      // HERE (before-input-event) and forward it to the shell renderer's cycle. The listener is bound to
+      // this per-attach `contents` and dies with it (Electron drops before-input-event handlers when the
+      // webContents is destroyed), so no stale handle is ever used.
+      attachRailPreviewShortcut(contents);
+
+      // Diagnostics: name this guest's process in the CPU samples, claim ⌃⇧D for an on-demand
+      // `.cpuprofile` of the app view, and watch its console for the app store's runaway
+      // version-bump warning. No-op unless DUNBAR_PROFILE=1.
+      diagnostics.attachWebContents(contents, 'appview');
 
       // Force the guest's prefers-color-scheme to the app's resolved theme once it's ready, and again
       // after every reload (a full-DB sync reloads the app view) — a reload resets the emulated media,
@@ -1614,7 +1882,11 @@ app.whenReady().then(async () => {
   // mutex (so a pass can never race a full sync). The heavy Assistant "Discover" is deliberately NOT
   // on this poll — it stays a manual action. Best-effort: a wiring failure never blocks launch.
   try {
-    selfUpdatePoll = initSelfUpdatePoll({ appdb });
+    // `log` is the poll's own injected logger seam — diagnostics.pollLog console.logs exactly as the
+    // default does and, only when DUNBAR_PROFILE=1, additionally parses each pass summary into
+    // per-pass created/edited counters (the duplicate-creation signal). wrapSelfUpdatePoll counts
+    // passes. Both leave lib/selfUpdatePoll.js untouched.
+    selfUpdatePoll = diagnostics.wrapSelfUpdatePoll(initSelfUpdatePoll({ appdb, log: diagnostics.pollLog }));
   } catch (err) {
     console.warn(`[self-update] init failed: ${describeError(err)}`);
   }
@@ -1679,6 +1951,8 @@ app.on('before-quit', () => {
     linkedinGeoWindow = null;
   }
   appdb.flush();
+  // Flush the final counter window and close the diagnostics session file (no-op unless recording).
+  diagnostics.shutdown();
 });
 
 // Config for the embedded app <webview>: the local server URL + the absolute preload path (as a
@@ -2303,9 +2577,11 @@ function pushAssistantProgress(snapshot) {
 }
 
 // Start the background job with the currently-selected provider + persisted review mode, bounded by
-// the requested scope (falling back to the persisted/default 2-year window). Returns an ACK
-// immediately ({ ok, started, state }); the long scan/extract runs in the background and streams
-// progress via `assistant-progress`. A second start while one is running is rejected by the job.
+// the requested scope (falling back to the persisted/default 2-year window). Returns the run's OWN
+// answer to "did it start?" — { ok:true, started:true, state } once the model pass is underway (the
+// long scan/extract then continues in the background, streaming `assistant-progress`), or the run's
+// { ok:false, error } when it refuses. The refusal must reach the renderer: a start that silently
+// does nothing is indistinguishable from a broken Assistant.
 ipcMain.handle('assistant-discover', async (_event, opts = {}) => {
   if (!assistant) return { ok: false, error: 'assistant not ready' };
   const providerId = appdb.getSetting(ASSISTANT_PROVIDER_KEY) || modelProviders.DEFAULT_PROVIDER_ID;
@@ -2313,16 +2589,21 @@ ipcMain.handle('assistant-discover', async (_event, opts = {}) => {
   const scope = (opts && opts.scope) || appdb.getSetting(ASSISTANT_SCAN_SCOPE_KEY) || assistantJob.DEFAULT_SCOPE;
   const config = buildProviderConfig(providerId);
 
-  const current = assistant.getState();
-  if (current.state === 'scanning' || current.state === 'extracting' || current.state === 'applying') {
-    return { ok: false, error: 'a Discover job is already running', state: current.state };
-  }
+  // Same predicate the job's own guard uses, so this pre-check can't admit a state start() refuses.
+  const refused = assistantJob.startRefusal(assistant.getState().state);
+  if (refused) return refused;
 
-  // Fire-and-forget: don't await the whole run (the renderer follows it via events + job-state).
-  assistant
-    .start({ provider: providerId, config, scope, reviewMode })
-    .catch((err) => console.error(`[assistant] discover failed: ${describeError(err)}`));
-  return { ok: true, started: true, state: assistant.getState().state };
+  const result = await assistant.startDetached({ provider: providerId, config, scope, reviewMode });
+  if (result && result.ok === false) console.error(`[assistant] discover refused: ${result.error || 'unknown'}`);
+  return result;
+});
+
+// Click-time re-check for the renderer's Discover button: its enabled-ness comes from the last
+// rendered snapshot, which can be stale by the time the click lands. Answers from the SAME predicate
+// as the handler above → { ok:true } or { ok:false, error, state }.
+ipcMain.handle('assistant-can-discover', async () => {
+  if (!assistant) return { ok: false, error: 'assistant not ready' };
+  return assistantJob.startRefusal(assistant.getState().state) || { ok: true, state: assistant.getState().state };
 });
 
 // Return the job's current serializable snapshot (state + counts + staged results) so the renderer
@@ -2338,6 +2619,34 @@ ipcMain.handle('get-contact-photo', async (_event, personId) => ({ photoUri: app
 // The friend's stored display name for the "Suggested updates" review rows/toast (the proposal shape
 // only carries personId + handle). Best-effort → { name:'' } when unknown.
 ipcMain.handle('get-contact-name', async (_event, personId) => ({ name: appdb.getContactName(personId) }));
+
+// Assistant "Recently updated": every VISIBLE friend whose info was updated by a completed friend-update
+// (info_updated_at stamped by the app's applyInfoRequestAnswer), most-recently-updated first. The pure
+// renderer selector applies the recency window + cap; this is a thin, read-only mirror read →
+// { people:[{ personId, name, infoUpdatedAt, photoUri? }] }.
+ipcMain.handle('list-recently-updated', async () => ({ people: appdb.listRecentlyUpdatedPeople() }));
+
+// Type-ahead behind the Assistant review row's friend picker: rank this device's VISIBLE people
+// against `query` and return ONLY the capped, ordered slice → { people:[{ personId, name, photoUri }] }.
+// Matching + ordering live in the pure lib/personSearch (a port of the app's personMatchesQuery +
+// rankBirthdayMatches), and the ranking runs HERE so a multi-thousand-person roster never crosses IPC.
+// `blocked` is the self-link guard: repository.linkRelationship refuses personId === relatedPersonId,
+// so the card's own person comes back MARKED rather than missing. Avatars are resolved only for the
+// handful actually shown.
+ipcMain.handle('search-people', async (_event, opts = {}) => {
+  const query = String((opts && opts.query) || '');
+  const blocked = Array.isArray(opts && opts.blocked) ? opts.blocked.filter(Boolean).map(String) : [];
+  const limit = Number.isInteger(opts && opts.limit) ? opts.limit : personSearch.MAX_MATCHES;
+  const ranked = personSearch.rankPeople(appdb.listPeopleForSearch(), query, { limit, blocked });
+  return {
+    people: ranked.map((p) => ({
+      personId: p.personId,
+      name: p.name,
+      blocked: p.blocked,
+      photoUri: appdb.getContactPhoto(p.personId) || null,
+    })),
+  };
+});
 
 // Cancel an in-flight scan/extraction → { cancelled }.
 ipcMain.handle('assistant-cancel-discover', async () => (assistant ? assistant.cancel() : { cancelled: false }));

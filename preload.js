@@ -5,6 +5,8 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 const { RELATIONSHIP_OPTIONS } = require('./lib/relationshipOptions');
+const { PLACEHOLDER_NAME_WORDS } = require('./lib/assistantGuards');
+const { appRelationshipLabel } = require('./lib/relationshipEquivalence');
 const { appViewReplayRoute } = require('./lib/appViewRoute');
 const { APP_STORE_URL } = require('./lib/appStore');
 
@@ -37,6 +39,25 @@ contextBridge.exposeInMainWorld('dunbar', {
    * lib/, so it reads this to build the <select>. contextBridge deep-clones it (read-only).
    */
   assistantRelationshipOptions: RELATIONSHIP_OPTIONS,
+
+  /**
+   * Assistant: the words that can never be a person's NAME — kinship/role words plus pronouns, the
+   * guard's own vocabulary (KINSHIP_ROLE_STOP ∪ PRONOUN_STOP). The review list's editable name field
+   * matches a typed value against this so "kiddo"/"mom" can't be saved as a relative's name; the
+   * sandboxed renderer can't require lib/, and a second hand-written stoplist would drift from the
+   * guard immediately. contextBridge deep-clones it (read-only).
+   */
+  assistantPlaceholderNames: PLACEHOLDER_NAME_WORDS,
+
+  /**
+   * Assistant: the label dunbar-app stores a relationship as when the review row LINKS the relative
+   * to an existing person — the app's ten gender-neutral labels, which are the only ones
+   * repository.linkRelationship can reverse onto the other person's card. Null when no app label
+   * covers the word, which is how the row knows that relationship can't be linked. Pure + unit-tested
+   * in lib/relationshipEquivalence; exposed here because the review row has to SAY what it will write
+   * and the sandboxed renderer can't require lib/.
+   */
+  assistantLinkRelationshipLabel: (rel) => appRelationshipLabel(rel),
 
   /**
    * Given the app view's current route, the route to replay on top of the app root after a reload
@@ -119,9 +140,26 @@ contextBridge.exposeInMainWorld('dunbar', {
   /**
    * Assistant (WS-E): start the background Discover job (scan → extract → guard → aggregate) with the
    * currently-selected provider + persisted review mode, bounded by `{ scope }` → { ok, started, state }.
-   * Returns immediately; progress arrives via onAssistantProgress and the full state via assistantJobState.
+   * Resolves as soon as the run is underway (or refuses with { ok:false, error }) — NOT when the scan
+   * finishes; progress arrives via onAssistantProgress and the full state via assistantJobState.
    */
   assistantDiscover: (opts) => ipcRenderer.invoke('assistant-discover', opts),
+
+  /**
+   * Assistant (WS-E): re-check at CLICK time whether a Discover run may start right now →
+   * { ok:true, state } or { ok:false, error, state }. The Discover button's enabled-ness comes from
+   * the last rendered snapshot, so a stale one can let a click through into a state (e.g. `paused`)
+   * the job refuses.
+   */
+  assistantCanDiscover: () => ipcRenderer.invoke('assistant-can-discover'),
+
+  /**
+   * Assistant: type-ahead over this device's VISIBLE people for the review row's friend picker →
+   * { people:[{ personId, name, blocked, photoUri }] }. Ranked and CAPPED in main (lib/personSearch),
+   * so the page only ever receives the handful it shows. Ids passed as `blocked` come back marked
+   * (the self-link guard) rather than missing. A blank query returns no people — the picker prompts.
+   */
+  searchPeople: (opts) => ipcRenderer.invoke('search-people', opts),
 
   /**
    * Assistant (WS-E): read the background job's current snapshot (state + counts + staged review
@@ -141,6 +179,14 @@ contextBridge.exposeInMainWorld('dunbar', {
    * (proposals carry only personId + handle). Resolves to { name } ('' when unknown). Best-effort.
    */
   getContactName: (personId) => ipcRenderer.invoke('get-contact-name', personId),
+
+  /**
+   * Assistant "Recently updated": the friends whose info was updated by a completed friend-update
+   * (info_updated_at, stamped by the app's applyInfoRequestAnswer), most-recently-updated first →
+   * { people:[{ personId, name, infoUpdatedAt, photoUri? }] }. The renderer applies the pure recency
+   * window + cap (renderer/recentlyUpdated.js). Read-only; never rejects.
+   */
+  listRecentlyUpdated: () => ipcRenderer.invoke('list-recently-updated'),
 
   /** Assistant (WS-E): cancel an in-flight scan/extraction → { cancelled }. */
   assistantCancelDiscover: () => ipcRenderer.invoke('assistant-cancel-discover'),
@@ -476,5 +522,17 @@ contextBridge.exposeInMainWorld('dunbar', {
     const listener = (_event, route) => callback(route);
     ipcRenderer.on('dunbar-navigate-app', listener);
     return () => ipcRenderer.removeListener('dunbar-navigate-app', listener);
+  },
+
+  /**
+   * Subscribe to the main-process ⌃⇧P (Control+Shift+P) designer shortcut. Main intercepts the combo on
+   * both the app <webview> guest and the shell chrome (via before-input-event) — because the guest
+   * usually owns keyboard focus — and fires this so the renderer runs its single rail-CTA preview cycle
+   * (real→setup→qr→share→real). Returns an unsubscribe function.
+   */
+  onCycleRailPreview: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('dunbar-cycle-rail-preview', listener);
+    return () => ipcRenderer.removeListener('dunbar-cycle-rail-preview', listener);
   },
 });

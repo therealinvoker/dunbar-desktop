@@ -120,12 +120,12 @@
       <!-- Bottom-of-rail invite (margin-top:auto pins it to the very bottom, below the nav items without
            disturbing them). ONE of three states shows at a time, chosen by renderer.js via the pure
            DunbarRailBadge.selectRailCta({ paired, assistantSetUp, previewOverride }): "Set up Assistant"
-           when the Assistant isn't set up (fda && llm), else the QR when NO phone is paired, else the
-           "Share Dunbar" badge. A designer can force any state for preview via
-           window.__dunbarRailPreview('setup'|'qr'|'share'|null). The QR/Share both encode/copy the SAME
-           locale-neutral App Store URL. The QR renders from an OFFLINE data: URL (main's qrcode dep) onto
-           a fixed light card so its dark modules stay legible in the dark rail theme; the caption/badge
-           use the theme ink/accent tokens. -->
+           when the Assistant isn't set up (fda && llm), else the TWO-STEP download→pair QR block when NO
+           phone is paired, else the "Share Dunbar" badge. A designer can force any state for preview via
+           window.__dunbarRailPreview('setup'|'qr'|'share'|null). The Share badge copies the locale-neutral
+           App Store URL; step ①'s QR encodes that same URL. Both QRs render from OFFLINE data: URLs (main's
+           qrcode dep) onto fixed light cards so their dark modules stay legible in the dark rail theme; the
+           captions/badge use the theme ink/accent tokens. -->
       <div class="rail-invite" hidden>
         <!-- Assistant not set up: "Set up Assistant" pill. Clicking opens the Assistant chrome view
              (__dunbarOpenAssistant). Reuses the accent-pill language of the Share badge below. -->
@@ -137,12 +137,35 @@
           </svg>
           <span class="rail-share-label">Set up Assistant</span>
         </button>
-        <!-- Unpaired: scan-to-download QR. The <img> src is filled by renderer.js from getAppStoreQr(). -->
-        <div class="rail-qr" data-rail-mode="qr" hidden>
-          <div class="rail-qr-card">
-            <img id="rail-qr-img" class="rail-qr-img" alt="Scan to download Dunbar from the App Store" />
+        <!-- Unpaired: a TWO-STEP "download → pair" invite. We can't detect an App Store install (there is
+             no install telemetry; the only phone signal is a completed pairing sync — lib/pairingState.js),
+             so instead of guessing we show BOTH steps stacked while unpaired:
+               ① Download the app — the App Store QR (renderer fills #rail-qr-img from getAppStoreQr()).
+               ② Pair your phone  — the Mac's reusable Sync/pairing QR (renderer fills #rail-pair-qr-img
+                  from connectSyncServe(), the SAME payload the Connect/Sync panels scan). The pairing QR
+                  is generated in main from the persisted token/port; the rail only DISPLAYS it.
+             Once a phone snapshot exists (paired), this whole block collapses to the Share badge below. -->
+        <div class="rail-qr rail-qr--steps" data-rail-mode="qr" hidden>
+          <!-- ① Download the app — descriptive copy on TOP, App Store QR in the MIDDLE, then the numbered
+               action label ("① Download the app") at the BOTTOM. -->
+          <div class="rail-step">
+            <p class="rail-invite-caption">Get Dunbar for iPhone<span class="rail-invite-subcaption">The perfect companion</span></p>
+            <div class="rail-qr-card">
+              <img id="rail-qr-img" class="rail-qr-img" alt="Scan to download Dunbar from the App Store" />
+            </div>
+            <p class="rail-step-num"><span class="rail-step-num-glyph" aria-hidden="true">①</span> Download the app</p>
           </div>
-          <p class="rail-invite-caption">Get Dunbar for iPhone<span class="rail-invite-subcaption">The perfect companion</span><span class="rail-invite-subcaption">Scan to download</span></p>
+          <!-- ② Pair your phone — the Mac's reusable pairing QR. #rail-pair-qr-img is filled by renderer.js
+               from connectSyncServe(); if there's no LAN address the img stays hidden and the note shows.
+               No top copy here (intentional asymmetry with step ①): just the QR in the MIDDLE, then the
+               numbered action label ("② Pair your phone") at the BOTTOM. -->
+          <div class="rail-step">
+            <div class="rail-qr-card">
+              <img id="rail-pair-qr-img" class="rail-qr-img" alt="Scan with your phone to pair it with this Mac" hidden />
+              <p id="rail-pair-no-lan" class="rail-pair-no-lan" hidden>Join Wi-Fi to show your pairing code.</p>
+            </div>
+            <p class="rail-step-num"><span class="rail-step-num-glyph" aria-hidden="true">②</span> Pair your phone</p>
+          </div>
         </div>
         <!-- Paired: share badge. Copies the App Store link to the clipboard with a confirmation toast. -->
         <button id="rail-share" class="rail-share" data-rail-mode="share" type="button" hidden
@@ -630,6 +653,26 @@
                 </div>
               </section>
 
+              <!-- Recently updated. Friends whose stored info was updated by a COMPLETED Assistant
+                   friend-update (a friend filled the private link, or the user accepted a texted/vCard
+                   answer) within the recency window — the app stamps `people.info_updated_at` in
+                   applyInfoRequestAnswer. This surfaces "who recently responded" on the Assistant page
+                   itself (they already show in the app's "New and Updated" list). Populated by
+                   renderRecentlyUpdated() from the app DB mirror (list-recently-updated) on view open and
+                   on the main 'info-update-applied' broadcast; the pure recency window + cap + ordering
+                   live in renderer/recentlyUpdated.js. Each row opens that friend's card
+                   (openPersonCardFromReview). Hidden when there are no recent updates. -->
+              <section class="panel assistant-recently-updated" id="assistant-recently-updated" hidden>
+                <h2 id="assistant-recently-updated-heading">Recently updated</h2>
+                <p class="panel-intro" id="assistant-recently-updated-summary" role="status" aria-live="polite"></p>
+                <div
+                  id="assistant-recently-updated-list"
+                  class="assistant-textback-list assistant-recently-updated-list"
+                  role="group"
+                  aria-labelledby="assistant-recently-updated-heading"
+                ></div>
+              </section>
+
               <!-- Actions. Two DISTINCT cards (each its own `.panel` surface), stacking with the panel
                    rhythm the rest of the Assistant page uses. Card 1 is Search; card 2 is the Assistant
                    Request drawer. Splitting the former single `.assistant-actions` list into two panels
@@ -735,10 +778,11 @@
                   </div>
                 </div>
 
-                <!-- Review: the per-contact findings list with smart default-accept. The summary is a
-                     polite live region so a change in what needs review is announced; the list is a
-                     labelled group; the empty line's text is set per-run (no messages vs. nothing new
-                     vs. everything already saved). -->
+                <!-- Review: the per-contact findings list. Every suggestion row offers Accept and
+                     Reject, and each acts on that row alone (no ticking, no per-card apply). The
+                     summary is a polite live region so a change in what needs review is announced;
+                     the list is a labelled group; the empty line's text is set per-run (no messages
+                     vs. nothing new vs. everything already saved). -->
                 <div id="assistant-review-panel" hidden>
                   <h2 id="assistant-review-heading">Review what Dunbar found</h2>
                   <p class="panel-intro" id="assistant-review-summary" role="status" aria-live="polite"></p>
@@ -808,6 +852,13 @@
     <!-- Pure decision logic for the "Suggested updates" review flow (signatures, filtering, toast copy
          + show/hide). Loaded BEFORE renderer.js so it can read window.DunbarInfoReview at eval time. -->
     <script src="infoReview.js"></script>
+    <!-- Pure recency selection + copy for the Assistant "Recently updated" section. Loaded BEFORE
+         renderer.js so it can read window.DunbarRecentlyUpdated at eval time. -->
+    <script src="recentlyUpdated.js"></script>
+    <!-- Pure "which review cards still need review / is this contact fully applied" decision behind the
+         Assistant review-card melt-away. Loaded BEFORE renderer.js so it can read
+         window.DunbarAssistantReview at eval time. -->
+    <script src="assistantReview.js"></script>
     <!-- Pure QR-vs-"Share Dunbar" selection + share-confirmation copy for the bottom-of-rail invite.
          Loaded BEFORE renderer.js so it can read window.DunbarRailBadge at eval time. -->
     <script src="railBadge.js"></script>

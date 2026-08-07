@@ -191,6 +191,10 @@ const els = {
   railSetup: document.getElementById('rail-setup'),
   railQr: document.querySelector('.rail-qr[data-rail-mode="qr"]'),
   railQrImg: document.getElementById('rail-qr-img'),
+  // Step ② of the unpaired invite: the Mac's reusable pairing QR (from connectSyncServe) + its no-LAN
+  // note. The rail only DISPLAYS what main hands it — it never builds the pairing token/link itself.
+  railPairQrImg: document.getElementById('rail-pair-qr-img'),
+  railPairNoLan: document.getElementById('rail-pair-no-lan'),
   railShare: document.getElementById('rail-share'),
   railPreviewHint: document.getElementById('rail-preview-hint'),
   fdaIndicator: document.getElementById('fda-indicator'),
@@ -272,6 +276,10 @@ const els = {
   assistantUpdatedFriendsToggle: document.getElementById('assistant-updated-friends-toggle'),
   assistantUpdatedFriendsCount: document.getElementById('assistant-updated-friends-count'),
   assistantUpdatedFriendsList: document.getElementById('assistant-updated-friends-list'),
+  // Assistant "Recently updated": friends whose info_updated_at was stamped by a completed friend-update.
+  assistantRecentlyUpdated: document.getElementById('assistant-recently-updated'),
+  assistantRecentlyUpdatedSummary: document.getElementById('assistant-recently-updated-summary'),
+  assistantRecentlyUpdatedList: document.getElementById('assistant-recently-updated-list'),
   assistantNavtab: document.querySelector('.navtab[data-view="assistant"]'),
 };
 
@@ -672,14 +680,44 @@ async function refreshRailPairing() {
 }
 
 /**
- * Wire the bottom-of-rail invite: fill the QR from the offline data URL, wire the Share badge to copy
- * the App Store link, then start the pairing poll (same spirit as the 700ms guest poll). Idempotent
- * enough for a single boot call; degrades quietly if the preload API or elements are missing.
+ * Fill step ②'s pairing QR (the reusable Sync/pairing code the phone scans to pair with this Mac) from
+ * main's connectSyncServe(). Reuses the EXISTING pairing payload + QR generator (no new protocol, no
+ * token logic in the renderer): main serves the persisted-token LAN server and renders the PNG; we only
+ * set the <img> src. Best-effort — a no-LAN result or a failed probe hides the QR and shows the calm
+ * "join Wi-Fi" note so the card never reads as broken. Safe to call once at boot.
+ */
+function initRailPairingQr() {
+  if (!els.railPairQrImg) return;
+  if (!(window.dunbar && typeof window.dunbar.connectSyncServe === 'function')) return;
+  window.dunbar
+    .connectSyncServe()
+    .then((res) => {
+      if (res && res.qrDataUrl) {
+        els.railPairQrImg.src = res.qrDataUrl;
+        els.railPairQrImg.hidden = false;
+        if (els.railPairNoLan) els.railPairNoLan.hidden = true;
+      } else {
+        // No LAN address (e.g. Wi-Fi off): keep the QR hidden and surface the join-Wi-Fi note instead.
+        els.railPairQrImg.hidden = true;
+        if (els.railPairNoLan) els.railPairNoLan.hidden = false;
+      }
+    })
+    .catch(() => {
+      els.railPairQrImg.hidden = true;
+      if (els.railPairNoLan) els.railPairNoLan.hidden = false;
+    });
+}
+
+/**
+ * Wire the bottom-of-rail invite: fill the QRs (App Store + pairing) from their offline data URLs, wire
+ * the Share badge to copy the App Store link, then start the pairing poll (same spirit as the 700ms
+ * guest poll). Idempotent enough for a single boot call; degrades quietly if the preload API or elements
+ * are missing.
  */
 function initRailInvite() {
   if (!els.railInvite) return;
 
-  // Fill the QR image once from the offline data URL (main's qrcode dep). If it fails, the QR card
+  // Fill step ①'s QR image once from the offline data URL (main's qrcode dep). If it fails, the QR card
   // simply shows no image; the Share path (once paired) is unaffected.
   if (els.railQrImg && window.dunbar && typeof window.dunbar.getAppStoreQr === 'function') {
     window.dunbar
@@ -689,6 +727,14 @@ function initRailInvite() {
       })
       .catch(() => {});
   }
+
+  // Fill step ②'s PAIRING QR from the always-on, reusable Sync server (connectSyncServe). This is the
+  // SAME byte-identical payload the Connect-sources / Sync-devices panels show — main generates the
+  // token/link and the QR PNG; the rail only displays it. The server is started at boot and this IPC is
+  // idempotent (it reuses the running server), so the code is available at rail-render time without a
+  // panel ever being opened, and it's permission-free (no Full Disk Access / TCC prompt). On no-LAN
+  // (e.g. Wi-Fi off) it comes back with no qrDataUrl → keep the img hidden and show the join-Wi-Fi note.
+  initRailPairingQr();
 
   // "Set up Assistant" pill → open the Assistant chrome view (same entry as the left-nav Assistant tab).
   if (els.railSetup) {
@@ -805,18 +851,14 @@ function cycleRailPreview() {
   window.__dunbarRailPreview(next == null ? null : next);
 }
 
-// On-screen, no-console cycle: ⌃⇧P steps the rail CTA preview through real→setup→qr→share→real. Guarded
-// so it never fires while typing in a field (input/textarea/contenteditable/select). This is the
-// designer-facing counterpart to the window.__dunbarRailPreview console hook.
-document.addEventListener('keydown', (e) => {
-  if (!(e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey)) return;
-  if (e.key !== 'P' && e.key !== 'p') return;
-  const t = e.target;
-  const tag = t && t.tagName ? t.tagName.toUpperCase() : '';
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
-  e.preventDefault();
-  cycleRailPreview();
-});
+// On-screen, no-console cycle: ⌃⇧P steps the rail CTA preview through real→setup→qr→share→real. The
+// combo is intercepted in the MAIN process (before-input-event on BOTH the app <webview> guest and the
+// shell chrome) and forwarded here as a single IPC nudge — a plain renderer keydown never fired in
+// normal use because the guest webview owns keyboard focus. This is the designer-facing counterpart to
+// the window.__dunbarRailPreview console hook. (State + cycle logic stay here; main only says "cycle".)
+if (window.dunbar && typeof window.dunbar.onCycleRailPreview === 'function') {
+  window.dunbar.onCycleRailPreview(() => cycleRailPreview());
+}
 
 console.info(
   `[rail] preview: press ${RAIL_PREVIEW_COMBO_LABEL} to cycle (real→setup→qr→share), Esc to exit — or window.__dunbarRailPreview('setup'|'qr'|'share'|null)`,
@@ -2509,11 +2551,14 @@ function describeAssistantProgressLabel(snap) {
  * states (scanning/extracting/applying) create or update it IN PLACE (so it doesn't flash each tick);
  * any terminal/idle state clears it, handing the corner to the completion/error/cancel toast in the
  * 'assistant' slot. The ✕ cancels the running job (existing IPC) rather than just hiding the card.
+ * `suppressApplying` skips the toast for a single-card apply — that flow reports on its own card, and
+ * a corner progress card with a "Cancel scan" ✕ would misdescribe it.
  */
-function updateAssistantProgressToast(snap) {
+function updateAssistantProgressToast(snap, { suppressApplying = false } = {}) {
   const st = (snap && snap.state) || 'idle';
   // 'paused' keeps the persistent toast up (holding, not finished) so its Resume button is reachable.
-  const active = st === 'scanning' || st === 'extracting' || st === 'paused' || st === 'applying';
+  const active = (st === 'scanning' || st === 'extracting' || st === 'paused')
+    || (st === 'applying' && !suppressApplying);
   if (!active) {
     resetAssistantTeaser();
     dismissToast(ASSISTANT_PROGRESS_TOAST_KEY);
@@ -2651,6 +2696,14 @@ function renderAssistantJob(snap) {
   // progress panel, the disabled Discover button, and the persistent progress toast.
   const running = st === 'scanning' || st === 'extracting' || paused;
   const applying = st === 'applying';
+  // Accepting ONE suggestion row must not disturb the rest of the review section: its card owns its
+  // own busy state and the row melts itself, so the global "Saving your changes…" takeover — and the
+  // list repaint that unmounted the melting card out from under it — are both skipped. The job labels
+  // the flow (`applyScope`); the local latch additionally covers the trailing ready/done snapshot,
+  // which arrives while the card path is still animating. The SCAN's own auto-apply pass is unaffected
+  // and still shows the global panel.
+  const contactApply = (applying && snap.applyScope === 'contact') || assistantCardApplyInFlight > 0;
+  const globalApplying = applying && !contactApply;
   const ready = st === 'ready' || st === 'done';
   const hasContacts = Array.isArray(snap.contacts) && snap.contacts.length > 0;
   // Stream findings into the in-view list AS THEY ARRIVE (extraction/paused), and keep whatever was
@@ -2664,8 +2717,8 @@ function renderAssistantJob(snap) {
   // completion toast whenever we OBSERVE the job running this session — that way a reload mid-scan
   // still gets the "ready" toast on completion, while a fresh load onto an already-finished scan
   // (rehydrate) does not re-toast.
-  updateAssistantProgressToast(snap);
-  if (running || applying) assistantToastArmed = true;
+  updateAssistantProgressToast(snap, { suppressApplying: contactApply });
+  if (running || globalApplying) assistantToastArmed = true;
 
   // Keep the results container open whenever there's something to show — including a cancelled scan
   // that already surfaced findings (idle + contacts), so they aren't wiped from view.
@@ -2676,13 +2729,17 @@ function renderAssistantJob(snap) {
       || !(assistantFdaGranted && assistantSelectedProviderAvailable);
   }
 
-  if (els.assistantProgressPanel) els.assistantProgressPanel.hidden = !(running || applying);
-  if (running || applying) updateAssistantScanProgress(snap);
+  if (els.assistantProgressPanel) els.assistantProgressPanel.hidden = !(running || globalApplying);
+  if (running || globalApplying) updateAssistantScanProgress(snap);
 
   // The review list can show DURING extraction (live streaming) and after a mid-scan cancel, not just
-  // at 'ready'. During extraction the progress panel stays visible alongside it.
-  if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = !showReview;
-  if (showReview) renderAssistantReview(snap, { live: !ready });
+  // at 'ready'. During extraction the progress panel stays visible alongside it. A row's Accept owns
+  // the list for the duration (busy card → melt → chrome refresh in acceptAssistantFinding), so leave
+  // every mounted card exactly where it is instead of rebuilding the section around it.
+  if (!contactApply) {
+    if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = !showReview;
+    if (showReview) renderAssistantReview(snap, { live: !ready });
+  }
 
   // Error is its OWN calm end state (not a blank results card): show a message + "Start over" and
   // surface the reason, e.g. the selected model going unavailable mid-run. Toast once too, for a user
@@ -2809,19 +2866,45 @@ function updateAssistantScanProgress(snap) {
   }
 }
 
-/** Render the per-contact review list (smart default-accept pre-checks high-confidence findings).
- *  `live` renders a read-only preview while the scan is still streaming findings in (apply is gated
- *  to 'ready' by the job, so the per-contact Apply buttons stay disabled until the scan finishes). */
+/** Render the per-contact review list: one row per suggestion, each offering Accept and Reject.
+ *  `live` renders a read-only preview while the scan is still streaming findings in (writes are gated
+ *  to 'ready' by the job, so rows carry no Accept/Reject until the scan finishes). */
 function renderAssistantReview(snap, { live = false } = {}) {
-  const contacts = Array.isArray(snap.contacts) ? snap.contacts : [];
-  const hasResults = contacts.length > 0;
-  if (els.assistantReviewEmpty) els.assistantReviewEmpty.hidden = hasResults;
-  if (els.assistantReviewList) els.assistantReviewList.hidden = !hasResults;
+  const allContacts = Array.isArray(snap.contacts) ? snap.contacts : [];
+  // The review list is OUTSTANDING WORK only: applied findings are dropped along with the contacts left
+  // with none, so a post-apply repaint can't resurrect a melted card and a mixed-state card can't show
+  // a "✓ Applied" row the reviewer has nothing to do with. During live streaming nothing is applied
+  // yet, so keep every contact; the defensive `|| !RA` falls back to the old behaviour if the pure
+  // helper failed to load.
+  const RA = window.DunbarAssistantReview;
+  const contacts = live || !RA ? allContacts : RA.selectReviewContacts(allContacts);
+  updateAssistantReviewChrome(snap, { live, visibleCount: contacts.length });
+  if (els.assistantReviewList) {
+    els.assistantReviewList.replaceChildren(...contacts.map((c) => buildAssistantContactCard(c, { live })));
+  }
+}
+
+/**
+ * Paint everything AROUND the review cards — the summary line, the "nothing found" note, and whether
+ * the list itself is shown — from the snapshot plus how many cards are actually on screen. Split out
+ * of renderAssistantReview so the single-card apply path can reconcile the section's copy after a card
+ * melts WITHOUT rebuilding (and thereby disturbing) the cards that are still mounted.
+ */
+function updateAssistantReviewChrome(snap, { live = false, visibleCount = 0 } = {}) {
+  const sum = summarizeAssistantFindings(snap);
+  const hasVisible = visibleCount > 0;
+  // Did the scan surface ANY findings at all (even if now all applied)? This separates a genuinely
+  // empty scan — show the "nothing found" note — from an all-handled list, which merely emptied because
+  // every card was applied and should fall back to the summary, not the misleading note.
+  const foundAnything = sum.total > 0;
+  const showEmptyNote = !hasVisible && !foundAnything;
+  if (els.assistantReviewEmpty) els.assistantReviewEmpty.hidden = !showEmptyNote;
+  if (els.assistantReviewList) els.assistantReviewList.hidden = !hasVisible;
 
   // Empty scan: give a calm, actionable reason instead of a bare "none found". A zero message total
   // means nothing was in range (no chat.db/WhatsApp history yet, or the window is too narrow); a
   // non-zero total means we read messages but nothing new surfaced.
-  if (!hasResults && els.assistantReviewEmpty) {
+  if (showEmptyNote && els.assistantReviewEmpty) {
     const scanned = (snap.counts && snap.counts.total) || 0;
     els.assistantReviewEmpty.textContent = scanned
       ? `Dunbar read ${scanned.toLocaleString()} ${scanned === 1 ? 'message' : 'messages'} but didn’t find any new birthdays or family to add.`
@@ -2829,18 +2912,22 @@ function renderAssistantReview(snap, { live = false } = {}) {
   }
 
   if (els.assistantReviewSummary) {
-    const sum = summarizeAssistantFindings(snap);
     const review = snap.reviewCount || 0;
     if (live) {
-      // Streaming preview: name what's happening and that these fill in live. Apply stays gated until
-      // the scan finishes (buttons disabled below), so don't invite "apply per contact" yet.
+      // Streaming preview: name what's happening and that these fill in live. Writes stay gated until
+      // the scan finishes (rows carry no controls yet), so don't invite accepting anything.
       const found = sum.total;
       els.assistantReviewSummary.textContent = snap.state === 'idle'
         ? `Scan cancelled — keeping the ${found} ${found === 1 ? 'finding' : 'findings'} found so far. Run Discover again to finish reviewing.`
         : `Finding results as Dunbar reads your messages… ${found} so far.`;
-    } else if (!hasResults) {
-      // The empty line already carries the message; keep the summary quiet so it isn't read twice.
-      els.assistantReviewSummary.textContent = '';
+    } else if (!hasVisible) {
+      // The list emptied. If nothing was ever found the note carries it (keep the summary quiet);
+      // otherwise every finding has been handled — say so instead of leaving a dangling header.
+      els.assistantReviewSummary.textContent = showEmptyNote
+        ? ''
+        : (sum.skipped > 0 && sum.applied === 0
+            ? 'Everything here was already saved in Dunbar — nothing new to add.'
+            : 'You’ve been through everything Dunbar found.');
     } else if (snap.autoApplied && snap.autoApplied.applied > 0) {
       const applied = snap.autoApplied.applied;
       els.assistantReviewSummary.textContent = review > 0
@@ -2849,8 +2936,8 @@ function renderAssistantReview(snap, { live = false } = {}) {
     } else if (review > 0) {
       // In auto mode with nothing applied, name the edge state (nothing was confident enough).
       els.assistantReviewSummary.textContent = snap.reviewMode === 'auto'
-        ? 'Nothing was confident enough to apply automatically — review everything below.'
-        : 'Pre-checked the confident findings — uncheck anything you don’t want, then apply per contact.';
+        ? 'Nothing was confident enough to apply automatically — take each suggestion below one at a time.'
+        : 'Accept a suggestion to save it to Dunbar right away, or reject it so Dunbar stops suggesting it.';
     } else if (sum.skipped > 0 && sum.applied === 0) {
       // Everything Dunbar found was already saved — every write was skipped (fill-empty-only).
       els.assistantReviewSummary.textContent = 'Everything here was already saved in Dunbar — nothing new to add.';
@@ -2858,22 +2945,24 @@ function renderAssistantReview(snap, { live = false } = {}) {
       els.assistantReviewSummary.textContent = 'All findings have been applied.';
     }
   }
-
-  if (els.assistantReviewList) {
-    els.assistantReviewList.replaceChildren(...contacts.map((c) => buildAssistantContactCard(c, { live })));
-  }
 }
 
 // Above this many characters the evidence message is clamped to a few lines with a "Show full
 // message" toggle; at or below it renders in full with no toggle.
 const ASSISTANT_SNIPPET_CLAMP = 160;
 
-/** Direction + source + date sub-line for a finding's source snippet. */
+/**
+ * Direction + source + date sub-line for a finding's source snippet.
+ *
+ * A CALENDAR source has no sender, so the "you/they mentioned" half is meaningless for it — the
+ * evidence is an event title, not something anybody said. It reads "Calendar · event · <year>" instead.
+ */
 function describeFindingSource(src) {
   if (!src) return '';
+  const date = src.date ? ` · ${src.date}` : '';
+  if (src.source === 'calendar') return `Calendar · event${date}`;
   const channel = src.source === 'whatsapp' ? 'WhatsApp' : 'iMessage';
   const dir = src.is_from_me ? 'you mentioned' : 'they mentioned';
-  const date = src.date ? ` · ${src.date}` : '';
   return `${channel} · ${dir}${date}`;
 }
 
@@ -2882,8 +2971,10 @@ function describeFindingSource(src) {
  * findings are DISAMBIGUATED by `birthdayConfirmed` (set in lib/assistantJob.makeFinding from an explicit
  * birthday cue in the source text): a confirmed birthday reads "<Name>’s birthday · Mon D" (or just
  * "Birthday · Mon D" when the subject word was a pronoun/role), while a bare date the message merely
- * mentioned reads "Date mentioned · Mon D" — never asserted as a birthday. See findingTypeTag for the
- * matching category badge.
+ * mentioned reads "Date mentioned · Mon D" — never asserted as a birthday. (Staging no longer emits
+ * unconfirmed dates at all; the branch stays for an older checkpoint's already-settled rows.) The
+ * owner's OWN birthday reads "Your birthday · Mon D". See findingTypeTag for the matching category
+ * badge, and findingWriteConsequence for the line that tells the reviewer what Accept writes.
  */
 function describeFinding(finding) {
   if (finding.kind === 'family') {
@@ -2891,6 +2982,9 @@ function describeFinding(finding) {
     return `${finding.name} · ${finding.relationship}${bday}`;
   }
   if (finding.birthdayConfirmed) {
+    // The owner card's own birthday has no subject to name (it IS the user), so the generic
+    // "Birthday · December 30" reads as somebody else's on the one card where it can't be.
+    if (finding.ownerBirthday) return `Your birthday · ${finding.date}`;
     return finding.subjectName
       ? `${finding.subjectName}’s birthday · ${finding.date}`
       : `Birthday · ${finding.date}`;
@@ -2906,18 +3000,119 @@ function describeFinding(finding) {
  * Returns { label, cls }; `cls` selects the themed pill treatment in styles.css.
  */
 function findingTypeTag(finding) {
-  if (finding.kind === 'family') return { label: 'Name match', cls: 'is-name' };
+  if (finding.kind === 'family') {
+    // The model put a kinship word where the name goes ("the kiddo is born"), so there IS no name
+    // match to claim — the row is a to-do, and the muted 'mention' treatment is the weakest signal.
+    if (finding.namePlaceholder) return { label: 'Needs a name', cls: 'is-mention' };
+    return { label: 'Name match', cls: 'is-name' };
+  }
   if (finding.birthdayConfirmed) return { label: 'Birthday', cls: 'is-birthday' };
   return { label: 'Mentioned in message', cls: 'is-mention' };
 }
 
+/** The guard's own "this word can never be a name" vocabulary (kinship/role words + pronouns), handed
+ *  to the sandboxed page by preload. Empty until the bridge is up, which only makes the name field
+ *  more permissive — planApply refuses a placeholder name regardless. */
+function assistantPlaceholderNames() {
+  const words = window.dunbar && window.dunbar.assistantPlaceholderNames;
+  return Array.isArray(words) ? words : [];
+}
+
+/** The state of a family row's editable name field (see assistantReview.resolveFindingName), or null
+ *  for a row that has no name to edit. */
+function findingRelativeName(finding, typed) {
+  const RA = window.DunbarAssistantReview;
+  if (!RA || typeof RA.resolveFindingName !== 'function') return null;
+  return RA.resolveFindingName(finding, typed, assistantPlaceholderNames());
+}
+
 /**
- * Build the reject payload for ONE finding on a contact — the raw component fields main hashes into a
- * signature (mirrors lib/assistantRejections.findingRejectionFields): family findings reject by
- * (relationship, name); birthday findings reject by ('', person). The normalization itself lives in
- * main, so the renderer only forwards the raw fields.
+ * WHO a family row's relative is right now — the picked friend when the reviewer linked one, else the
+ * typed name (see assistantReview.resolveRelativeIdentity). `target` is the card's write target, so a
+ * pick of the contact THEMSELVES is refused the way repository.linkRelationship refuses it.
+ */
+function findingRelativeIdentity(finding, typed, picker, target) {
+  const RA = window.DunbarAssistantReview;
+  if (!RA || typeof RA.resolveRelativeIdentity !== 'function') return findingRelativeName(finding, typed);
+  return RA.resolveRelativeIdentity(finding, {
+    typed,
+    link: picker ? picker.get() : null,
+    words: assistantPlaceholderNames(),
+    contactPersonId: target ? target.personId : null,
+  });
+}
+
+/** The app label a LINKED relative would be stored as, or null when no app label covers the
+ *  relationship — which is how the row knows it can't be linked. See relationshipEquivalence. */
+function findingLinkLabel(relationship) {
+  const fn = window.dunbar && window.dunbar.assistantLinkRelationshipLabel;
+  return typeof fn === 'function' ? fn(relationship || '') : null;
+}
+
+/** The state of a family row's OPTIONAL birthday fields (see assistantReview.resolveFindingBirthday),
+ *  or null for a row that has none. An empty control resolves VALID — Accept is never blocked on it. */
+function findingRelativeBirthday(controls) {
+  const RA = window.DunbarAssistantReview;
+  if (!controls || !RA || typeof RA.resolveFindingBirthday !== 'function') return null;
+  return RA.resolveFindingBirthday({
+    month: controls.month.value,
+    day: controls.day.value,
+    year: controls.year.value,
+  });
+}
+
+/**
+ * The ONE line a row shows under its primary text, plus the bare clause for the Accept button's
+ * announced name. A row that can't be accepted yet says why; otherwise it says what Accept will write
+ * (an unconfirmed birthday writes a birthday anyway; a family row lands as a family entry on this
+ * contact's card). Decisions + copy are pure and unit-tested in assistantReview.describeRowNote — this
+ * is just the lookup, so the visible line and the button can never disagree.
+ */
+function findingRowNote(finding, opts) {
+  const RA = window.DunbarAssistantReview;
+  return RA && typeof RA.describeRowNote === 'function'
+    ? RA.describeRowNote(finding, opts)
+    : { text: '', clause: '', blocked: false };
+}
+
+/**
+ * describeFinding, but reading the reviewer's EDITED values — the name they typed and the relationship
+ * they picked — instead of the model's originals. Used everywhere the subject is the write that is
+ * about to happen (or just did): the Accept button's announced name and the saved toast. Reject keeps
+ * plain describeFinding, because what a rejection suppresses is the model's suggestion.
+ */
+function describeEditedFinding(finding, nameState, relationship) {
+  if (finding.kind !== 'family') return describeFinding(finding);
+  const who = (nameState && nameState.name) || finding.name;
+  const bday = finding.birthday ? ` (${finding.birthday})` : '';
+  return `${who} · ${relationship || finding.relationship}${bday}`;
+}
+
+/** The Accept button's announced name: what pressing it will do with the field values as they stand
+ *  RIGHT NOW. A blocked row announces the reason instead — there is no write to describe yet. */
+function acceptFindingLabel(finding, { nameState, relationship, note }) {
+  if (note.blocked) return `Accept — ${note.text}`;
+  const described = describeEditedFinding(finding, nameState, relationship);
+  return `Accept ${described}${note.clause ? ` — ${note.clause}` : ''}`;
+}
+
+/** The accessible name for a family row's name field: whose relative this is, in the reviewer's terms. */
+function relativeNameLabel(contactLabel, owner, relationship) {
+  const rel = String(relationship || '').trim().toLowerCase() || 'relative';
+  return owner ? `Name of your ${rel}` : `Name of ${contactLabel}’s ${rel}`;
+}
+
+/**
+ * The reject payload for ONE finding: the component fields main hashes into a rejection signature.
+ * Main STAMPS these onto every staged finding (`finding.rejection.fields`, computed by the single
+ * shared lib/assistantRejections scheme), so the renderer echoes them back rather than mirroring the
+ * rule — write-time and filter-time can't drift. The inline fallback only covers a payload from a
+ * main process that predates the stamp, and reproduces the old (v1) field shape; it reads the card's
+ * live write TARGET (not the staged contact) so a person created by an earlier Accept on this card is
+ * the identity the rejection is stored against.
  */
 function findingRejectPayload(contact, finding) {
+  if (finding && finding.rejection && finding.rejection.fields) return { ...finding.rejection.fields };
   const base = { personId: contact.personId || null, handle: contact.handle || null };
   if (finding.kind === 'family') {
     return { ...base, relationship: finding.relationship || '', subjectName: finding.name || '' };
@@ -2972,24 +3167,314 @@ function buildRelationshipSelect(current) {
 }
 
 /**
- * Populate a finding's primary line. Family findings that are still editable (interactive ready state,
- * not applied) render "name · [relationship ▾] (birthday)" with a live dropdown — the <select> IS the
- * relationship portion, so changing it visually updates the line. Everything else (birthdays, the
- * read-only live preview, applied findings) renders the plain descriptive text. Returns the <select>
- * (or null) so the accept handler can read the chosen relationship.
+ * The relative's NAME as an editable field. Both halves of a family row's assertion are the model's
+ * guess, so both are correctable: this is the name's counterpart to the relationship dropdown, sized
+ * to sit on the same line rather than adding a row of its own (cards get to ~340px and a contact can
+ * carry several family rows, so a stacked, always-visible input per row would swamp the card).
+ *
+ * A `namePlaceholder` finding starts EMPTY — the model's "name" is a kinship word and offering it as
+ * the default is the write we're preventing — with that word as the greyed placeholder so the reviewer
+ * can still see what the message said. Enter is swallowed: a write is always a deliberate press of
+ * Accept, never a keystroke in a field that might still hold a half-typed name.
  */
-function buildFindingPrimary(primary, finding, { live = false, applied = false } = {}) {
+function buildRelativeNameInput(finding) {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'assistant-input assistant-relative-name';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.value = finding.namePlaceholder ? '' : (finding.name || '');
+  input.placeholder = finding.namePlaceholder ? (finding.name || 'Name') : 'Name';
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') e.preventDefault();
+  });
+  return input;
+}
+
+// How long the field sits still before a keystroke becomes a people search. Long enough that typing a
+// name is one query rather than eight, short enough that the list feels like it is following you.
+const RELATIVE_SEARCH_DEBOUNCE_MS = 120;
+
+/** Build one row of the friend menu: avatar + name, or a blocked entry that explains itself. */
+function buildRelativeOption(person, index, menuId) {
+  const li = document.createElement('li');
+  li.className = 'assistant-people-option';
+  li.id = `${menuId}-opt-${index}`;
+  li.setAttribute('role', 'option');
+  li.append(buildContactAvatar(person, person.name));
+  const name = document.createElement('span');
+  name.className = 'assistant-people-option__name';
+  name.textContent = person.name || '(no name)';
+  li.append(name);
+  if (person.blocked) {
+    // The self-link repository.linkRelationship refuses. Shown rather than filtered out: a search for
+    // "Sharam" on Sharam's card that silently omits him reads as a broken search.
+    li.classList.add('is-blocked');
+    li.setAttribute('aria-disabled', 'true');
+    const why = document.createElement('span');
+    why.className = 'assistant-people-option__why';
+    why.textContent = 'can’t be their own relative';
+    li.append(why);
+  }
+  return li;
+}
+
+/**
+ * The friend picker on a family row: type to search this device's people, pick one to LINK the
+ * relative to that person's existing card, or just keep typing to record a new name the way the row
+ * always did. This is the shell's equivalent of the app's FamilyMemberPicker — plain DOM, because the
+ * Assistant review UI is the Electron chrome renderer and cannot mount React components.
+ *
+ * The two outcomes are genuinely different writes, which is why the picker exists at all:
+ *   • LINKED  — repository.linkRelationship writes a reciprocal PAIR (this card gets the relative with
+ *     a `relatedPersonId`; the linked person's own card gets the inverse relationship).
+ *   • TYPED   — the free-text relationship row, unchanged.
+ * Typing after a pick therefore CLEARS the link: the reviewer has gone back to naming someone.
+ *
+ * Search runs in main (lib/personSearch ranks and caps), so the page never receives the roster.
+ * Returns the row's link state for the accept path; the menu mounts inside `primary`, which is
+ * position:relative, so it overlays the card instead of reflowing the row.
+ */
+function buildRelativeFriendPicker(primary, input, contact, { onChange } = {}) {
+  const menuId = `assistant-people-${Math.random().toString(36).slice(2, 9)}`;
+  const menu = document.createElement('ul');
+  menu.className = 'assistant-people-menu';
+  menu.id = menuId;
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', 'Matching friends');
+  menu.hidden = true;
+  primary.append(menu);
+
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-controls', menuId);
+  input.setAttribute('aria-expanded', 'false');
+  input.setAttribute('aria-autocomplete', 'list');
+
+  // The card's own person, if it has one: the one id that can never be linked here.
+  const selfId = contact && contact.personId ? String(contact.personId) : '';
+  let link = null; // { personId, name } once a friend is picked
+  let options = []; // the currently-rendered, SELECTABLE options
+  let active = -1;
+  let timer = null;
+  let seq = 0; // drops an in-flight search whose answer arrives after a newer one
+
+  const notify = () => { if (typeof onChange === 'function') onChange(); };
+
+  const setActive = (next) => {
+    active = next;
+    for (let i = 0; i < options.length; i += 1) {
+      options[i].li.classList.toggle('is-active', i === active);
+    }
+    if (active >= 0) input.setAttribute('aria-activedescendant', options[active].li.id);
+    else input.removeAttribute('aria-activedescendant');
+  };
+
+  const close = () => {
+    menu.hidden = true;
+    menu.replaceChildren();
+    options = [];
+    input.setAttribute('aria-expanded', 'false');
+    setActive(-1);
+  };
+
+  const pick = (person) => {
+    link = { personId: person.personId, name: person.name };
+    input.value = person.name;
+    input.classList.add('is-linked');
+    close();
+    notify();
+  };
+
+  const render = (people, query) => {
+    menu.replaceChildren();
+    options = [];
+    people.forEach((person, i) => {
+      const li = buildRelativeOption(person, i, menuId);
+      if (!person.blocked) {
+        const entry = { li, person };
+        options.push(entry);
+        // mousedown, not click: blur fires first on click and would close the menu underneath it.
+        li.addEventListener('mousedown', (e) => { e.preventDefault(); pick(person); });
+      }
+      menu.append(li);
+    });
+    if (!people.length) {
+      const empty = document.createElement('li');
+      empty.className = 'assistant-people-empty';
+      empty.textContent = `No friend matches “${query}” — keep typing to add them as a new name.`;
+      menu.append(empty);
+    }
+    menu.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    setActive(options.length ? 0 : -1);
+  };
+
+  const search = async (query) => {
+    const mine = (seq += 1);
+    let res;
+    try {
+      res = await window.dunbar.searchPeople({ query, blocked: selfId ? [selfId] : [] });
+    } catch {
+      return; // a failed lookup just leaves the field as a plain name box
+    }
+    if (mine !== seq || !input.isConnected) return;
+    render((res && res.people) || [], query);
+  };
+
+  input.addEventListener('input', () => {
+    // Typing is the reviewer naming the relative themselves, so it retracts any pick — otherwise a
+    // stale link would be written under a name the field no longer shows.
+    if (link) {
+      link = null;
+      input.classList.remove('is-linked');
+      notify();
+    }
+    if (timer) window.clearTimeout(timer);
+    const query = input.value.trim();
+    if (!query) { close(); return; }
+    timer = window.setTimeout(() => search(query), RELATIVE_SEARCH_DEBOUNCE_MS);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      // Dismiss WITHOUT losing what was typed — the menu is an offer, not a mode.
+      if (!menu.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+      return;
+    }
+    if (e.key === 'ArrowDown' && menu.hidden) {
+      const query = input.value.trim();
+      if (query) { e.preventDefault(); search(query); }
+      return;
+    }
+    if (menu.hidden || !options.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActive((active + 1) % options.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActive((active - 1 + options.length) % options.length);
+    } else if (e.key === 'Enter' && active >= 0) {
+      // The row's own Enter handler already refuses to write; here it takes the highlighted friend.
+      e.preventDefault();
+      e.stopPropagation();
+      pick(options[active].person);
+    }
+  });
+  // Leaving the field is a dismissal, never a selection — the pick happens on mousedown above.
+  input.addEventListener('blur', () => { close(); });
+
+  return {
+    /** The picked person, or null when the relative is being named by hand. */
+    get: () => link,
+  };
+}
+
+/** One narrow numeric field of the relative-birthday control. */
+function buildBirthdayPart(cls, placeholder, maxLength, value) {
+  const input = document.createElement('input');
+  // `text` with a numeric inputmode rather than `number`: a spinner and a scroll-wheel that silently
+  // changes a date are both wrong here, and maxLength has no effect on a number input.
+  input.type = 'text';
+  input.inputMode = 'numeric';
+  input.className = `assistant-input assistant-birthday-part ${cls}`;
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.maxLength = maxLength;
+  input.placeholder = placeholder;
+  input.value = value;
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') e.preventDefault();
+  });
+  return input;
+}
+
+/**
+ * The relative's OPTIONAL birthday, as three narrow fields on the family row.
+ *
+ * A family finding writes a full `birthday_month/day/year` triple, but the model only fills it when a
+ * message happened to state the relative's birthday — so in practice the field was always empty and
+ * there was no way to supply it. This is what lets a family recommendation be COMPLETED here rather
+ * than corrected here and finished on the person card.
+ *
+ * MM/DD/YYYY as three small boxes rather than a date picker: a birthday routinely has no year, which
+ * every native date control insists on, and the row has to stay one line (cards get to ~340px). Seeded
+ * from whatever the model did extract, so an already-dated finding shows its date and stays editable.
+ */
+function buildRelativeBirthdayInput(finding) {
+  const RA = window.DunbarAssistantReview;
+  const parsed = finding.birthday && RA && typeof RA.parseBirthdayText === 'function'
+    ? RA.parseBirthdayText(finding.birthday)
+    : null;
+  const wrap = document.createElement('span');
+  wrap.className = 'assistant-birthday-fields';
+  const month = buildBirthdayPart('assistant-birthday-month', 'MM', 2, parsed ? String(parsed.month) : '');
+  const day = buildBirthdayPart('assistant-birthday-day', 'DD', 2, parsed ? String(parsed.day) : '');
+  const year = buildBirthdayPart('assistant-birthday-year', 'YYYY', 4, '');
+  month.setAttribute('aria-label', 'Birthday month');
+  day.setAttribute('aria-label', 'Birthday day');
+  year.setAttribute('aria-label', 'Birthday year (optional)');
+  wrap.append(month, document.createTextNode('/'), day, document.createTextNode('/'), year);
+  return { wrap, month, day, year };
+}
+
+/**
+ * Populate a finding's primary line. Family findings that are still editable (interactive ready state,
+ * not applied) render "[name] · [relationship ▾] · [MM/DD/YYYY]" — the inputs and the <select> ARE the
+ * name, relationship and birthday portions, so editing any of them visually updates the line.
+ * Everything else (birthdays, the read-only live preview, applied findings) renders the plain
+ * descriptive text. Returns the controls (or nulls) so the accept handler can read what the reviewer
+ * actually chose.
+ */
+function buildFindingPrimary(primary, finding, { live = false, applied = false, contact = null, onChange = null } = {}) {
   const editable = finding.kind === 'family' && !live && !applied;
   if (!editable) {
     primary.textContent = describeFinding(finding);
-    return null;
+    const replaceToggle = !live && !applied ? buildReplaceToggle(primary, finding) : null;
+    return {
+      relSelect: null, relativeNameInput: null, relativeLink: null, relativeBirthday: null, replaceToggle,
+    };
   }
-  primary.append(document.createTextNode(`${finding.name} · `));
+  const relativeNameInput = buildRelativeNameInput(finding);
+  primary.append(relativeNameInput);
+  // The name field is also a friend picker: the same box that takes a new name offers the existing
+  // people it could be, so the relative can be LINKED to their own card instead of duplicated as text.
+  const relativeLink = buildRelativeFriendPicker(primary, relativeNameInput, contact, { onChange });
+  primary.append(document.createTextNode(' · '));
   const select = buildRelationshipSelect(finding.relationship);
-  select.setAttribute('aria-label', `Relationship for ${finding.name}`);
+  // The name is a field now, so it can be blank or mid-edit — label the dropdown off the finding only
+  // when the model actually supplied a name.
+  select.setAttribute('aria-label', finding.namePlaceholder
+    ? 'Relationship for this relative'
+    : `Relationship for ${finding.name}`);
   primary.append(select);
-  if (finding.birthday) primary.append(document.createTextNode(` (${finding.birthday})`));
-  return select;
+  const relativeBirthday = buildRelativeBirthdayInput(finding);
+  primary.append(document.createTextNode(' · '));
+  primary.append(relativeBirthday.wrap);
+  return { relSelect: select, relativeNameInput, relativeLink, relativeBirthday, replaceToggle: null };
+}
+
+/**
+ * The opt-in for the ONE row on the list that destroys something: a birthday finding whose person
+ * already has a DIFFERENT birthday on file. The birthday write is fill-empty-only, so without this
+ * Accept comes back "skipped — already set", which is correct and reads as a bug. Unticked by
+ * default and absent entirely on every other row, so overwriting is always a deliberate act.
+ */
+function buildReplaceToggle(primary, finding) {
+  const RA = window.DunbarAssistantReview;
+  if (!finding || finding.kind !== 'birthday' || !finding.existingBirthday) return null;
+  const label = document.createElement('label');
+  label.className = 'assistant-replace';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.className = 'assistant-replace__input';
+  const text = document.createElement('span');
+  text.textContent = RA && typeof RA.describeReplaceLabel === 'function'
+    ? RA.describeReplaceLabel(finding)
+    : 'Replace';
+  input.setAttribute('aria-label', text.textContent);
+  label.append(input, text);
+  primary.append(label);
+  return input;
 }
 
 /** Up-to-two-letter initials from a display label (falls back to '?'), for the avatar placeholder. */
@@ -3076,9 +3561,13 @@ function assistantContactLabel(contact) {
   return contact.matched ? contact.personName : contact.handle;
 }
 
-/** Build one contact review card (matched person or raw handle + "create as new"). When `live` (the
- *  scan is still streaming), the card is a read-only preview: the Apply button is disabled because the
- *  job only accepts apply from the terminal 'ready' state. */
+/**
+ * Build one contact review card (matched person, or a raw handle the first Accept turns into a new
+ * person). Every finding row offers exactly two options — Accept and Reject — and each acts on that
+ * row alone: there is no card-level apply and nothing to tick first. When `live` (the scan is still
+ * streaming), the card is a read-only preview with no row controls at all, because the job only
+ * accepts writes from the terminal 'ready' state.
+ */
 function buildAssistantContactCard(contact, { live = false } = {}) {
   const card = document.createElement('div');
   card.className = 'assistant-contact';
@@ -3109,51 +3598,65 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
   }
   card.append(header);
 
-  // Unmatched → offer create-as-new: a checkbox + an editable name (prefilled from the handle). The
-  // owner is NEVER "create as new" (they're the account holder, not a new person), so skip it for the
-  // owner card even when no self-contact resolved.
-  let createCheckbox = null;
+  // WHO this card's accepts write to. Shared by every row and adopted ONCE — an unmatched contact's
+  // first Accept creates the person and hands the id back here, so the second Accept fills that person
+  // instead of creating another. See createContactTarget.
+  const RA = window.DunbarAssistantReview;
+  const target = RA && typeof RA.createContactTarget === 'function'
+    ? RA.createContactTarget(contact)
+    : { handle: contact.handle, personId: contact.personId || null, matched: Boolean(contact.matched), personName: contact.personName || null, adopt: () => false };
+
+  // Unmatched → the first Accept has to CREATE this person, so the card states that plainly and takes
+  // the name up front. There is no opt-out checkbox: an unmatched handle has no person to write to, so
+  // "don't create" was never a real choice — it only produced a failed apply. The owner is never
+  // "create as new" (they're the account holder), so the row is skipped on the owner card even when no
+  // self-contact resolved. Once a row is accepted the line reports the person it created and the field
+  // locks, so the rest of the card visibly belongs to that same person.
   let nameInput = null;
-  if (!contact.matched && !owner) {
-    const createRow = document.createElement('label');
+  let createRow = null;
+  const canCreate = !contact.matched && !owner;
+  if (canCreate) {
+    createRow = document.createElement('p');
     createRow.className = 'assistant-create-new';
-    createCheckbox = document.createElement('input');
-    createCheckbox.type = 'checkbox';
-    createCheckbox.checked = true; // an unmatched contact has no target person; creating is the path
-    // The wrapping label holds two controls (checkbox + text field), so give each its own explicit
-    // accessible name rather than relying on the ambiguous shared label text.
-    createCheckbox.setAttribute('aria-label', `Create ${contact.handle} as a new person`);
-    createRow.append(createCheckbox);
     const createText = document.createElement('span');
-    createText.textContent = 'Create as a new person named';
+    createText.textContent = 'New person — Accept will create';
     createRow.append(createText);
     nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.className = 'assistant-input assistant-newname';
     nameInput.placeholder = 'Name';
     nameInput.value = '';
-    nameInput.setAttribute('aria-label', 'New person’s name');
+    nameInput.setAttribute('aria-label', `Name for the new person to create from ${contact.handle}`);
     createRow.append(nameInput);
     card.append(createRow);
   }
 
   const list = document.createElement('ul');
   list.className = 'assistant-findings';
-  const findingInputs = [];
-  for (const finding of contact.findings || []) {
+  // One entry per row the reviewer can still ACT on: the finding it shows (refreshed after each write
+  // so a reject always carries main's current rejection identity), every finding id it stands for, and
+  // its relationship dropdown. Accepting or rejecting a row drops its entry, so a later write can never
+  // touch a row that already left — and when the last entry goes, the whole card melts (already-handled
+  // rows are badges, not work, so they never hold a card open).
+  const rows = [];
+  // Held for the duration of ONE row's write. Acquired synchronously before the first await, so two
+  // clicks in the same tick can't both reach the bridge — the guarantee behind "two rapid accepts can
+  // never create two people"; the disabled/dimmed card is its visible half.
+  const lock = RA && typeof RA.createAcceptLock === 'function'
+    ? RA.createAcceptLock()
+    : { isHeld: () => false, acquire: () => true, release: () => {} };
+  // One row per RECOMMENDATION, not per finding: a contact often carries two findings that render
+  // identically (same date, same displayed subject, different source message), assert the same thing
+  // and share one rejection signature. The pure grouper folds those into a single row that accepts
+  // (and rejects) all of them at once; `extras` is how many further messages the row stands for.
+  const groups = RA && typeof RA.groupFindings === 'function'
+    ? RA.groupFindings(contact.findings || [])
+    : (contact.findings || []).map((f) => ({ finding: f, findings: [f], ids: [f.id], extras: 0 }));
+  for (const group of groups) {
+    const { finding } = group;
     const li = document.createElement('li');
     li.className = 'assistant-finding';
     const applied = finding.applyResult || finding.autoApplied;
-
-    const check = document.createElement('input');
-    check.type = 'checkbox';
-    check.checked = Boolean(finding.defaultAccept) && !applied;
-    check.disabled = Boolean(applied);
-    check.dataset.findingId = finding.id;
-    // A bare checkbox next to (unassociated) text has no accessible name; label it with the finding it
-    // accepts so screen-reader users know what they're ticking.
-    check.setAttribute('aria-label', applied ? `${describeFinding(finding)} (already handled)` : `Accept ${describeFinding(finding)}`);
-    li.append(check);
 
     const body = document.createElement('div');
     body.className = 'assistant-finding-body';
@@ -3168,14 +3671,40 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
 
     const primary = document.createElement('p');
     primary.className = 'assistant-finding-primary';
-    // Family findings in the interactive ready state get an editable relationship dropdown (the model's
-    // detected relationship is only a default). The read-only live preview and already-applied findings
-    // keep the plain "name · relationship" text. The returned <select> (or null) is threaded into the
-    // accept payload so the chosen value overrides the model's on apply.
-    const relSelect = buildFindingPrimary(primary, finding, { live, applied: Boolean(applied) });
+    // Family findings in the interactive ready state get an editable NAME field and relationship
+    // dropdown — both halves of the model's guess are only a default. The read-only live preview and
+    // already-applied findings keep the plain "name · relationship" text. Both controls are threaded
+    // into the accept payload so the reviewer's values override the model's on apply.
+    // Picking a friend has to re-run the row's note/Accept refresh, which is defined below (it reads
+    // the controls this call creates), so the picker is handed a thunk rather than the function.
+    let rowRefresh = null;
+    const {
+      relSelect, relativeNameInput, relativeLink, relativeBirthday, replaceToggle,
+    } = buildFindingPrimary(primary, finding, {
+      live,
+      applied: Boolean(applied),
+      contact,
+      onChange: () => { if (rowRefresh) rowRefresh(); },
+    });
     if (finding.bothModelsAgreed) primary.append(badge('both models agreed', 'ok'));
     body.append(primary);
-    findingInputs.push({ check, finding, relSelect });
+
+    // ONE note line per row, never two. While the row CAN'T be accepted it says why (a family row
+    // whose name is missing or is itself a role word); otherwise it says what Accept will write, for
+    // the rows whose primary line describes only the evidence — a bare date mention writes a birthday
+    // anyway, and a family row's name+relationship land as a family entry on this contact's card.
+    // Rows the reviewer can't act on (the streaming preview, an already-handled row) get no note.
+    let note = null;
+    if (!live && !applied) {
+      note = document.createElement('p');
+      note.className = 'assistant-finding-consequence';
+      body.append(note);
+    }
+    // `ids` carries EVERY finding this row stands for, so accepting it can't leave a folded-in
+    // duplicate stranded as "still pending" (which would keep the contact from ever fully resolving).
+    const row = {
+      li, finding, relSelect, relativeNameInput, relativeLink, relativeBirthday, replaceToggle, ids: group.ids,
+    };
 
     const firstSource = (finding.sources && finding.sources[0]) || null;
     // Prefer the full message text so the reviewer sees exactly what the model read; fall back to the
@@ -3206,7 +3735,11 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
 
       const meta = document.createElement('p');
       meta.className = 'assistant-finding-meta';
-      meta.textContent = describeFindingSource(firstSource);
+      // Name the messages this row folded in, so grouping never silently swallows evidence.
+      const extras = RA && typeof RA.describeExtraSources === 'function'
+        ? RA.describeExtraSources(group.extras)
+        : '';
+      meta.textContent = [describeFindingSource(firstSource), extras].filter(Boolean).join(' · ');
       body.append(meta);
     }
 
@@ -3219,55 +3752,363 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
 
     li.append(body);
 
-    // Per-match "Not related" control (interactive ready state only — not the live preview, not an
-    // already-handled finding). Persists a desktop-local rejection so this match never surfaces again
-    // (this view, rehydrate, or future scans), then removes it from the live list immediately; if it
-    // was the contact's last finding, the whole card goes with it. Subtle by design — it sits apart
-    // from the accept checkbox + relationship dropdown so it can't be hit by mistake.
+    // The row's two options, side by side (interactive ready state only — not the live preview, not an
+    // already-handled finding). Accept writes THIS row straight away; Reject persists a desktop-local
+    // rejection so the match never surfaces again (this view, rehydrate, or future scans). Both then
+    // animate the row out the same way, and if it was the contact's last row the card goes with it.
+    // Accept leads as the affirmative action; Reject stays deliberately quiet (borderless, muted until
+    // hover) so a first-class option still can't be hit by mistake.
     if (!live && !applied) {
-      const reject = document.createElement('button');
-      reject.type = 'button';
-      reject.className = 'assistant-finding-reject';
-      reject.textContent = 'Not related';
-      reject.setAttribute('aria-label', `Reject ${describeFinding(finding)} — not related`);
-      reject.addEventListener('click', () => rejectAssistantFinding(contact, finding, { li, findingInputs, list, card }));
-      li.append(reject);
+      rows.push(row);
+      const actions = document.createElement('div');
+      actions.className = 'assistant-finding-actions';
+      const acceptBtn = button('Accept', 'primary', () => acceptAssistantFinding({
+        contact, target, row, lock, li, rows, card, acceptBtn, nameInput, createRow,
+      }));
+      acceptBtn.classList.add('assistant-finding-accept');
+      actions.append(acceptBtn);
+      const rejectBtn = document.createElement('button');
+      rejectBtn.type = 'button';
+      rejectBtn.className = 'assistant-finding-reject';
+      rejectBtn.textContent = 'Reject';
+      // Reject is labelled from the MODEL's suggestion and never re-labelled as the reviewer edits:
+      // what a rejection suppresses is the suggestion Dunbar made ("kiddo · child"), which is exactly
+      // the identity lib/assistantRejections hashes. Accept is the opposite — see refreshRow.
+      rejectBtn.setAttribute('aria-label', `Reject ${describeFinding(finding)} — not related`);
+      rejectBtn.addEventListener('click', () => {
+        // A write already owns this card; ignore the click rather than racing it.
+        if (lock.isHeld()) return;
+        rejectAssistantFinding(contact, target, row, { li, rows, card });
+      });
+      actions.append(rejectBtn);
+      li.append(actions);
+
+      // Keep the note, the name field's label and the Accept button in step with whatever is CURRENTLY
+      // in the row's controls: the note says what this press will write (or why it can't yet), the
+      // button's announced name says the same thing, and Accept is disabled outright while the row has
+      // no usable name — so a relative called "kiddo" can't be created by a single click.
+      const refreshRow = () => {
+        const nameState = relativeNameInput
+          ? findingRelativeIdentity(finding, relativeNameInput.value, relativeLink, target)
+          : null;
+        const relationship = relSelect ? relSelect.value : null;
+        // A LINKED relative has a card of their own, and their birthday belongs on it — the link write
+        // takes none. So the fields go away rather than sitting there collecting a date nothing writes.
+        if (relativeBirthday) {
+          const linked = Boolean(nameState && nameState.linked);
+          if (linked) for (const p of [relativeBirthday.month, relativeBirthday.day, relativeBirthday.year]) p.value = '';
+          relativeBirthday.wrap.hidden = linked;
+        }
+        const birthdayState = findingRelativeBirthday(relativeBirthday);
+        const rowNote = findingRowNote(finding, {
+          owner,
+          name: nameState,
+          relationship,
+          birthday: birthdayState,
+          replace: Boolean(replaceToggle && replaceToggle.checked),
+          linkLabel: nameState && nameState.linked ? findingLinkLabel(relationship) : null,
+        });
+        if (note) {
+          note.textContent = rowNote.text;
+          note.hidden = !rowNote.text;
+          note.classList.toggle('is-blocked', rowNote.blocked);
+        }
+        if (relativeNameInput) {
+          relativeNameInput.setAttribute('aria-label', relativeNameLabel(contactLabel, owner, relationship));
+          relativeNameInput.classList.toggle('is-missing', Boolean(nameState && !nameState.valid));
+        }
+        if (relativeBirthday) {
+          // Flagged only once the reviewer has typed something unusable — an untouched OPTIONAL field
+          // is not an error, and marking it as one would read as "this row needs a birthday".
+          const bad = Boolean(birthdayState && !birthdayState.valid);
+          for (const part of [relativeBirthday.month, relativeBirthday.day, relativeBirthday.year]) {
+            part.classList.toggle('is-missing', bad);
+          }
+        }
+        acceptBtn.disabled = rowNote.blocked;
+        acceptBtn.setAttribute('aria-label', acceptFindingLabel(finding, { nameState, relationship, note: rowNote }));
+      };
+      rowRefresh = refreshRow;
+      if (relativeNameInput) relativeNameInput.addEventListener('input', refreshRow);
+      if (relSelect) relSelect.addEventListener('change', refreshRow);
+      if (replaceToggle) replaceToggle.addEventListener('change', refreshRow);
+      if (relativeBirthday) {
+        for (const part of [relativeBirthday.month, relativeBirthday.day, relativeBirthday.year]) {
+          part.addEventListener('input', refreshRow);
+        }
+      }
+      refreshRow();
     }
 
     list.append(li);
   }
   card.append(list);
 
-  const footer = document.createElement('div');
-  footer.className = 'assistant-actions';
-  const applyBtn = button('Apply accepted', 'primary', () => applyAssistantContact(contact, findingInputs, createCheckbox, nameInput));
-  // Nothing left to apply on this contact → disable. While the scan is still streaming (live preview),
-  // apply is not yet accepted by the job, so keep it disabled until the run reaches 'ready'.
-  applyBtn.disabled = live || !findingInputs.some(({ check }) => !check.disabled);
-  if (live) applyBtn.title = 'Available once the scan finishes';
-  footer.append(applyBtn);
-  card.append(footer);
-
   return card;
 }
 
 /**
+ * Put ONE review card into (or out of) its busy state while a row's Accept is in flight: the accepting
+ * row's button reports progress ("Applying…"), the card is dimmed + marked aria-busy, and EVERY other
+ * control on the card is disabled so no sibling row (or the name field) can be driven — by mouse or by
+ * keyboard — while the write is open. Controls that were already disabled stay disabled when the busy
+ * state lifts. This is the per-card alternative to the whole-section "Saving your changes…" panel,
+ * which unmounted every other card (and the melting one) mid-animation.
+ */
+function setAssistantCardApplying(card, acceptBtn, busy) {
+  const on = Boolean(busy);
+  if (card) {
+    card.classList.toggle('assistant-contact--applying', on);
+    if (on) card.setAttribute('aria-busy', 'true');
+    else card.removeAttribute('aria-busy');
+    for (const el of card.querySelectorAll('button, input, select')) {
+      if (on) {
+        if (el.disabled) el.dataset.assistantWasDisabled = '1';
+        el.disabled = true;
+      } else if (el.dataset.assistantWasDisabled) {
+        delete el.dataset.assistantWasDisabled;
+      } else {
+        el.disabled = false;
+      }
+    }
+  }
+  if (acceptBtn) {
+    acceptBtn.disabled = on;
+    acceptBtn.textContent = on ? 'Applying…' : 'Accept';
+  }
+}
+
+/**
+ * Accept ONE review row: write just that row's finding(s) now, then animate the row out. There is no
+ * batch step — Accept and Reject are the row's two options and each resolves it on its own.
+ *
+ * The unmatched-contact case is the delicate one. Such a card has no person to write to, so the FIRST
+ * Accept carries a `create` and every later Accept must fill the person that create made. Two things
+ * make a duplicate person impossible: the card's `lock` is taken SYNCHRONOUSLY here, before any await,
+ * so two clicks in one tick can't both reach the bridge; and the moment a write comes back the card's
+ * shared `target` adopts the created person id (main adopts it onto the staged contact too, so a
+ * reload or a rebuilt card can't create a second one either). A blank/rejected name never reaches the
+ * bridge — the pure planner answers 'name' and we put the cursor in the field instead.
+ */
+async function acceptAssistantFinding({ contact, target, row, lock, li, rows, card, acceptBtn, nameInput, createRow }) {
+  // Synchronous claim: everything below can await, and nothing else on this card may start a write.
+  if (!lock.acquire()) return;
+  const RA = window.DunbarAssistantReview;
+  if (!RA || typeof RA.planRowAccept !== 'function') {
+    lock.release();
+    showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t apply', body: 'The review helper didn’t load — reload the window and try again.' });
+    return;
+  }
+  // The reviewer may have re-picked a family finding's relationship and corrected the relative's name
+  // before pressing Accept; read both controls NOW so the last keystroke is what gets written, and so
+  // the confirmation names what was actually saved rather than the model's original guess. The planner
+  // refuses a missing or role-word name outright — the disabled Accept button is its visible half.
+  const editedName = row.relativeNameInput
+    ? findingRelativeIdentity(row.finding, row.relativeNameInput.value, row.relativeLink, target)
+    : null;
+  const editedRelationship = row.relSelect ? row.relSelect.value : null;
+  const editedBirthday = findingRelativeBirthday(row.relativeBirthday);
+  const plan = RA.planRowAccept(target, {
+    ids: row.ids,
+    canCreate: Boolean(nameInput),
+    createName: nameInput ? nameInput.value : null,
+    relationship: editedRelationship,
+    modelRelationship: row.finding.relationship || null,
+    name: editedName,
+    birthday: editedBirthday,
+    finding: row.finding,
+    replace: Boolean(row.replaceToggle && row.replaceToggle.checked),
+  });
+  if (!plan.ok) {
+    lock.release();
+    if (plan.reason === 'name') {
+      showToast({ kind: 'error', key: 'assistant', title: 'Name required', body: 'Enter a name for the new person before accepting.' });
+      if (nameInput) nameInput.focus();
+    } else if (plan.reason === 'relativeName') {
+      // Only reachable if something drove the button while it was disabled — say what's missing and
+      // put the cursor where it goes, rather than spending a write on a role word.
+      showToast({ kind: 'error', key: 'assistant', title: 'Name required', body: 'Enter this relative’s real name before accepting.' });
+      if (row.relativeNameInput) row.relativeNameInput.focus();
+    } else if (plan.reason === 'selfLink') {
+      showToast({ kind: 'error', key: 'assistant', title: 'Can’t link to themselves', body: 'Someone can’t be their own relative — pick a different friend, or type a name.' });
+      if (row.relativeNameInput) row.relativeNameInput.focus();
+    } else if (plan.reason === 'relativeBirthday') {
+      // A birthday is optional, so this is only ever a HALF-typed or impossible one. Refuse rather
+      // than dropping it silently — the reviewer meant to record it.
+      showToast({ kind: 'error', key: 'assistant', title: 'Check the birthday', body: 'Enter a full month and day, or clear the birthday before accepting.' });
+      if (row.relativeBirthday) row.relativeBirthday.month.focus();
+    } else if (plan.reason === 'replace') {
+      showToast({ kind: 'error', key: 'assistant', title: 'Birthday already set', body: 'Tick Replace to overwrite the birthday Dunbar already has.' });
+      if (row.replaceToggle) row.replaceToggle.focus();
+    } else {
+      showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t apply', body: 'There’s no person to save this to.' });
+    }
+    return;
+  }
+
+  // Claim the LIST for the duration too: the job flips to 'applying' and back to 'ready'/'done' while
+  // we await, and both snapshots would otherwise rebuild the whole section (blanking every card and
+  // unmounting this row mid-melt). The row's own button carries the progress instead.
+  assistantCardApplyInFlight += 1;
+  setAssistantCardApplying(card, acceptBtn, true);
+  // The card lock lifts as soon as the write is reconciled; the LIST latch is held a beat longer, until
+  // the melt finishes, so no snapshot can repaint the section out from under the animating row.
+  const releaseLatch = () => { assistantCardApplyInFlight = Math.max(0, assistantCardApplyInFlight - 1); };
+  const giveUp = () => {
+    setAssistantCardApplying(card, acceptBtn, false);
+    lock.release();
+    releaseLatch();
+  };
+  let result;
+  try {
+    result = await window.dunbar.assistantApply(plan.payload);
+  } catch (err) {
+    result = { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+  if (!result || !result.ok) {
+    giveUp();
+    showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t apply', body: (result && result.error) || 'The write did not complete.' });
+    return;
+  }
+
+  // Reconcile from the authoritative post-apply state, touching ONLY this card.
+  let snap;
+  try {
+    snap = await window.dunbar.assistantJobState();
+  } catch {
+    giveUp();
+    return; /* the next progress event will repaint */
+  }
+  const updated = Array.isArray(snap.contacts) ? snap.contacts.find((c) => sameAssistantContact(c, contact)) : null;
+  adoptAssistantCreatedPerson(target, updated, nameInput, createRow);
+  // Creating the person changes what main hashes the remaining findings' rejection signatures from
+  // (handle → person id), so re-point each surviving row at its refreshed finding before anyone can
+  // reject it — otherwise the rejection would be stored against an identity that no longer matches.
+  refreshAssistantRows(rows, updated);
+
+  const outcome = RA.summarizeRowResults(result.results, row.ids);
+  if (!outcome.resolved) {
+    // Something came back invalid (or nothing came back at all): leave the row where it is so the
+    // reviewer can fix it and try again, rather than melting a suggestion that was never saved.
+    giveUp();
+    showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t apply', body: outcome.reason || 'That suggestion wasn’t saved.' });
+    return;
+  }
+  // An edited accept is TWO facts: "save the corrected version" (the write above) and "stop offering
+  // the version I corrected". The edit changes nothing about extraction, so without the second the
+  // same suggestion returns on every future scan — and a corrected placeholder name returns as a row
+  // asking for the name the reviewer already gave. What gets suppressed is the MODEL's original
+  // (relationship, subject name): that is the phrasing that will recur, it is exactly the signature
+  // the Reject button would have stored, and it is exactly what the next scan recomputes.
+  //
+  // Deliberately AFTER the resolved check, so a write that never landed can't suppress a suggestion
+  // that was never saved. The store is idempotent by signature (INSERT OR IGNORE), so an accept that
+  // repeats an existing rejection costs nothing.
+  // Guarded like every other helper lookup: this runs AFTER a successful write, so a missing helper
+  // must degrade to "not suppressed", never throw and strand the row mid-settle.
+  if (typeof RA.acceptCorrectedSuggestion === 'function' && RA.acceptCorrectedSuggestion(plan.payload)) {
+    // Take the identity from the POST-APPLY snapshot: when this accept CREATED the person, main has
+    // just re-keyed every rejection signature from handle → person id, and one stored under the old
+    // identity would suppress nothing.
+    const settled = updated && Array.isArray(updated.findings)
+      ? updated.findings.find((f) => f && f.id === row.finding.id)
+      : null;
+    try {
+      await window.dunbar.assistantReject(findingRejectPayload(target, settled || row.finding));
+    } catch {
+      // The save is the fact the reviewer asked for and it succeeded; a failed suppression only
+      // degrades to the old behaviour (the corrected suggestion reappears next scan), so it must never
+      // turn a successful save into an error toast.
+    }
+  }
+
+  const who = target.personName || assistantContactLabel(contact);
+  if (outcome.applied > 0) {
+    showToast({
+      key: 'assistant',
+      title: 'Saved to Dunbar',
+      body: `${describeEditedFinding(row.finding, editedName, editedRelationship)} — added to ${who}.`,
+    });
+  } else {
+    showToast({ key: 'assistant', title: 'Already saved', body: `Dunbar already had this for ${who}.` });
+  }
+
+  const settle = () => {
+    releaseLatch();
+    // Refresh the summary/empty copy around the cards from the visible count — never the card list.
+    updateAssistantReviewChrome(snap, {
+      live: false,
+      visibleCount: els.assistantReviewList ? els.assistantReviewList.children.length : 0,
+    });
+  };
+  setAssistantCardApplying(card, acceptBtn, false);
+  lock.release();
+  finishAssistantRow(row, { li, rows, card }, settle);
+}
+
+/**
+ * Point the card's write target (and its "New person — Accept will create […]" line) at the person a
+ * create-on-accept just made, so every later Accept on this card fills that person rather than making
+ * another. The id comes from the post-apply snapshot, which is main's own record of the adoption.
+ */
+function adoptAssistantCreatedPerson(target, updated, nameInput, createRow) {
+  if (!updated || !updated.personId || !target.adopt) return;
+  if (!target.adopt(updated.personId, updated.personName)) return;
+  // The person now exists: the field is no longer an instruction, it's a fact. Lock it and say so.
+  if (nameInput) {
+    nameInput.value = target.personName || nameInput.value;
+    nameInput.readOnly = true;
+  }
+  if (createRow) {
+    createRow.classList.add('is-created');
+    const text = createRow.querySelector('span');
+    if (text) text.textContent = 'Created — the rest of this card is being added to';
+  }
+}
+
+/** Re-point each still-mounted row at its finding in the post-apply snapshot, so a later reject sends
+ *  the rejection identity main computes NOW (creating a person changes it). Rows whose finding is gone
+ *  from the snapshot keep the copy they already have. */
+function refreshAssistantRows(rows, updated) {
+  const findings = updated && Array.isArray(updated.findings) ? updated.findings : [];
+  if (!findings.length) return;
+  for (const row of rows) {
+    const fresh = findings.find((f) => f && f.id === row.finding.id);
+    if (fresh) row.finding = fresh;
+  }
+}
+
+/**
+ * Take one resolved row out of the review list — the SHARED exit for Accept and Reject, so both leave
+ * the same way. Its entry is dropped first (nothing else can act on a row on its way out), then it
+ * fades + collapses; when it was the contact's last ACTIONABLE row the whole CARD melts in one motion
+ * instead of collapsing the row and leaving a card with nothing left to do in it.
+ */
+function finishAssistantRow(row, { li, rows, card }, done) {
+  const idx = rows.indexOf(row);
+  if (idx >= 0) rows.splice(idx, 1);
+  const run = typeof done === 'function' ? done : () => {};
+  if (!rows.length && card && card.isConnected) {
+    meltAssistantCard(card, () => { card.remove(); run(); });
+  } else {
+    meltAssistantRow(li, () => { li.remove(); run(); });
+  }
+}
+
+/**
  * Reject ONE finding as "not related": persist a desktop-local rejection (so it's suppressed on this
- * view, on rehydrate, and on every future scan) and remove it from the live DOM immediately. When the
- * contact has no findings left, its card is removed too. Optimistic — the row is pulled right away;
- * a persist failure only surfaces a toast (the main-process signature is authoritative on the next
+ * view, on rehydrate, and on every future scan) and animate it out of the live DOM immediately. When
+ * the contact has no findings left, its card melts away too — the same fade/collapse an accepted row
+ * gets, so accept and reject read as one family. Optimistic: the row starts leaving right away and a
+ * persist failure only surfaces a toast (the main-process signature is authoritative on the next
  * scan/rehydrate regardless).
  */
-async function rejectAssistantFinding(contact, finding, { li, findingInputs, list, card }) {
-  // Pull the row (and its accept entry) from the live view up front so the click feels instant.
-  li.remove();
-  const idx = findingInputs.findIndex((entry) => entry.finding === finding);
-  if (idx >= 0) findingInputs.splice(idx, 1);
-  // The contact has nothing left to review → drop the whole card.
-  if (list && !list.children.length && card) card.remove();
+async function rejectAssistantFinding(contact, target, row, { li, rows, card }) {
+  const finding = row.finding;
+  finishAssistantRow(row, { li, rows, card });
 
   try {
-    const res = await window.dunbar.assistantReject(findingRejectPayload(contact, finding));
+    const res = await window.dunbar.assistantReject(findingRejectPayload(target || contact, finding));
     if (!res || !res.ok) {
       showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t reject', body: 'The rejection was not saved; it may reappear on the next scan.' });
     }
@@ -3276,69 +4117,83 @@ async function rejectAssistantFinding(contact, finding, { li, findingInputs, lis
   }
 }
 
-/** Apply the checked findings for one contact via the write bridge; repaint from the returned state. */
-async function applyAssistantContact(contact, findingInputs, createCheckbox, nameInput) {
-  const accepted = findingInputs.filter(({ check }) => check.checked && !check.disabled);
-  const acceptedFindingIds = accepted.map(({ check }) => check.dataset.findingId);
-  if (!acceptedFindingIds.length) {
-    showToast({ key: 'assistant', title: 'Nothing selected', body: 'Tick at least one finding to apply.' });
-    return;
-  }
-  // The reviewer may have edited a finding's relationship via its dropdown; send those choices keyed by
-  // finding id so the job applies the chosen value INSTEAD of the model's original (planApply reads
-  // relationshipOverrides). Only include a finding whose select value actually differs from the model's.
-  const relationshipOverrides = {};
-  for (const { check, finding, relSelect } of accepted) {
-    if (!relSelect) continue;
-    const chosen = String(relSelect.value || '').trim().toLowerCase();
-    if (chosen && chosen !== String(finding.relationship || '').trim().toLowerCase()) {
-      relationshipOverrides[check.dataset.findingId] = chosen;
-    }
-  }
-  const createAsNew = Boolean(createCheckbox && createCheckbox.checked);
-  if (!contact.matched && createAsNew && (!nameInput || !nameInput.value.trim())) {
-    showToast({ kind: 'error', key: 'assistant', title: 'Name required', body: 'Enter a name to create this person.' });
-    return;
-  }
-  const newPerson = createAsNew
-    ? { name: nameInput.value.trim(), phone: /@/.test(contact.handle) ? undefined : contact.handle, email: /@/.test(contact.handle) ? contact.handle : undefined }
-    : null;
+/** Do two contact refs (across job snapshots) point at the same thread? Handle is the stable identity
+ *  of a review row; personId is a useful tiebreak for a matched contact. Used to locate the just-applied
+ *  contact in the fresh snapshot so we can decide whether its card should melt. */
+function sameAssistantContact(a, b) {
+  if (!a || !b) return false;
+  if (a.handle && b.handle && a.handle === b.handle) return true;
+  return Boolean(a.personId && b.personId && a.personId === b.personId);
+}
 
-  const payload = {
-    contacts: [{
-      handle: contact.handle,
-      personId: contact.personId,
-      createAsNew,
-      newPerson,
-      acceptedFindingIds,
-      relationshipOverrides,
-    }],
-  };
-
-  let result;
-  try {
-    result = await window.dunbar.assistantApply(payload);
-  } catch (err) {
-    result = { ok: false, error: err && err.message ? err.message : String(err) };
-  }
-  if (!result || !result.ok) {
-    showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t apply', body: (result && result.error) || 'The write did not complete.' });
+/** Fade + collapse one element out of the review list, then run `done`. The animatable end-values are
+ *  set inline; the transition itself lives on `meltingClass` in styles.css, which is disabled under
+ *  prefers-reduced-motion — in that case we skip the animation and reconcile immediately. Shared by
+ *  the applied/emptied CARD melt and the rejected ROW melt so both leave the same way. */
+function meltAssistantElement(el, meltingClass, done) {
+  const run = typeof done === 'function' ? done : () => {};
+  const reduce = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduce || !el || !el.isConnected) {
+    run();
     return;
   }
-  const applied = (result.results || []).filter((r) => r.status === 'applied').length;
-  showToast({ key: 'assistant', title: 'Saved to Dunbar', body: `Applied ${applied} ${applied === 1 ? 'finding' : 'findings'} for ${assistantContactLabel(contact)}.` });
-  // Repaint from the authoritative post-apply state (marks applied items, updates review count).
-  try {
-    const snap = await window.dunbar.assistantJobState();
-    renderAssistantJob(snap);
-  } catch {
-    /* the next progress event will repaint */
-  }
+  // Lock the current height so the CSS transition has a concrete start value to collapse from (auto
+  // height can't animate), force a reflow, then flip to the collapsed end-state so the transition runs.
+  el.style.height = `${el.offsetHeight}px`;
+  el.classList.add(meltingClass);
+  void el.offsetHeight;
+  el.style.opacity = '0';
+  el.style.height = '0px';
+  el.style.marginTop = '0px';
+  el.style.marginBottom = '0px';
+  el.style.paddingTop = '0px';
+  el.style.paddingBottom = '0px';
+  const ms = (window.DunbarAssistantReview && window.DunbarAssistantReview.CARD_MELT_MS) || 260;
+  window.setTimeout(run, ms);
+}
+
+/** Melt a fully-applied (or fully-rejected) review card out, then run `done` — the caller's in-place
+ *  reconcile, which drops the melted card and refreshes the section's copy. */
+function meltAssistantCard(card, done) {
+  meltAssistantElement(card, 'assistant-contact--melting', done);
+}
+
+/** Melt ONE rejected finding row out of a card, then run `done`. */
+function meltAssistantRow(li, done) {
+  meltAssistantElement(li, 'assistant-finding--melting', done);
+}
+
+// >0 while ONE row's Accept owns the review list: its card is busy, then the row (or the whole card)
+// melts out. Job snapshots that land in that window (the job's own 'applying' tick and the
+// 'ready'/'done' tick that follows) must NOT rebuild the section — the rebuild is what used to blank
+// every card and unmount the melting one mid-animation. Reset by the accept path on every exit.
+let assistantCardApplyInFlight = 0;
+
+/** User-facing copy for a refused Discover start (pure logic lives in assistantReview.js). */
+function assistantStartRefusalBody(refusal) {
+  const review = window.DunbarAssistantReview;
+  if (review && typeof review.startRefusalMessage === 'function') return review.startRefusalMessage(refusal);
+  return (refusal && refusal.error) || 'Dunbar couldn’t start the scan.';
 }
 
 /** Kick off a background Discover run with the persisted provider/mode + selected scope. */
 async function startAssistantDiscover() {
   ensureAssistantProgressSub();
+  // The button's disabled-ness came from the LAST rendered snapshot, so re-ask main before touching
+  // anything: a stale snapshot (most easily, a run that has since paused) otherwise gets the user a
+  // click that quietly does nothing. Refuse loudly, repaint from the live snapshot, and leave the
+  // settings accordion / progress panel alone — no run started.
+  try {
+    const gate = await window.dunbar.assistantCanDiscover();
+    if (gate && gate.ok === false) {
+      showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t start Discover', body: assistantStartRefusalBody(gate) });
+      try { renderAssistantJob(await window.dunbar.assistantJobState()); } catch { /* events will drive it */ }
+      return;
+    }
+  } catch {
+    // A dead/absent gate must not block the run — the handler re-checks authoritatively anyway.
+  }
   // Pressing "Discover relationships" (run START) collapses the settings accordion so the progress +
   // results take focus, and persists that so it stays collapsed across navigation/restart until the
   // user re-expands via the gear. This is the ONLY automatic collapse — completion/failure/cancel never
@@ -3352,9 +4207,11 @@ async function startAssistantDiscover() {
   if (els.assistantDiscover) els.assistantDiscover.disabled = true;
   updateAssistantScanProgress({ state: 'scanning', indeterminate: true, counts: {} });
   try {
+    // Resolves when the run is UNDERWAY, not when it finishes — so an { ok:false } here is a genuine
+    // refusal (the job's own, now that it is propagated) and always earns a toast.
     const res = await window.dunbar.assistantDiscover({ scope });
     if (res && res.ok === false) {
-      showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t start Discover', body: res.error || 'A scan is already running.' });
+      showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t start Discover', body: assistantStartRefusalBody(res) });
     }
   } catch (err) {
     showToast({ kind: 'error', key: 'assistant', title: 'Couldn’t start Discover', body: err && err.message ? err.message : String(err) });
@@ -3881,6 +4738,9 @@ async function onInfoUpdateApplied(payload) {
   };
   saveUpdatedFriends(window.DunbarInfoReview.mergeUpdatedFriend(loadUpdatedFriends(), entry));
   renderUpdatedFriends();
+  // An applied update also stamped `info_updated_at`, so refresh the DB-backed "Recently updated"
+  // section (only repaints the Assistant list when it's on screen). Best-effort.
+  renderRecentlyUpdated();
 }
 
 /** A friendly relative time for an updated-friend row ("Just now", "3 hours ago", else a date). */
@@ -3973,6 +4833,92 @@ function toggleUpdatedFriends() {
   listEl.hidden = !willOpen;
   if (els.assistantUpdatedFriendsToggle) {
     els.assistantUpdatedFriendsToggle.setAttribute('aria-expanded', String(willOpen));
+  }
+}
+
+// ── "Recently updated" (Assistant page): friends whose info was updated by a COMPLETED friend-update ──
+// Distinct from the "updated friends" footer above (which mirrors accepted DESKTOP suggested-updates from
+// durable chrome storage): this section reads the app DB mirror directly, so it captures EVERY completed
+// friend-update — including the website-poll path (a friend fills the private link → the app's
+// applyInfoRequestAnswer stamps `info_updated_at`) that never routes through the chrome accept flow. The
+// pure recency window + cap + ordering live in window.DunbarRecentlyUpdated (renderer/recentlyUpdated.js).
+
+/** Build ONE recently-updated row: avatar + "<Name> updated their details." + a relative time. Reuses
+ *  the review row shell (.assistant-textback-item family) so it reads as one family with the lists above.
+ *  Clicking (or Enter/Space) opens that friend's card in the app view (openPersonCardFromReview). */
+function buildRecentlyUpdatedItem(entry, now) {
+  const RU = window.DunbarRecentlyUpdated;
+  const item = document.createElement('div');
+  item.className = 'assistant-textback-item assistant-recently-updated-item';
+  const label = RU.displayName(entry);
+  const personId = (entry && entry.personId) || null;
+  item.setAttribute('role', 'group');
+  item.setAttribute('aria-label', RU.recentlyUpdatedLine(entry));
+  item.append(buildContactAvatar({ personId, photoUri: entry && entry.photoUri }, label));
+
+  const body = document.createElement('div');
+  body.className = 'assistant-textback-body';
+  if (personId) {
+    body.classList.add('assistant-textback-body--clickable');
+    body.setAttribute('role', 'button');
+    body.setAttribute('tabindex', '0');
+    body.setAttribute('aria-label', `Open ${label}’s card`);
+    body.addEventListener('click', () => openPersonCardFromReview(personId));
+    body.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openPersonCardFromReview(personId);
+      }
+    });
+  }
+
+  const primary = document.createElement('p');
+  primary.className = 'assistant-textback-primary';
+  const name = document.createElement('span');
+  name.className = 'assistant-textback-name';
+  name.textContent = label;
+  primary.append(name, document.createTextNode(' updated their details.'));
+  body.append(primary);
+
+  const when = RU.formatUpdatedWhen(entry && entry.infoUpdatedAt, now);
+  if (when) {
+    const meta = document.createElement('p');
+    meta.className = 'assistant-textback-value assistant-recently-updated-when';
+    meta.textContent = when;
+    body.append(meta);
+  }
+  item.append(body);
+  return item;
+}
+
+/** Read the app DB mirror, apply the pure recency window + cap, and paint the "Recently updated" section
+ *  (most-recent first). Hidden when there are no recent updates. Best-effort — a bridge miss leaves the
+ *  section hidden rather than surfacing an error. */
+async function renderRecentlyUpdated() {
+  const section = els.assistantRecentlyUpdated;
+  const listEl = els.assistantRecentlyUpdatedList;
+  const RU = window.DunbarRecentlyUpdated;
+  if (!section || !listEl || !RU) return;
+  let people = [];
+  try {
+    if (window.dunbar && typeof window.dunbar.listRecentlyUpdated === 'function') {
+      const res = await window.dunbar.listRecentlyUpdated();
+      people = (res && Array.isArray(res.people)) ? res.people : [];
+    }
+  } catch {
+    people = [];
+  }
+  const now = Date.now();
+  const entries = RU.selectRecentlyUpdated(people, now);
+  if (!entries.length) {
+    section.hidden = true;
+    listEl.replaceChildren();
+    return;
+  }
+  section.hidden = false;
+  listEl.replaceChildren(...entries.map((e) => buildRecentlyUpdatedItem(e, now)));
+  if (els.assistantRecentlyUpdatedSummary) {
+    els.assistantRecentlyUpdatedSummary.textContent = RU.recentlyUpdatedSummary(entries);
   }
 }
 
@@ -4988,6 +5934,9 @@ renderSectionFromCache();
     runInfoTextbackSweep('assistant-open');
     // Paint the "updated friends" history (accepted suggested-updates) from durable storage.
     renderUpdatedFriends();
+    // Paint the "Recently updated" section — friends whose info_updated_at was stamped by a completed
+    // friend-update — read fresh from the app DB mirror so it reflects the live DB every open.
+    renderRecentlyUpdated();
   }
   function closeAssistant() {
     if (!els.assistantView) return;

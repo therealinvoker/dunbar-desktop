@@ -15,11 +15,18 @@ const {
   hasBirthdayCue,
   birthdaySubjectName,
   isGenericRoleName,
+  namesNobody,
+  isPlaceholderName,
+  classifyFamilyName,
+  PLACEHOLDER_NAME_WORDS,
+  REL_SYNONYM_FAMILIES,
   nameOk,
   relOk,
   relationshipStatedInText,
   subjectIsOwner,
   governingPossessive,
+  birthdayPossessive,
+  nameWrittenAsNameInText,
   familyOwner,
   birthdayOwner,
   guardExtraction,
@@ -27,6 +34,17 @@ const {
   FAMILY_REL,
   KINSHIP_ROLE_STOP,
 } = require('../lib/assistantGuards');
+
+// ---------------------------------------------------------------- live-data fixtures
+// Two messages VERBATIM from the user's own scan. Both are outbound (the user wrote them) and both
+// state the user's OWN birthday in the first person, yet each was filed as the recipient's birthday
+// with a garbage subject ("cheater", "Ryan") — the two bugs these fixtures pin.
+const OUTBOUND_CHEATER_BIRTHDAY = 'It was actually my cheater birthday. My real birthday is December 30, '
+  + 'but that’s an impossible time to get people together. You were missed!';
+const OUTBOUND_BANGER_BIRTHDAY = 'Hey Matt. It was a banger, I’m still recovering, ha ha. You know this was '
+  + 'a cheater birthday for me because it’s when everybody can make it. My actual birthday is December 30 '
+  + 'which is a terrible time. We’re gonna be in Baja until February but let’s catch up when I’m back.';
+const OWNER = { displayName: 'Ryan Holmes', handles: ['+14155550199'] };
 
 // ---------------------------------------------------------------- date helpers
 test('parseDate: handles "Mon D", "Dth of Mon", and numeric M/D, else null', () => {
@@ -132,6 +150,55 @@ test('isGenericRoleName: single-token role match, tolerating a leading "my "/"th
   assert.strictEqual(isGenericRoleName('Mom Susan'), false); // multi-word → a real name
 });
 
+// ── does the "name" name ANYBODY? ────────────────────────────────────────────────────────────────
+// The split that decides whether a placeholder row is worth a reviewer's attention. A name built from
+// kinship words carries a relationship and no referent, so the row can only ask the reviewer to
+// invent a stranger; a stand-in that points at one particular person is something they can recognise
+// and resolve. Only meaningful for a name already classified as a placeholder.
+test('namesNobody: a name made of kinship words names nobody', () => {
+  for (const name of [
+    'mom', 'Mom', 'my mom', 'brother', 'the father',
+    'our kids', 'kids', 'children',
+    'mother in law', 'mother-in-law', 'mother – in – law',
+    // Parse garbage. A naive "every token is kinship" test would wrongly keep this, because
+    // "creation" is not a kinship word — but the kinship token is the only real content in it.
+    'mother creation', 'mother of the bride',
+    '', '   ',
+  ]) {
+    assert.strictEqual(namesNobody(name), true, `"${name}" should name nobody`);
+  }
+});
+
+test('namesNobody: a stand-in that points at one person is NOT nobody', () => {
+  for (const name of [
+    // Not kinship words at all — whatever they are, they pick somebody out.
+    'skies', 'jj', 'Sarah', 'Clinton Carter',
+    // A diminutive the sender uses INSTEAD of a name. Deliberately carved out of the kinship
+    // vocabulary: "the kiddo" identifies one child the way a nickname does.
+    'kiddo', 'the kiddo', 'Kiddo',
+  ]) {
+    assert.strictEqual(namesNobody(name), false, `"${name}" points at someone`);
+  }
+});
+
+// The rule must never key on the RELATIONSHIP. These are all parent/sibling rows; only the name differs.
+test('namesNobody: identical relationships split purely on the name', () => {
+  assert.strictEqual(namesNobody('mom'), true);
+  assert.strictEqual(namesNobody('Susan'), false);
+  assert.strictEqual(namesNobody('brother'), true);
+  assert.strictEqual(namesNobody('Zach'), false);
+});
+
+// namesNobody reads a name with no source text, so it can only judge the WORDS — "Nana Pat" is a
+// kinship word beside a given name and it cannot tell that apart from "mother creation". It never
+// has to: a real name never reaches the rule, because callers gate on classifyFamilyName first.
+test('namesNobody is only ever asked about a PLACEHOLDER', () => {
+  assert.strictEqual(classifyFamilyName('Nana Pat', 'lunch with Nana Pat today'), 'name');
+  assert.strictEqual(classifyFamilyName('Mom Susan', 'talked to Mom Susan today'), 'name');
+  // Both would answer "nobody" if anything ever asked — which is exactly why nothing does.
+  assert.strictEqual(namesNobody('Nana Pat'), true);
+});
+
 test('KINSHIP_ROLE_STOP: is a superset of FAMILY_REL plus colloquial variants', () => {
   for (const rel of FAMILY_REL) {
     assert.strictEqual(KINSHIP_ROLE_STOP.has(rel), true, `${rel} should be in the stop-set`);
@@ -139,6 +206,52 @@ test('KINSHIP_ROLE_STOP: is a superset of FAMILY_REL plus colloquial variants', 
   for (const extra of ['mommy', 'daddy', 'bro', 'sis', 'auntie', 'stepmom', 'mother-in-law']) {
     assert.strictEqual(KINSHIP_ROLE_STOP.has(extra), true, `${extra} should be in the stop-set`);
   }
+});
+
+test('KINSHIP_ROLE_STOP: covers every word that can GROUND a relationship (the "kiddo" bug)', () => {
+  // "kiddo" grounds the relationship "child" but was missing from the name stop-set, so the guard
+  // recognised it as a role word and then let it through AS a relative's name. A word that can stand
+  // for a relationship in a message is a relationship word, full stop — it can never be a given name.
+  for (const family of REL_SYNONYM_FAMILIES) {
+    for (const word of family) {
+      assert.strictEqual(KINSHIP_ROLE_STOP.has(word), true, `"${word}" grounds a relationship, so it can't be a name`);
+    }
+  }
+  assert.strictEqual(KINSHIP_ROLE_STOP.has('kiddo'), true, 'the word from the reported bug');
+});
+
+test('isPlaceholderName: kinship words and pronouns, never a real name', () => {
+  for (const word of ['kiddo', 'mom', 'the father', 'my mom', 'baby', 'them', 'someone']) {
+    assert.strictEqual(isPlaceholderName(word), true, `${word} is not a name`);
+  }
+  for (const word of ['Sarah', 'Emma', 'Mom Susan', 'Kiddoson', '', null, undefined]) {
+    assert.strictEqual(isPlaceholderName(word), false, `${word} should pass`);
+  }
+});
+
+test('PLACEHOLDER_NAME_WORDS: the frozen vocabulary the renderer matches against', () => {
+  assert.ok(Object.isFrozen(PLACEHOLDER_NAME_WORDS));
+  assert.deepStrictEqual([...PLACEHOLDER_NAME_WORDS].sort(), [...PLACEHOLDER_NAME_WORDS]);
+  for (const word of PLACEHOLDER_NAME_WORDS) {
+    assert.strictEqual(isPlaceholderName(word), true, `${word} must be rejected by the predicate too`);
+  }
+  for (const rel of FAMILY_REL) assert.ok(PLACEHOLDER_NAME_WORDS.includes(rel));
+  for (const p of ['them', 'someone', 'her']) assert.ok(PLACEHOLDER_NAME_WORDS.includes(p));
+});
+
+test('classifyFamilyName: name vs placeholder vs reject', () => {
+  assert.strictEqual(classifyFamilyName('Sarah', 'my daughter Sarah'), 'name');
+  // A role word standing in for a name: kept for review, but flagged — it is not a name.
+  assert.strictEqual(classifyFamilyName('kiddo', 'till after the kiddo is born'), 'placeholder');
+  assert.strictEqual(classifyFamilyName('mom', 'talked to mom today'), 'placeholder');
+  // Everything the old two-way guard dropped still drops.
+  assert.strictEqual(classifyFamilyName('Sarah', 'Happy birthday!'), 'reject', 'not in the text');
+  assert.strictEqual(classifyFamilyName('them', 'about them'), 'reject', 'a pronoun is no subject at all');
+  assert.strictEqual(classifyFamilyName('123', 'code 123'), 'reject');
+  assert.strictEqual(classifyFamilyName('', 'anything'), 'reject');
+  // nameOk is the same rule, so it still answers false for anything that isn't a usable name.
+  assert.strictEqual(nameOk('kiddo', 'the kiddo is born'), false);
+  assert.strictEqual(nameOk('Sarah', 'my daughter Sarah'), true);
 });
 
 // ---------------------------------------------------------------- relationship guard
@@ -358,21 +471,29 @@ test('guardExtraction: keeps a family birthday only when the date is literally i
 });
 
 // ---------------------------------------------------------------- guardExtraction (kinship names)
-test('guardExtraction: drops a bare kinship-word name, keeps a real named relative', () => {
+test('guardExtraction: flags a bare kinship-word name as a placeholder, keeps a real named relative', () => {
+  // A role word is still not a NAME, but it is no longer thrown away with the finding: the
+  // relationship behind it is grounded and real, and the review card can now take the name from the
+  // reviewer (it asks for one and refuses to be accepted without it). "Dad" goes for a different
+  // reason — the text carries no dad/father word, so the grounding guard drops it.
   const text = "talked to mom today, and my daughter Sarah's recital was great";
   const { family } = guardExtraction(
     {
       family: [
-        { name: 'mom', relationship: 'mother' }, // bare role word → dropped
-        { name: 'Dad', relationship: 'father' }, // bare role word → dropped
+        { name: 'mom', relationship: 'mother' }, // role word → kept, flagged
+        { name: 'Dad', relationship: 'father' }, // ungrounded relationship → dropped
         { name: 'Sarah', relationship: 'daughter' }, // real name → kept
       ],
     },
     text,
   );
 
-  assert.strictEqual(family.length, 1);
-  assert.deepStrictEqual(family[0], { name: 'Sarah', relationship: 'daughter', birthday: null });
+  assert.strictEqual(family.length, 2);
+  assert.deepStrictEqual(family[0], {
+    name: 'mom', relationship: 'mother', birthday: null, namePlaceholder: true,
+  });
+  assert.deepStrictEqual(family[1], { name: 'Sarah', relationship: 'daughter', birthday: null });
+  assert.strictEqual('namePlaceholder' in family[1], false, 'a real name carries no flag');
 });
 
 // ---------------------------------------------------------------- guardExtraction (partner dropped)
@@ -436,12 +557,12 @@ test('guardExtraction: drops a birthday whose date is NOT in the source (few-sho
 });
 
 // ---------------------------------------------------------------- guardExtraction (end-to-end)
-test('guardExtraction: realistic message keeps named relatives, drops bare role words + partner', () => {
+test('guardExtraction: realistic message keeps named relatives, flags role words, drops partner', () => {
   const text = "Dinner with mom and my sister Kate on Aug 22, then my partner Ravi joined for drinks";
   const { family } = guardExtraction(
     {
       family: [
-        { name: 'mom', relationship: 'mother' }, // bare role word (no given name) → dropped
+        { name: 'mom', relationship: 'mother' }, // role word standing in for a name → flagged
         { name: 'Kate', relationship: 'sister', birthday: 'Aug 22' }, // real name, date in text → kept
         { name: 'Ravi', relationship: 'partner' }, // "partner" → dropped entirely
       ],
@@ -449,8 +570,11 @@ test('guardExtraction: realistic message keeps named relatives, drops bare role 
     text,
   );
 
-  assert.strictEqual(family.length, 1);
-  assert.deepStrictEqual(family[0], { name: 'Kate', relationship: 'sister', birthday: 'August 22' });
+  assert.strictEqual(family.length, 2);
+  assert.deepStrictEqual(family[0], {
+    name: 'mom', relationship: 'mother', birthday: null, namePlaceholder: true,
+  });
+  assert.deepStrictEqual(family[1], { name: 'Kate', relationship: 'sister', birthday: 'August 22' });
 });
 
 test('guardExtraction: realistic message drops a life partner but keeps a named child', () => {
@@ -471,11 +595,12 @@ test('guardExtraction: realistic message drops a life partner but keeps a named 
 
 // ---------------------------------------------------------------- never trust raw model output
 test('guardExtraction: tolerates null / garbage model output (returns empty, never throws)', () => {
-  assert.deepStrictEqual(guardExtraction(null, 'text'), { family: [], birthdays: [] });
-  assert.deepStrictEqual(guardExtraction({ family: 'not-an-array' }, 'text'), { family: [], birthdays: [] });
+  const empty = { family: [], birthdays: [], ownerBirthdays: [] };
+  assert.deepStrictEqual(guardExtraction(null, 'text'), empty);
+  assert.deepStrictEqual(guardExtraction({ family: 'not-an-array' }, 'text'), empty);
   assert.deepStrictEqual(
     guardExtraction({ family: [null, 42, 'x'], birthdays: [null] }, 'text'),
-    { family: [], birthdays: [] },
+    empty,
   );
 });
 
@@ -522,6 +647,224 @@ test('birthdayOwner: the author\'s own birthday ("them") is not the contact\'s w
   assert.strictEqual(birthdayOwner({ person: 'them', isFromMe: 1 }), 'self');
   assert.strictEqual(birthdayOwner({ person: 'them', isFromMe: 0 }), 'contact');
   assert.strictEqual(birthdayOwner({ person: 'Sarah', isFromMe: 1 }), 'contact'); // named → attach
+});
+
+// ---------------------------------------------------------------- birthday attribution matrix
+test('birthdayPossessive: anchors on the birthday cue NEAREST the date being attributed', () => {
+  // Two "birthday"s about two different people. Anchored on the first, this message reads unmarked
+  // ("was a cheater birthday"); anchored next to December 30 it reads first-person ("My actual
+  // birthday is December 30") — which is the one that says whose December 30 it is.
+  assert.strictEqual(birthdayPossessive(OUTBOUND_BANGER_BIRTHDAY).kind, 'unmarked');
+  assert.strictEqual(birthdayPossessive(OUTBOUND_BANGER_BIRTHDAY, '12-30').kind, 'first');
+  assert.strictEqual(birthdayPossessive(OUTBOUND_CHEATER_BIRTHDAY, '12-30').kind, 'first');
+
+  const named = birthdayPossessive("Louise's birthday is March 3", '3-3');
+  assert.strictEqual(named.kind, 'third-named');
+  assert.strictEqual(named.possessor, 'louise');
+
+  assert.strictEqual(birthdayPossessive('nothing about dates here', '3-3').kind, 'unmarked');
+  assert.strictEqual(birthdayPossessive('', '3-3').kind, 'unmarked');
+});
+
+test('birthdayOwner: first person belongs to the SENDER (the December 30 bug, both directions)', () => {
+  const base = { text: OUTBOUND_CHEATER_BIRTHDAY, person: 'cheater', md: '12-30', contactName: 'Jeff Rosenthal', owner: OWNER };
+
+  // The user wrote it → their own birthday, NOT Jeff's.
+  assert.strictEqual(birthdayOwner({ ...base, isFromMe: 1 }), 'self');
+  // The same words from the contact → the contact's birthday.
+  assert.strictEqual(birthdayOwner({ ...base, isFromMe: 0 }), 'contact');
+});
+
+test('birthdayOwner: second person belongs to the ADDRESSEE (both directions)', () => {
+  const base = { text: 'your birthday is March 3, right?', person: 'you', md: '3-3', contactName: 'Sarah Lee', owner: OWNER };
+
+  assert.strictEqual(birthdayOwner({ ...base, isFromMe: 1 }), 'contact'); // user → contact
+  assert.strictEqual(birthdayOwner({ ...base, isFromMe: 0 }), 'self'); // contact → user
+});
+
+test('birthdayOwner: third-person named resolves to the contact, the owner, or nobody', () => {
+  const at = (contactName, isFromMe) => birthdayOwner({
+    text: "Louise's birthday is March 3", person: '', md: '3-3', isFromMe, contactName, owner: OWNER,
+  });
+  assert.strictEqual(at('Louise Smith', 0), 'contact'); // the possessor IS the contact
+  assert.strictEqual(at('Louise Smith', 1), 'contact');
+  assert.strictEqual(at('Someone Else', 0), 'other'); // a third party → nowhere honest to put it
+  assert.strictEqual(at('Someone Else', 1), 'other');
+  assert.strictEqual(at(null, 0), 'contact'); // no name to compare → best-effort, as familyOwner does
+
+  // "Ryan's Birthday (Dec 30th)" from a friend — the possessor is the OWNER, so it is the user's.
+  assert.strictEqual(birthdayOwner({
+    text: 'sorting out NYE as well as Ryan’s Birthday (Dec 30th)',
+    person: '',
+    md: '12-30',
+    isFromMe: 0,
+    contactName: 'Stephanie Koo',
+    owner: OWNER,
+  }), 'self');
+});
+
+test('birthdayOwner: third-person "his/her" is nobody on this thread', () => {
+  const base = { text: 'Matt’s having his birthday dinner on Feb 22nd', person: '', md: '2-22', contactName: 'Lindsay Mackay', owner: OWNER };
+  assert.strictEqual(birthdayOwner({ ...base, isFromMe: 0 }), 'other');
+  assert.strictEqual(birthdayOwner({ ...base, isFromMe: 1 }), 'other');
+});
+
+test('birthdayOwner: a subject naming somebody who is NOT the contact never lands on their card', () => {
+  // "Fraser's 1st bday … June 14", sent by Fraser's dad. Writing June 14 as DAD's birthday is the
+  // failure; the possessive here is unmarked (the cue nearest the date is "born"), so it is the
+  // SUBJECT that has to catch it.
+  const text = 'Hey Ry, hope you’re having a good long weekend. Fraser’s 1st bday, space theme since '
+    + 'he was born during a planetary parade. June 14 at Charleson Park';
+  assert.strictEqual(birthdayOwner({
+    text, person: 'Fraser', md: '6-14', isFromMe: 0, contactName: 'Daniel Dubois', owner: OWNER,
+  }), 'other');
+
+  // The same shape when the subject IS the contact stays on their card.
+  assert.strictEqual(birthdayOwner({
+    text: 'Happy birthday Daniel! June 14 already', person: 'Daniel', md: '6-14', isFromMe: 1, contactName: 'Daniel Dubois', owner: OWNER,
+  }), 'contact');
+
+  // An unresolved contact keeps the thread attachment rather than guessing.
+  assert.strictEqual(birthdayOwner({
+    text: 'celebrating Bob’s birthday March 3', person: 'Bob', md: '3-3', isFromMe: 0, contactName: null, owner: OWNER,
+  }), 'contact');
+});
+
+test('birthdayOwner: the OWNER named as the subject is the owner\'s birthday, whoever typed it', () => {
+  // The subject the model returned ("Ryan") is not even in this message; it is the owner's name.
+  assert.strictEqual(birthdayOwner({
+    text: OUTBOUND_BANGER_BIRTHDAY, person: 'Ryan', md: '12-30', isFromMe: 1, contactName: 'Matt Switzer', owner: OWNER,
+  }), 'self');
+  assert.strictEqual(birthdayOwner({
+    text: 'Happy birthday Ryan — December 30 already!', person: 'Ryan Holmes', md: '12-30', isFromMe: 0, contactName: 'Matt Switzer', owner: OWNER,
+  }), 'self');
+});
+
+test('birthdayOwner: with nothing marked, the model\'s own subject word decides', () => {
+  const unmarked = { text: 'Happy birthday!! March 3 🎉', md: '3-3', contactName: 'Sarah Lee', owner: OWNER };
+  assert.strictEqual(birthdayOwner({ ...unmarked, person: 'them', isFromMe: 1 }), 'self');
+  assert.strictEqual(birthdayOwner({ ...unmarked, person: 'them', isFromMe: 0 }), 'contact');
+  assert.strictEqual(birthdayOwner({ ...unmarked, person: 'you', isFromMe: 1 }), 'contact');
+  assert.strictEqual(birthdayOwner({ ...unmarked, person: 'you', isFromMe: 0 }), 'self');
+  assert.strictEqual(birthdayOwner({ ...unmarked, person: 'Sarah', isFromMe: 0 }), 'contact');
+});
+
+// ---------------------------------------------------------------- non-name birthday subjects
+test('nameWrittenAsNameInText: a name is present AND capitalised; a common noun is neither', () => {
+  // "cheater" is in the message, but only ever in lower case, in a conventionally-cased message.
+  assert.strictEqual(nameWrittenAsNameInText('cheater', OUTBOUND_CHEATER_BIRTHDAY), false);
+  // A name the message never contained at all.
+  assert.strictEqual(nameWrittenAsNameInText('Ryan', OUTBOUND_BANGER_BIRTHDAY), false);
+  // Real names, however uncommon, are written with a capital.
+  assert.strictEqual(nameWrittenAsNameInText('Matt', OUTBOUND_BANGER_BIRTHDAY), true);
+  assert.strictEqual(nameWrittenAsNameInText('Shahram', 'Jan 1st is Shahrams birthday'), true);
+  assert.strictEqual(nameWrittenAsNameInText('Nkechi', 'Nkechi’s birthday is March 3'), true);
+  // An ALL-LOWERCASE message can't be judged on casing, so presence alone decides.
+  assert.strictEqual(nameWrittenAsNameInText('jane', 'my sister jane turns 30 on march 3'), true);
+  // Substrings never count as presence.
+  assert.strictEqual(nameWrittenAsNameInText('Kate', 'skateboarding on March 3'), false);
+});
+
+test('birthdaySubjectName: rejects a common noun, an ungrounded name, and the owner\'s own name', () => {
+  assert.strictEqual(birthdaySubjectName('cheater', { text: OUTBOUND_CHEATER_BIRTHDAY }), null);
+  assert.strictEqual(birthdaySubjectName('Ryan', { text: OUTBOUND_BANGER_BIRTHDAY }), null);
+  assert.strictEqual(birthdaySubjectName('Ryan', { text: 'Happy birthday Ryan!', owner: OWNER }), null);
+  // Legitimate uncommon names are untouched, and the checks are opt-in: with no text and no owner the
+  // original (weaker) behaviour is preserved for callers that have neither.
+  assert.strictEqual(birthdaySubjectName('Nkechi', { text: 'Nkechi’s birthday is March 3' }), 'Nkechi');
+  assert.strictEqual(birthdaySubjectName('Ryan'), 'Ryan');
+});
+
+// ---------------------------------------------------------------- owner-targeted birthdays
+test('guardExtraction: an outbound first-person birthday is the OWNER\'s, not the recipient\'s', () => {
+  const guarded = guardExtraction(
+    { birthdays: [{ person: 'cheater', date: 'December 30' }] },
+    OUTBOUND_CHEATER_BIRTHDAY,
+    { isFromMe: 1, contactName: 'Jeff Rosenthal', contactHandle: '+12145364007', owner: OWNER },
+  );
+
+  assert.deepStrictEqual(guarded.birthdays, [], 'never the recipient’s birthday');
+  assert.strictEqual(guarded.ownerBirthdays.length, 1);
+  assert.strictEqual(guarded.ownerBirthdays[0].date, 'December 30');
+  assert.strictEqual(guarded.ownerBirthdays[0].md, '12-30');
+  assert.strictEqual(guarded.ownerBirthdays[0].person, '', 'the noisy subject word is dropped');
+});
+
+test('guardExtraction: an INBOUND first-person birthday stays the contact\'s', () => {
+  const guarded = guardExtraction(
+    { birthdays: [{ person: 'them', date: 'March 3' }] },
+    'btw my birthday is March 3 if you’re around',
+    { isFromMe: 0, contactName: 'Sarah Lee', owner: OWNER },
+  );
+
+  assert.strictEqual(guarded.ownerBirthdays.length, 0);
+  assert.strictEqual(guarded.birthdays.length, 1);
+  assert.strictEqual(guarded.birthdays[0].date, 'March 3');
+});
+
+test('guardExtraction: a self-attributed DATE with no birthday language is not an owner birthday', () => {
+  // Routing a date onto the user's own card asserts "this is your birthday", so it needs the words.
+  const guarded = guardExtraction(
+    { birthdays: [{ person: 'them', date: 'December 30' }] },
+    'I land December 30, see you then',
+    { isFromMe: 1, contactName: 'Jeff Rosenthal', owner: OWNER },
+  );
+
+  assert.deepStrictEqual(guarded.birthdays, []);
+  assert.deepStrictEqual(guarded.ownerBirthdays, []);
+});
+
+test('aggregate: the same owner birthday said in two threads is ONE finding on the You card', () => {
+  const records = [
+    {
+      candidate: { id: '1', source: 'imessage', handle: '+12145364007', is_from_me: 1, text: OUTBOUND_CHEATER_BIRTHDAY },
+      model: 'apple-fm',
+      ok: true,
+      extraction: { birthdays: [{ person: 'cheater', date: 'December 30' }] },
+    },
+    {
+      candidate: { id: '2', source: 'imessage', handle: '+16047265908', is_from_me: 1, text: OUTBOUND_BANGER_BIRTHDAY },
+      model: 'apple-fm',
+      ok: true,
+      extraction: { birthdays: [{ person: 'Ryan', date: 'December 30' }] },
+    },
+  ];
+  const names = { '+12145364007': 'Jeff Rosenthal', '+16047265908': 'Matt Switzer' };
+
+  const aggregated = aggregate(records, { resolveName: (h) => names[h] || null, owner: OWNER });
+
+  assert.deepStrictEqual(Object.keys(aggregated), ['me/unknown'], 'neither friend gets a birthday');
+  const owned = aggregated['me/unknown'].birthdays;
+  assert.strictEqual(owned.length, 1, 'both messages fold into one December 30 finding');
+  assert.strictEqual(owned[0].date, 'December 30');
+  assert.strictEqual(owned[0].ownerBirthday, true);
+  assert.strictEqual(owned[0].sources.length, 2, 'and carry both messages as evidence');
+});
+
+test('aggregate: an owner birthday needs a You card — with no owner profile it is dropped', () => {
+  const records = [{
+    candidate: { id: '1', source: 'imessage', handle: '+12145364007', is_from_me: 1, text: OUTBOUND_CHEATER_BIRTHDAY },
+    model: 'apple-fm',
+    ok: true,
+    extraction: { birthdays: [{ person: 'cheater', date: 'December 30' }] },
+  }];
+
+  assert.deepStrictEqual(aggregate(records, { owner: null }), {});
+  assert.deepStrictEqual(aggregate(records, { owner: { displayName: '', handles: [] } }), {});
+});
+
+test('aggregate: a note-to-self keeps its owner birthday in its own bucket (no second You card)', () => {
+  const records = [{
+    candidate: { id: '1', source: 'imessage', handle: '+14155550199', is_from_me: 1, text: OUTBOUND_CHEATER_BIRTHDAY },
+    model: 'apple-fm',
+    ok: true,
+    extraction: { birthdays: [{ person: 'cheater', date: 'December 30' }] },
+  }];
+
+  const aggregated = aggregate(records, { owner: OWNER });
+
+  assert.deepStrictEqual(Object.keys(aggregated), ['+14155550199'], 'the owner’s own thread IS the You card');
+  assert.strictEqual(aggregated['+14155550199'].birthdays[0].ownerBirthday, true);
 });
 
 test('guardExtraction (enforced): is_from_me "my wife Paola" is NOT attached to the contact', () => {

@@ -58,6 +58,27 @@ const hasContactsWriter = (() => {
 const hasApiKeyCreds = Boolean(env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER);
 const hasAppleIdCreds = Boolean(env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID);
 
+// Customer-facing release notes for THIS build. `predist:mac`/`prepack:mac` run
+// scripts/gen-release-notes.mjs first, which writes release-notes/generated.json (a curated
+// override wins; otherwise the notes are auto-drafted from conventional commits). We read the
+// precomputed `notesText` here and hand it to electron-builder as `releaseInfo.releaseNotes`, which
+// lands verbatim in latest-mac.yml → reaches electron-updater as `UpdateInfo.releaseNotes` → is
+// shown in the "A Dunbar update is ready" dialog. Absent/empty is fine: the dialog just shows the
+// plain restart message, exactly as it did before this feature.
+const GENERATED_NOTES = path.join(__dirname, 'release-notes', 'generated.json');
+function resolveReleaseNotes() {
+  try {
+    if (!fs.existsSync(GENERATED_NOTES)) return '';
+    const parsed = JSON.parse(fs.readFileSync(GENERATED_NOTES, 'utf8'));
+    return typeof parsed.notesText === 'string' ? parsed.notesText.trim() : '';
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(`[electron-builder] could not read ${GENERATED_NOTES}: ${err.message}. Shipping without releaseNotes.`);
+    return '';
+  }
+}
+const releaseNotes = resolveReleaseNotes();
+
 /**
  * Resolve the electron-builder `mac.notarize` option from whatever credentials are in the
  * environment. electron-builder itself reads the individual APPLE_* vars when notarize is enabled;
@@ -88,6 +109,17 @@ module.exports = {
   appId: 'com.dunbar.desktop',
   productName: 'Dunbar',
   copyright: 'Copyright © Dunbar',
+  // Custom URL scheme (deep linking). electron-builder writes this into the PACKAGED app's Info.plist
+  // as CFBundleURLTypes, so macOS routes `dunbar://…` links to Dunbar (e.g. the website's
+  // circle-invite handoff → dunbar://circle-invite?token=<token>). This is the packaged half; the
+  // runtime `app.setAsDefaultProtocolClient('dunbar')` in main.js is the dev/complementary half. Only
+  // affects scheme registration — it does NOT touch signing/notarization.
+  protocols: [
+    {
+      name: 'Dunbar Deep Link',
+      schemes: ['dunbar'],
+    },
+  ],
   // Auto-update feed (electron-updater "generic" provider). This does two things at build time:
   //   1. bakes `app-update.yml` into the packaged app (Contents/Resources) so the shipped binary
   //      knows where to look for updates, and
@@ -104,6 +136,10 @@ module.exports = {
       url: 'https://thedunbar.app/downloads/',
     },
   ],
+  // Customer-facing "what's new" for this version. electron-builder writes this into the update
+  // metadata (latest-mac.yml), so electron-updater surfaces it as UpdateInfo.releaseNotes and the
+  // desktop update dialog can show it. Only set when we actually generated notes (see above).
+  ...(releaseNotes ? { releaseInfo: { releaseNotes } } : {}),
   directories: {
     output: 'dist',
     buildResources: 'assets',
@@ -120,6 +156,10 @@ module.exports = {
     'renderer/**/*',
     'scripts/**/*',
     'assets/**/*',
+    // Bundled release-notes fallback (release-notes/generated.json): main.js reads it to show
+    // "what's new" if a feed ever lacks releaseNotes. Only the generated JSON ships — the curated
+    // <version>.md sources and README stay out of the packaged app.
+    'release-notes/generated.json',
     '!**/*.test.js',
     '!test/**',
   ],

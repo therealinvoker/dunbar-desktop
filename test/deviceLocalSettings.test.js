@@ -26,6 +26,7 @@ const {
 const PINNED_KEYS = [
   'app_run_count',
   'cal_backfill_through',
+  'cal_birthday_events',
   'cal_google_synced_at',
   'cal_last_import_diag',
   'cal_sync_through',

@@ -1,7 +1,12 @@
 // Pure decision logic for the bottom-of-left-rail "invite" element.
 //
-// The rail shows ONE of two things depending on whether a phone is paired with this Mac:
-//   - NOT paired → a QR code encoding the App Store URL ("Get Dunbar" / "Scan to download").
+// The rail shows ONE of these depending on whether a phone is paired with this Mac:
+//   - NOT paired → the TWO-STEP "download → pair" QR block:
+//                    ① the App Store URL QR ("Get Dunbar" / "Scan to download"), and
+//                    ② the Mac's reusable pairing/Sync QR ("Already installed? / Scan to pair").
+//                  We can't detect an App Store install (no install telemetry — the only phone signal is
+//                  a completed pairing sync), so we show BOTH steps rather than guess. This module still
+//                  resolves this whole state to the single 'qr' mode; renderer.js renders the two steps.
 //   - PAIRED     → a "Share Dunbar" badge that copies the App Store link to the clipboard.
 //
 // This module owns only the SIDE-EFFECT-FREE parts — which mode to render for a given paired flag, and
@@ -19,7 +24,8 @@
 })(typeof window !== 'undefined' ? window : globalThis, function () {
   /** The three mutually-exclusive things the rail invite (bottom-of-rail CTA) can render:
    *   - SETUP: "Set up Assistant" pill  — the Assistant isn't set up yet (fda && llm are the gate).
-   *   - QR:    scan-to-download QR       — Assistant is set up but NO phone is paired with this Mac.
+   *   - QR:    two-step download→pair    — Assistant is set up but NO phone is paired with this Mac.
+   *            (renderer.js renders both the App Store QR and the pairing QR under this one mode.)
    *   - SHARE: "Share Dunbar" badge      — Assistant is set up AND a phone is paired.
    */
   const RAIL_MODE = { SETUP: 'setup', QR: 'qr', SHARE: 'share' };
@@ -45,7 +51,7 @@
    *   1. previewOverride WINS when it is one of 'setup'|'qr'|'share' (the designer preview hook —
    *      window.__dunbarRailPreview). Any other value (null/undefined/garbage) is ignored → real state.
    *   2. else NOT set up            → 'setup'  (open the Assistant view)
-   *   3. else set up but NOT paired → 'qr'     (scan to download)
+   *   3. else set up but NOT paired → 'qr'     (two-step download→pair block)
    *   4. else set up and paired     → 'share'  (copy the App Store link)
    *
    * Defaults for missing inputs preserve TODAY's UX: `assistantSetUp` defaults to `true` when undefined

@@ -375,3 +375,28 @@ globalThis.addEventListener('error', (e) => {
 globalThis.addEventListener('unhandledrejection', (e) => {
   console.log('[appview:rejection]', e.reason && (e.reason.stack || e.reason.message || String(e.reason)));
 });
+
+// ── Performance diagnostics probe (opt-in: DUNBAR_PROFILE=1) ─────────────────────────────────────
+// Both CPU spikes Dunbar has hit lived in THIS renderer, and from the main process they look identical:
+// "a renderer is at 100%". From in here Chromium will name the problem — a `longtask` PerformanceObserver
+// reports every >50ms main-thread block, and a wrapped requestAnimationFrame catches the self-
+// rescheduling loop shape. Reports go to main over `dunbar-diag` and land in the session log.
+//
+// Installed ONLY when DUNBAR_PROFILE=1 (see lib/diagnostics/config.js). With the flag off nothing is
+// wrapped, no observer is created and no timer runs in the guest — the cost is one env read at preload.
+try {
+  const diagConfig = require('./lib/diagnostics/config').parseDiagnosticsConfig(process.env);
+  if (diagConfig.enabled) {
+    const { installRendererProbe } = require('./lib/diagnostics/rendererProbe');
+    const probe = installRendererProbe({
+      send: (payload) => ipcRenderer.send('dunbar-diag', payload),
+      scope: globalThis,
+      longTaskMsWarn: diagConfig.longTaskMsWarn,
+      rafRatePerSecWarn: diagConfig.rafRatePerSecWarn,
+      flushIntervalMs: diagConfig.flushIntervalMs,
+    });
+    console.log(`[profile] app-view probe installed: ${probe.installed.join(', ') || '(nothing supported)'}`);
+  }
+} catch (err) {
+  console.log('[profile] app-view probe unavailable:', String(err));
+}

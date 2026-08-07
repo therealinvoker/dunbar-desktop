@@ -196,6 +196,70 @@ body {
   width: 100%;
 }
 
+/* Two-step "download → pair" unpaired invite: two stacked steps (① App Store QR, ② pairing QR), each a
+   numbered head + its own light QR card + short caption. A divider between the steps keeps them visually
+   distinct in the narrow rail; the steps' QRs are shrunk (see .rail-qr--steps .rail-qr-img) so the pair
+   of cards + captions fit under the nav without crowding it. */
+.rail-qr--steps {
+  gap: var(--space-md);
+}
+
+.rail-step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-xs, 4px);
+  width: 100%;
+}
+
+/* Thin divider above the SECOND step so ① and ② read as distinct stages, not one tall block. */
+.rail-qr--steps .rail-step + .rail-step {
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--c-border, var(--c-border-strong));
+}
+
+/* Numbered action label (e.g. "① Download the app") anchored at the BOTTOM of each step, beneath the
+   QR. The circled glyph carries the accent color; the label text reuses the rail's primary ink token
+   (same as .rail-invite-caption). A hair of top margin (on top of the .rail-step gap) sets it apart
+   from the card above. */
+.rail-step-num {
+  margin: 2px 0 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
+  font: 600 12px/1.2 var(--font-sans);
+  color: var(--c-ink);
+}
+
+.rail-step-num-glyph {
+  font-size: 15px;
+  line-height: 1;
+  color: var(--c-accent);
+}
+
+/* Shrink both step QRs so two cards + captions stack comfortably in the narrow rail (the single-QR
+   unpaired state used 116px; two of those would be too tall beneath the nav items). */
+.rail-qr--steps .rail-qr-img {
+  width: 96px;
+  height: 96px;
+}
+
+/* No-LAN fallback inside step ②'s card (shown when connectSyncServe() returns no address): sits on the
+   same light card as the QR would, so the card never collapses to an empty box. */
+.rail-pair-no-lan {
+  margin: 0;
+  max-width: 96px;
+  text-align: center;
+  font: 500 11px/1.3 var(--font-sans);
+  color: var(--c-muted);
+}
+
+.rail-pair-no-lan[hidden] {
+  display: none;
+}
+
 /* Fixed light card behind the QR: white in BOTH themes so the dark modules always have their light
    quiet zone (scannable on the dark rail too). Light-only lift matches the app's card treatment. */
 .rail-qr-card {
@@ -2319,6 +2383,42 @@ body {
   background: var(--c-surface);
 }
 
+/* "Melt away": once a contact's last suggestion is resolved (accepted or rejected), renderer.js locks
+   the card's height then flips it (opacity 0 + height/margins/padding → 0) so the card fades and
+   collapses out before it's removed. The transition lives here; the collapsed end-values are set
+   inline in meltAssistantElement. overflow:hidden keeps the shrinking contents clipped;
+   pointer-events:none stops a second click landing on a card that's on its way out.
+   .assistant-finding--melting is the same treatment for ONE resolved row, so Accept and Reject leave
+   the same way — and so does the card they empty. */
+.assistant-contact--melting,
+.assistant-finding--melting {
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    opacity 160ms ease,
+    height 220ms ease,
+    margin 220ms ease,
+    padding 220ms ease;
+}
+
+/* A card with a row mid-Accept: only THIS card is busy (the accepting row's button reads "Applying…"
+   and every control on the card is disabled), so it dims slightly and stops taking clicks while every
+   other card stays fully interactive. Deliberately not a section-wide overlay — accepting one
+   suggestion must never take the review list over. */
+.assistant-contact--applying {
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+/* Respect reduced-motion like the toast/progress transitions above: no animation, so the renderer's
+   reduced-motion path just drops the card/row immediately. */
+@media (prefers-reduced-motion: reduce) {
+  .assistant-contact--melting,
+  .assistant-finding--melting {
+    transition: none;
+  }
+}
+
 .assistant-contact-header {
   display: flex;
   align-items: center;
@@ -2353,13 +2453,26 @@ body {
   color: var(--c-ink);
 }
 
-/* Unmatched → "create as new" affordance. */
+/* Unmatched → the card states that the first Accept will CREATE this person, and takes the name up
+   front. No opt-out control: an unmatched handle has no person to write to, so there is nothing to
+   opt out of. `.is-created` is the post-create state — the person now exists, the name field is
+   read-only, and the line reports who the rest of the card is being added to. */
 .assistant-create-new {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
+  margin: 0;
   font-size: 12.5px;
   color: var(--c-muted);
+}
+
+.assistant-create-new.is-created {
+  color: var(--c-sage-ink);
+}
+
+.assistant-create-new.is-created .assistant-newname {
+  border-color: var(--c-sage);
+  cursor: default;
 }
 
 .assistant-newname {
@@ -2378,15 +2491,26 @@ body {
   gap: var(--space-sm);
 }
 
-/* One finding row: an accept checkbox beside its detail. */
+/* One suggestion row: its detail, then the two options it offers. Stacked rather than side by side
+   because the review list is a two-column layout (cards get as narrow as ~340px), where a body + two
+   buttons on one line would squeeze the message text. */
 .assistant-finding {
   display: flex;
-  align-items: flex-start;
-  gap: var(--space-sm);
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-xs);
 }
 
-.assistant-finding > input[type='checkbox'] {
-  margin-top: 3px;
+/* Now that each row carries its own two controls, a hairline keeps neighbouring suggestions from
+   reading as one block. The separator is dropped while a row melts so the collapsing row doesn't
+   leave a 1px line behind at the end of the animation. */
+.assistant-finding + .assistant-finding {
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--c-border);
+}
+
+.assistant-finding--melting {
+  border-top-color: transparent;
 }
 
 .assistant-finding-body {
@@ -2404,10 +2528,46 @@ body {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-xs);
+  /* The friend picker's menu anchors to this line (see .assistant-people-menu). */
+  position: relative;
 }
 
 .assistant-finding-primary .badge {
   font-size: 11px;
+}
+
+/* "Accept sets this as their birthday" — what the button will WRITE, for the rows whose primary line
+   only describes the evidence (a bare date the message mentioned). This is a clarification, not an
+   alarm: the write is correct-but-low-confidence, so it gets weight rather than colour. The words are
+   --c-ink-secondary, DARKER than the muted snippet/meta lines they sit among, so a small line still
+   reads as something to take in; the theme's warn token is spent on the "↳" marker instead, because
+   --c-amber on the light surface is only ~2.9:1 against white — fine for a mark, too thin for a
+   sentence you're meant to read. The marker is decorative punctuation ("this leads to…") supplied by
+   CSS, so the sentence stands alone for assistive tech; the same clause is appended to the Accept
+   button's aria-label in renderer.js. One line at a card's narrowest (~340px, two-column layout). */
+.assistant-finding-consequence {
+  margin: 0;
+  color: var(--c-ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.assistant-finding-consequence::before {
+  content: '↳ ';
+  color: var(--c-amber);
+  font-weight: 600;
+}
+
+/* Same slot, but the row can't be accepted at all until the reviewer acts ("Enter the child's name to
+   accept" — the model put a kinship word where the name goes). Accept is `disabled` alongside this, so
+   the line is the explanation for a control that visibly won't respond: full ink weight, and the
+   marker becomes a "needs you" dot rather than a consequence arrow. */
+.assistant-finding-consequence.is-blocked {
+  color: var(--c-ink);
+}
+
+.assistant-finding-consequence.is-blocked::before {
+  content: '• ';
 }
 
 /* Category badge on every finding: tells a reviewer at a glance whether a card is a Birthday, a Name
@@ -2463,6 +2623,154 @@ body {
   cursor: pointer;
 }
 
+/* Editable relative NAME on a family finding's primary line — the counterpart to the relationship
+   picker beside it. Deliberately INLINE and content-width rather than a stacked full-width field: a
+   contact can carry several family rows and cards get to ~340px in the two-column layout, so a row of
+   its own per suggestion would double the card's height. 12ch holds the great majority of first names
+   and the primary line already wraps (flex-wrap), so a longer one just pushes the picker to the next
+   line instead of blowing out the card. */
+.assistant-relative-name {
+  width: 12ch;
+  max-width: 100%;
+  padding: 2px var(--space-xs);
+  font-size: 14px;
+}
+
+/* No usable name yet (blank, or a role word typed back in) — the row's Accept is disabled and the note
+   under it says so. A dashed border marks the field as the thing to fill without shouting in red;
+   --c-amber is the theme's warn token and carries fine as a 1px rule at any contrast. */
+.assistant-relative-name.is-missing {
+  border-style: dashed;
+  border-color: var(--c-amber);
+}
+
+/* The relative is LINKED to an existing friend's card, not just named. A solid accent rule (the
+   affirmative token, where is-missing uses the warn one) marks the field as resolved; the row's note
+   underneath states the two-sided write in words, so this only has to say "this is settled". */
+.assistant-relative-name.is-linked {
+  border-color: var(--c-accent);
+  font-weight: 600;
+}
+
+/* The friend picker's menu. Overlaid (absolute) inside the primary line rather than inserted into it:
+   a card carries several family rows at ~340px wide, and pushing the rest of the row down every time
+   the list changed would make the card jump under the cursor. */
+.assistant-people-menu {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  left: 0;
+  margin: 2px 0 0;
+  padding: 4px;
+  list-style: none;
+  min-width: 220px;
+  max-width: 320px;
+  max-height: 232px;
+  overflow-y: auto;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.assistant-people-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.assistant-people-option.is-active {
+  background: var(--c-surface-alt);
+}
+
+.assistant-people-option__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The self-link the repository refuses. Shown, dimmed and explained — a search that silently omitted
+   the contact would read as a broken search rather than a rule. */
+.assistant-people-option.is-blocked {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.assistant-people-option__why {
+  margin-left: auto;
+  color: var(--c-amber);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.assistant-people-empty {
+  padding: 6px;
+  color: var(--c-muted);
+  font-size: 12px;
+}
+
+/* OPTIONAL relative birthday on the same primary line: MM / DD / YYYY as three narrow boxes. Grouped
+   so the slashes never wrap away from their fields — the group as a whole moves to the next line
+   instead, which the primary line's flex-wrap already handles. */
+.assistant-birthday-fields {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--c-muted);
+  font-size: 13px;
+}
+
+/* Sized to their content so three boxes plus separators cost about as much as the name field. */
+.assistant-birthday-part {
+  padding: 2px 4px;
+  font-size: 14px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.assistant-birthday-month,
+.assistant-birthday-day {
+  width: 3.5ch;
+}
+
+.assistant-birthday-year {
+  width: 5ch;
+}
+
+/* Only ever set once something unusable has been TYPED — an empty optional field is not an error.
+   Same dashed-amber vocabulary as the name field so one visual rule means "fix this to accept". */
+.assistant-birthday-part.is-missing {
+  border-style: dashed;
+  border-color: var(--c-amber);
+}
+
+/* Present on ONE row-type only: a birthday the person already has a different value for. Reads as
+   part of the row rather than a second action, and the amber only arrives once it is ticked — the
+   warning belongs to the choice, not to the offer of it. */
+.assistant-replace {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 10px;
+  color: var(--c-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.assistant-replace__input {
+  margin: 0;
+  cursor: pointer;
+}
+
+.assistant-replace:has(.assistant-replace__input:checked) {
+  color: var(--c-amber);
+}
+
 .assistant-finding-snippet {
   margin: 0;
   color: var(--c-muted);
@@ -2506,17 +2814,42 @@ body {
   font-size: 11.5px;
 }
 
-/* Per-match "Not related" control: subtle by default (muted, link-like, borderless like the snippet
-   toggle), tucked to the right of the row so it stays clear of the accept checkbox + relationship
-   dropdown. Only turns danger-colored on hover/focus so it reads as reversible, not alarming. */
+/* The row's two options, side by side under its detail. Accept and Reject are peers — this is the
+   whole choice the row offers — but they are not equally weighted: Accept is the affirmative action
+   and carries the filled primary button, Reject stays link-like so a destructive-ish option can't be
+   hit by mistake. Mirrors the "Suggested updates" row (.assistant-textback-actions). */
+.assistant-finding-actions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: 2px;
+}
+
+/* Per-row Accept: the shared small primary button, trimmed a little because a card can carry several
+   of these stacked. */
+.assistant-finding-accept {
+  flex: 0 0 auto;
+  padding: 3px var(--space-sm);
+  font-size: 12px;
+}
+
+/* Per-match "Reject": a first-class option now, but deliberately quiet — muted, link-like and
+   borderless (like the snippet toggle) so it reads as the lighter of the two and can't be hit by
+   mistake. inline-flex + a fixed line-height give it a deterministic box height so it optically
+   centers against the taller Accept button. Only turns danger-colored on hover/focus, so it reads as
+   reversible rather than alarming. */
 .assistant-finding-reject {
-  align-self: flex-start;
-  margin: 3px 0 0 auto; /* push to the row's right edge (checkbox + body sit left) */
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin: 0;
   padding: 0;
   border: none;
   background: none;
   color: var(--c-muted);
   font-size: 11.5px;
+  line-height: 1.2;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -2526,6 +2859,15 @@ body {
 .assistant-finding-reject:focus-visible {
   color: var(--c-danger);
   text-decoration: underline;
+}
+
+/* Both per-row controls follow the card's busy state: while one row's write is in flight every button
+   on the card is `disabled`, so dim them and drop the pointer affordance. */
+.assistant-finding-accept:disabled,
+.assistant-finding-reject:disabled {
+  opacity: 0.6;
+  cursor: default;
+  text-decoration: none;
 }
 
 /* ── Text-back review (WS-F): confirm-then-apply answers friends texted back ──────────────────────── */
@@ -2646,7 +2988,7 @@ body {
 }
 
 /* Actions: Accept (primary, one-tap) beside a subtle link-style Dismiss (mirrors the Discover
-   card's "Not related" affordance so a dismiss can't be hit by mistake). The two sit side by side
+   row's Reject affordance so a dismiss can't be hit by mistake). The two sit side by side
    on a single row. */
 .assistant-textback-actions {
   display: flex;

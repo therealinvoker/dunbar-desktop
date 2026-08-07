@@ -364,6 +364,43 @@ test('appdb: getContactPhoto resolves one person\'s avatar to a CSP-safe data: U
   assert.strictEqual(blank, null, 'blank person id yields null');
 });
 
+test('appdb: listRecentlyUpdatedPeople returns only request-answered friends, most-recent first, with data: avatars', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // Membership is sourced from info_request_answered_at (friend-update REQUEST completions), NOT
+  // info_updated_at (which the shared-vCard + avatar-poll paths also stamp).
+  // fresh     — request-answered, newer                                   → included.
+  // older     — request-answered, older                                   → included (second).
+  // shareonly — info_updated_at set but request-answered NULL (shared card)→ EXCLUDED.
+  // never     — both NULL (never touched)                                 → excluded.
+  // hidden    — request-answered but soft-removed                         → excluded.
+  // photo     — request-answered, newest of all, data: photo_uri          → included first, avatar resolved.
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,info_updated_at,info_request_answered_at,photo_uri,photo_thumb,hidden) VALUES " +
+      "('fresh','Fran','F','inner','weekly','',0,0,2000,2000,NULL,NULL,0)," +
+      "('older','Omar','O','inner','weekly','',0,0,1000,1000,NULL,NULL,0)," +
+      "('shareonly','Sam','S','inner','weekly','',0,0,9000,NULL,NULL,NULL,0)," +
+      "('never','Nia','N','inner','weekly','',0,0,NULL,NULL,NULL,NULL,0)," +
+      "('hidden','Hana','H','inner','weekly','',0,0,3000,3000,NULL,NULL,1)," +
+      "('photo','Pia','P','inner','weekly','',0,0,4000,4000,'data:image/jpeg;base64,ZZZZ',NULL,0)",
+  });
+
+  const rows = appdb.listRecentlyUpdatedPeople();
+  const ids = rows.map((r) => r.personId);
+
+  // Most-recent request-answered first; shared-card-only, never-answered, and hidden all excluded.
+  assert.deepStrictEqual(ids, ['photo', 'fresh', 'older']);
+  assert.ok(!ids.includes('shareonly'), 'info_updated_at without a request answer is excluded');
+  const byId = Object.fromEntries(rows.map((r) => [r.personId, r]));
+  assert.strictEqual(byId.photo.infoUpdatedAt, 4000, 'entry.infoUpdatedAt sourced from info_request_answered_at');
+  assert.strictEqual(byId.photo.name, 'Pia');
+  assert.strictEqual(byId.photo.photoUri, 'data:image/jpeg;base64,ZZZZ', 'data: avatar resolved');
+  assert.ok(!('photoUri' in byId.fresh), 'no stored photo → no photoUri (initials fallback)');
+});
+
 test('appdb: getUserProfile reads the synced profile settings + keeps only a CSP-safe data: photo', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
@@ -447,43 +484,70 @@ test('appdb: addAssistantRejection persists + isRejected/list find it (signature
   await appdb.initAppDb(file);
 
   // A matched-contact rejection: identity is the personId; the subject name + relationship are
-  // normalized (trimmed, lowercased, whitespace collapsed) into the signature.
+  // normalized (trimmed, lowercased, whitespace collapsed) into the versioned signature.
   const first = appdb.addAssistantRejection({
     personId: 'p1',
     handle: '+15551234567',
+    kind: 'family',
     relationship: 'Wife',
     subjectName: '  Sarah   Connor ',
   });
 
   assert.strictEqual(first.ok, true);
-  assert.strictEqual(first.signature, 'person:p1|wife|sarah connor');
+  assert.strictEqual(first.signature, 'v2|person:p1|family|wife|sarah connor');
   assert.strictEqual(appdb.isRejected(first.signature), true);
-  assert.strictEqual(appdb.isRejected('person:p1|husband|sarah connor'), false);
+  assert.strictEqual(appdb.isRejected('v2|person:p1|family|husband|sarah connor'), false);
 
   // A differently-cased/spaced but semantically identical reject maps to the SAME signature → deduped.
   const dup = appdb.addAssistantRejection({
     personId: 'p1',
     handle: '+15551234567',
+    kind: 'family',
     relationship: '  wife ',
     subjectName: 'sarah connor',
   });
   assert.strictEqual(dup.signature, first.signature);
 
+  // A birthday-kind rejection is keyed on the DATE + whether the text confirmed a birthday, so the
+  // same contact's other dates keep their own signatures (the per-recommendation granularity).
+  const june = appdb.addAssistantRejection({
+    personId: 'p1',
+    handle: '+15551234567',
+    kind: 'birthday',
+    relationship: '',
+    subjectName: '',
+    dateKey: '6-18',
+    birthdayConfirmed: false,
+  });
+  const december = appdb.addAssistantRejection({
+    personId: 'p1',
+    handle: '+15551234567',
+    kind: 'birthday',
+    relationship: '',
+    subjectName: '',
+    dateKey: '12-11',
+    birthdayConfirmed: false,
+  });
+  assert.strictEqual(june.signature, 'v2|person:p1|birthday|mention|6-18|');
+  assert.notStrictEqual(december.signature, june.signature, 'a different date is a different rejection');
+  assert.strictEqual(appdb.isRejected(june.signature), true);
+
   // An unmatched finding falls back to the normalized handle as the identity (no personId).
   const unmatched = appdb.addAssistantRejection({
     personId: null,
     handle: '  +1 (555) 000-1111 ',
-    relationship: '',
+    kind: 'family',
+    relationship: 'grandmother',
     subjectName: 'Grandma Joan',
   });
-  // identity = normalized handle (trim/lowercase), empty relationship, normalized subject name.
-  assert.strictEqual(unmatched.signature, 'handle:+1 (555) 000-1111||grandma joan');
+  // identity = normalized handle (trim/lowercase) + normalized relationship + subject name.
+  assert.strictEqual(unmatched.signature, 'v2|handle:+1 (555) 000-1111|family|grandmother|grandma joan');
   assert.strictEqual(appdb.isRejected(unmatched.signature), true);
 
   const rows = appdb.listAssistantRejections();
   const bySig = Object.fromEntries(rows.map((r) => [r.signature, r]));
 
-  assert.strictEqual(rows.length, 2, 'the duplicate reject did not add a second row');
+  assert.strictEqual(rows.length, 4, 'the duplicate reject did not add a second row');
   assert.strictEqual(bySig[first.signature].person_id, 'p1');
   assert.strictEqual(bySig[first.signature].relationship, 'Wife'); // component fields stored verbatim
   assert.strictEqual(bySig[first.signature].subject_name, '  Sarah   Connor ');

@@ -1,0 +1,92 @@
+{
+  "version": "1.4.14",
+  "date": "2026-08-06",
+  "platforms": [
+    "iphone",
+    "desktop"
+  ],
+  "highlights": [
+    {
+      "type": "new",
+      "text": "Your \"You\" card is now pinned to the top of the Inner circle"
+    },
+    {
+      "type": "new",
+      "text": "Send photos and videos in Messages — from a single friend or a whole circle (audio files are supported too, with iOS-only delivery)"
+    },
+    {
+      "type": "new",
+      "text": "Choose a default messaging app, with a per-friend override"
+    },
+    {
+      "type": "new",
+      "text": "Sort circle members from a dropdown, including a new \"Has photo\" option"
+    },
+    {
+      "type": "new",
+      "text": "Merge duplicate contacts in bulk with multi-select"
+    },
+    {
+      "type": "new",
+      "text": "Leave a shared circle right from a friend's details, with a clearer circle picker"
+    },
+    {
+      "type": "new",
+      "text": "Shared circles now auto-join across your paired devices"
+    },
+    {
+      "type": "new",
+      "text": "Retry or re-pair directly from a \"couldn't reach your Mac\" sync notice"
+    },
+    {
+      "type": "new",
+      "text": "On desktop, scan the App Store QR to get Dunbar on your phone — it turns into a \"Share Dunbar\" badge once paired",
+      "platform": "desktop"
+    },
+    {
+      "type": "improved",
+      "text": "Faster syncing — unchanged syncs skip the large download, and the app stays responsive while it syncs"
+    },
+    {
+      "type": "improved",
+      "text": "The Today carousel loads upcoming cards earlier"
+    },
+    {
+      "type": "fixed",
+      "text": "Contact photos show reliably across the board, Messages search, and your profile avatar — including after a sync"
+    },
+    {
+      "type": "fixed",
+      "text": "The desktop app now follows your system light/dark appearance",
+      "platform": "desktop"
+    },
+    {
+      "type": "fixed",
+      "text": "Global search stays visible after you open a tab over a panel"
+    },
+    {
+      "type": "fixed",
+      "text": "Renamed \"Recently removed\" to \"Recently deleted,\" and merged contacts no longer show up there"
+    },
+    {
+      "type": "fixed",
+      "text": "Your last-viewed circle is restored after a restart, on both phone and desktop"
+    },
+    {
+      "type": "fixed",
+      "text": "Shared-circle reliability: contributions are preserved across syncs, deleted circles no longer reappear, and pooled members show up in the ring and board"
+    },
+    {
+      "type": "fixed",
+      "text": "Where map reads better in light mode, and location names resolve correctly on desktop"
+    },
+    {
+      "type": "fixed",
+      "text": "Birthdays in Today now respect each circle's birthday setting"
+    }
+  ],
+  "url": "https://thedunbar.app/releases#1.4.14",
+  "notesText": "New\n• Your \"You\" card is now pinned to the top of the Inner circle\n• Send photos and videos in Messages — from a single friend or a whole circle (audio files are supported too, with iOS-only delivery)\n• Choose a default messaging app, with a per-friend override\n• Sort circle members from a dropdown, including a new \"Has photo\" option\n• Merge duplicate contacts in bulk with multi-select\n• Leave a shared circle right from a friend's details, with a clearer circle picker\n\n…and more. See what's new at https://thedunbar.app/releases#1.4.14",
+  "source": "curated",
+  "generatedAt": "2026-08-06T16:25:09.714Z"
+}

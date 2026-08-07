@@ -49,6 +49,20 @@ test('selectRailCta: once set up, paired flag chooses qr (unpaired) vs share (pa
   assert.equal(selectRailCta({ assistantSetUp: true, paired: true }), RAIL_MODE.SHARE);
 });
 
+test('the unpaired state stays the single "qr" mode (renderer.js expands it into the two-step download→pair block)', () => {
+  // The two-step "download → pair" invite is a RENDER-time expansion of the SAME unpaired decision — the
+  // pure selector still resolves the unpaired set-up user to exactly one mode, 'qr'. This locks the
+  // contract renderer.js relies on: it toggles a single .rail-qr[data-rail-mode="qr"] container (which
+  // now holds both QRs) rather than a new mode, so the state set stays setup|qr|share.
+  assert.equal(RAIL_MODE.QR, 'qr');
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: false }), 'qr');
+  // Adding the pairing step introduced NO new rail state.
+  assert.deepEqual(
+    Object.values(RAIL_MODE).sort(),
+    ['qr', 'setup', 'share'],
+  );
+});
+
 test('selectRailCta: previewOverride WINS over the real state', () => {
   // Real state would be SHARE (set up + paired), but the designer forces each of the three.
   assert.equal(selectRailCta({ assistantSetUp: true, paired: true, previewOverride: 'setup' }), RAIL_MODE.SETUP);
@@ -85,6 +99,12 @@ test('nextRailPreviewMode: cycles real(off)→setup→qr→share→real, then re
   assert.equal(nextRailPreviewMode(RAIL_MODE.SHARE), null);
   // A full loop returns to the start.
   assert.equal(nextRailPreviewMode(nextRailPreviewMode(RAIL_MODE.SHARE)), RAIL_MODE.SETUP);
+});
+
+test('nextRailPreviewMode: the designer cycle reaches the two-step unpaired invite (qr)', () => {
+  // The two-step download→pair block is rendered under the 'qr' preview mode, so a designer can force it
+  // (even while paired/already-set-up) by cycling to qr — real(off)→setup→qr.
+  assert.equal(nextRailPreviewMode(nextRailPreviewMode(null)), RAIL_MODE.QR);
 });
 
 test('nextRailPreviewMode: unknown/invalid current is treated as off (first press → setup)', () => {

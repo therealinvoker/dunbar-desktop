@@ -7,9 +7,13 @@
 //   * buildContactWrite — unmatched → create, matched-to-a-friend → fill-empty update (dedupe),
 //   * contactSuppressionKeys / isContactSuppressed — the desktop mirror of dunbar-app's
 //     importSuppressionKeys (phone + email only, never a bare name:),
+//   * contactNameKey / partitionBulkNewContacts / contactSourceKey — the dedupe key that survives a
+//     non-Latin name, and the per-source-DB bulk guard that adopts a newly-appearing address-book
+//     account as a BASELINE instead of mass-creating it,
 //   * runContactsPass — first run SEEDS fingerprints and emits nothing (no backfill storm); later
 //     passes route new→create / edited→update through a MOCKED bridge and advance fingerprints only
-//     for writes that succeeded, and NEVER re-create a person the user permanently deleted.
+//     for writes that succeeded, flush that progress DURING the pass, dedupe against people created
+//     earlier in the SAME pass, and NEVER re-create a person the user permanently deleted.
 // Everything is injected (fake appdb + immediate runExclusive + injected readContacts/writeContact) so
 // it runs under plain `node --test` with no Electron, native driver, or live app-view.
 
@@ -19,12 +23,18 @@ const assert = require('node:assert');
 const {
   normalizeContactRecord,
   contactFingerprint,
+  contactNameKey,
+  contactSourceKey,
+  partitionBulkNewContacts,
   diffContacts,
   buildContactWrite,
+  buildContactNameIndex,
   buildHandleIndex,
   contactSuppressionKeys,
   isContactSuppressed,
   createPollRunner,
+  CONTACTS_BULK_NEW_LIMIT,
+  FINGERPRINT_FLUSH_BATCH,
 } = require('../lib/selfUpdatePoll');
 
 // ── fingerprint ─────────────────────────────────────────────────────────────────────────────────
@@ -112,6 +122,53 @@ test('buildContactWrite: matches an existing friend by normalized phone → fill
   assert.strictEqual(op, 'update');
   assert.strictEqual(input.id, 'p1');
   assert.strictEqual(input.phone, '(555) 123-4567');
+});
+
+// ── emailless/phoneless dedupe by stable name (the dup-churn fix) ──────────────────────────────────
+
+test('buildContactWrite: an emailless+phoneless contact matching an existing person BY NAME → no-op update (never a duplicate create)', () => {
+  // A LinkedIn-synced address-book card: only a name, no phone/email. It resolves to nothing on the
+  // phone/email handle index, but a person of the same name already exists → dedupe to that person.
+  const record = { key: 'db#42', name: 'Vipesh Agarwal', phones: [], emails: [], hasPhoto: false };
+  const nameIndex = buildContactNameIndex([{ personId: 'pVipesh', name: 'Vipesh Agarwal' }]);
+
+  const { op, input } = buildContactWrite(record, buildHandleIndex([]), { nameIndex });
+
+  assert.strictEqual(op, 'update', 'must NOT create a duplicate of a person that already exists by name');
+  assert.strictEqual(input.id, 'pVipesh');
+  assert.ok(!('name' in input), 'a no-op fill-empty update carries no create fields');
+});
+
+test('buildContactWrite: WITHOUT a nameIndex, an emailless contact still creates (legacy behaviour preserved)', () => {
+  const record = { key: 'db#42', name: 'Vipesh Agarwal', phones: [], emails: [], hasPhoto: false };
+
+  const { op, input } = buildContactWrite(record, buildHandleIndex([]));
+
+  assert.strictEqual(op, 'create');
+  assert.deepStrictEqual(input, { name: 'Vipesh Agarwal' });
+});
+
+test('buildContactWrite: a NEW emailless name (no existing person) still creates', () => {
+  const record = { key: 'db#43', name: 'Brand New Person', phones: [], emails: [], hasPhoto: false };
+  const nameIndex = buildContactNameIndex([{ personId: 'pVipesh', name: 'Vipesh Agarwal' }]);
+
+  const { op, input } = buildContactWrite(record, buildHandleIndex([]), { nameIndex });
+
+  assert.strictEqual(op, 'create');
+  assert.deepStrictEqual(input, { name: 'Brand New Person' });
+});
+
+test('buildContactWrite: a contact that DOES carry a phone/email is NOT name-deduped (distinct same-name people keep their own rows)', () => {
+  // Two real "John Smith"s: one already exists (name only), a different one has his own number. The
+  // name index must NOT swallow the phone-bearing card — it still creates, carrying its identity.
+  const record = { key: 'db#44', name: 'John Smith', phones: ['+15557654321'], emails: [], hasPhoto: false };
+  const nameIndex = buildContactNameIndex([{ personId: 'pOtherJohn', name: 'John Smith' }]);
+
+  const { op, input } = buildContactWrite(record, buildHandleIndex([]), { nameIndex });
+
+  assert.strictEqual(op, 'create', 'a phone/email-bearing contact dedupes on the strong index only');
+  assert.strictEqual(input.name, 'John Smith');
+  assert.strictEqual(input.phone, '+15557654321');
 });
 
 // ── suppression keys (the desktop mirror of dunbar-app's importSuppressionKeys) ───────────────────
@@ -283,6 +340,36 @@ test('runContactsPass: a later pass routes new→create / edited→update and ad
   // Fingerprints advanced for BOTH written contacts (Ada, unchanged, keeps her seeded fingerprint).
   assert.strictEqual(appdb._fingerprints.get('db#2'), contactFingerprint(graceEdited));
   assert.strictEqual(appdb._fingerprints.get('db#3'), contactFingerprint(hedy));
+});
+
+test('runContactsPass: an emailless contact that ALREADY exists by name is NOT re-created (dup-churn fix)', async () => {
+  // The real bug: a name-only LinkedIn-synced card (no phone/email) whose contact_fingerprints advance
+  // never durably stuck (a lost bridge result / an AddressBook Z_PK rebuild), so it re-enters the diff
+  // as "new" on every pass. It resolves to nothing on the phone/email index, so the OLD code fell
+  // through to op:'create' and minted a fresh manual/network duplicate each pass. The person already
+  // exists, so the pass must resolve it by name and UPDATE (a no-op), never create a duplicate.
+  const vipesh = { key: 'db#seenAsNewEveryPass', name: 'Vipesh Agarwal', phones: [], emails: [], hasPhoto: false };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' }, // seeded → a normal diffing pass
+    fingerprints: {}, // his fingerprint is NOT stored → he diffs as NEW (the durability failure)
+    contacts: [{ personId: 'pVipesh', name: 'Vipesh Agarwal', values: [] }], // already imported, emailless
+  });
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [vipesh],
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(res.newContacts, 1, 'he still diffs as an unseen contact');
+  assert.strictEqual(bridge.calls.length, 1, 'exactly one bridge write');
+  assert.strictEqual(bridge.calls[0].op, 'update', 'resolved to the existing person — NO duplicate create');
+  assert.strictEqual(bridge.calls[0].input.id, 'pVipesh');
+  assert.ok(!('name' in bridge.calls[0].input), 'a no-op fill-empty update, not a create');
 });
 
 test('runContactsPass: a FAILED bridge write does NOT advance that fingerprint (retries next pass)', async () => {
@@ -628,4 +715,207 @@ test('photo sub-pass: a FAILED photo write does NOT advance the sidecar (retries
   assert.strictEqual(photo.calls.length, 1, 'the write was attempted');
   assert.strictEqual(res.photosApplied, 0);
   assert.strictEqual(appdb._fingerprints.get('db#1#photo'), 'b:OLD', 'sidecar NOT advanced on failure');
+});
+
+// ── non-Latin names: nameMatchKey folds them to '' so they could never dedupe ──────────────────────
+
+test('contactNameKey: a name written in a NON-LATIN script still yields a usable dedupe key', () => {
+  // nameMatchKey strips everything outside [a-z0-9], so a CJK or stylized-unicode name folded to ''
+  // and the name index could never match it — such a card was re-created on every single pass.
+  assert.notStrictEqual(contactNameKey('夏雨虹'), '', 'CJK name must key to something');
+  assert.strictEqual(contactNameKey('夏雨虹'), contactNameKey(' 夏雨虹 '), 'trim-insensitive');
+  assert.notStrictEqual(contactNameKey('🅁É🄳🄳🅈🅁À🄷🅄🄻'), '', 'stylized unicode name must key to something');
+  assert.notStrictEqual(contactNameKey('夏雨虹'), contactNameKey('王小明'), 'different names stay distinct');
+  // A Latin name is untouched: it keeps the shared nameMatchKey folding (case + punctuation dropped,
+  // accented letters dropped along with them — lossy, but identical on both sides of the match).
+  assert.strictEqual(contactNameKey('Dorian Liégeois'), 'dorianligeois');
+  assert.strictEqual(contactNameKey('Ada Lovelace'), contactNameKey('ada  lovelace!'));
+});
+
+test('buildContactWrite: a NON-LATIN name-only contact that already exists is NOT re-created', () => {
+  const record = { key: 'db#42', name: '夏雨虹', phones: [], emails: [], hasPhoto: false };
+  const nameIndex = buildContactNameIndex([{ personId: 'pXia', name: '夏雨虹' }]);
+
+  const { op, input } = buildContactWrite(record, buildHandleIndex([]), { nameIndex });
+
+  assert.strictEqual(op, 'update', 'a CJK name-only card must dedupe like any other');
+  assert.strictEqual(input.id, 'pXia');
+});
+
+// ── bulk address-book change: adopt as a baseline instead of mass-creating ─────────────────────────
+
+test('partitionBulkNewContacts: a source over the limit is seeded; a small source is still imported', () => {
+  const bulk = Array.from({ length: CONTACTS_BULK_NEW_LIMIT + 1 }, (_, i) => ({
+    key: `/work.abcddb#${i}`,
+    fingerprint: `cf_${i}`,
+  }));
+  const small = [
+    { key: '/personal.abcddb#1', fingerprint: 'cf_a' },
+    { key: '/personal.abcddb#2', fingerprint: 'cf_b' },
+  ];
+
+  const { newContacts, bulkSeeded } = partitionBulkNewContacts([...bulk, ...small]);
+
+  assert.strictEqual(bulkSeeded.length, CONTACTS_BULK_NEW_LIMIT + 1, 'the whole bulk source is seeded');
+  assert.deepStrictEqual(
+    newContacts.map((c) => c.key),
+    ['/personal.abcddb#1', '/personal.abcddb#2'],
+    'the limit is PER source db — a bulk work directory cannot suppress two real personal cards',
+  );
+});
+
+test('partitionBulkNewContacts: a source AT the limit is imported (the guard is strictly greater-than)', () => {
+  const atLimit = Array.from({ length: CONTACTS_BULK_NEW_LIMIT }, (_, i) => ({ key: `/db#${i}`, fingerprint: `cf_${i}` }));
+
+  const { newContacts, bulkSeeded } = partitionBulkNewContacts(atLimit);
+
+  assert.strictEqual(bulkSeeded.length, 0);
+  assert.strictEqual(newContacts.length, CONTACTS_BULK_NEW_LIMIT);
+});
+
+test('contactSourceKey: splits `<dbPath>#<Z_PK>` on the LAST separator (a path may contain #)', () => {
+  assert.strictEqual(contactSourceKey('/Users/x/AddressBook-v22.abcddb#4217'), '/Users/x/AddressBook-v22.abcddb');
+  assert.strictEqual(contactSourceKey('/od#d/book.abcddb#7'), '/od#d/book.abcddb');
+  assert.strictEqual(contactSourceKey('nosep'), '');
+});
+
+test('runContactsPass: a newly-appearing address-book SOURCE is seeded, not mass-created', async () => {
+  // The real bug: a work/directory account syncs into AddressBook AFTER the one-time global first-run
+  // seed. Every one of its cards is an unseen key, so the pass diffed them all as "new" and created
+  // thousands of manual/network people. It must adopt them as a baseline instead — while a genuinely
+  // new card in the user's personal source still imports normally.
+  const workCards = Array.from({ length: CONTACTS_BULK_NEW_LIMIT + 1 }, (_, i) => ({
+    key: `/work.abcddb#${i}`,
+    name: `Directory Person ${i}`,
+    phones: [],
+    emails: [`person${i}@bigcorp.com`],
+    hasPhoto: false,
+  }));
+  const personalCard = { key: '/personal.abcddb#7', name: 'Hedy', phones: ['+15550003333'], emails: [], hasPhoto: false };
+
+  const appdb = makeFakeAppdb({ cursors: { contacts: '1700000000000' } });
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [...workCards, personalCard],
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(res.bulkSeeded, CONTACTS_BULK_NEW_LIMIT + 1, 'the whole work source is adopted as a baseline');
+  assert.strictEqual(res.newContacts, 1, 'only the personal card is treated as a real new contact');
+  assert.deepStrictEqual(
+    bridge.calls.map((c) => c.input.name),
+    ['Hedy'],
+    'NOT ONE of the directory cards is created',
+  );
+  assert.strictEqual(
+    appdb._fingerprints.get('/work.abcddb#0'),
+    contactFingerprint(workCards[0]),
+    'the seeded fingerprints are stored so the source never re-diffs as new',
+  );
+});
+
+test('runContactsPass: the pass AFTER a bulk seed is a cheap no-op (it settles, no hot loop)', async () => {
+  const workCards = Array.from({ length: CONTACTS_BULK_NEW_LIMIT + 1 }, (_, i) => ({
+    key: `/work.abcddb#${i}`,
+    name: `Directory Person ${i}`,
+    phones: [],
+    emails: [`person${i}@bigcorp.com`],
+    hasPhoto: false,
+  }));
+  const appdb = makeFakeAppdb({ cursors: { contacts: '1700000000000' } });
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => workCards,
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  await runner.runPass('contacts');
+  const second = await runner.runPass('contacts');
+
+  assert.strictEqual(second.bulkSeeded, 0, 'nothing is new the second time around');
+  assert.strictEqual(second.newContacts, 0);
+  assert.strictEqual(bridge.calls.length, 0, 'still no bridge writes');
+});
+
+// ── within-pass duplicates + durable fingerprint progress ─────────────────────────────────────────
+
+test('runContactsPass: two same-name cards in ONE pass produce ONE person (the second dedupes to the first)', async () => {
+  // The name index is built once, before the loop, so a person CREATED during the pass used to be
+  // invisible to the rest of it — two address-book cards for one name both created.
+  const first = { key: 'db#1', name: 'Michael Varga', phones: [], emails: [], hasPhoto: false };
+  const second = { key: 'db#2', name: 'Michael Varga', phones: [], emails: [], hasPhoto: false };
+  const appdb = makeFakeAppdb({ cursors: { contacts: '1700000000000' } });
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [first, second],
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  await runner.runPass('contacts');
+
+  assert.deepStrictEqual(bridge.calls.map((c) => c.op), ['create', 'update'], 'exactly one create');
+  assert.strictEqual(bridge.calls[1].input.id, 'new_1', 'the second card resolves to the person just created');
+});
+
+test('runContactsPass: two cards sharing an EMAIL in one pass produce ONE person', async () => {
+  const work = { key: 'db#1', name: 'Ada Lovelace', phones: [], emails: ['ada@x.com'], hasPhoto: false };
+  const personal = { key: 'db#2', name: 'Ada L', phones: [], emails: ['Ada@X.com'], hasPhoto: false };
+  const appdb = makeFakeAppdb({ cursors: { contacts: '1700000000000' } });
+  const bridge = makeMockBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [work, personal],
+    writeContact: bridge.writeContact,
+    sources: ['contacts'],
+  });
+
+  await runner.runPass('contacts');
+
+  assert.deepStrictEqual(bridge.calls.map((c) => c.op), ['create', 'update']);
+  assert.strictEqual(bridge.calls[1].input.id, 'new_1', 'the duplicate card enriches the person just created');
+});
+
+test('runContactsPass: fingerprint progress is flushed DURING the pass (an interrupted pass keeps its ground)', async () => {
+  // Each bridge write is a round-trip into the app view, so a pass over hundreds of contacts runs for
+  // minutes. Advancing fingerprints only at the very END meant quitting mid-pass discarded all of it
+  // and the next launch re-diffed and re-wrote every contact from scratch.
+  const total = CONTACTS_BULK_NEW_LIMIT - 1;
+  const cards = Array.from({ length: total }, (_, i) => ({
+    key: `db#${i}`,
+    name: `Person ${i}`,
+    phones: [`+1555000${String(i).padStart(4, '0')}`],
+    emails: [],
+    hasPhoto: false,
+  }));
+  const appdb = makeFakeAppdb({ cursors: { contacts: '1700000000000' } });
+  let storedMidPass = 0;
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => cards,
+    writeContact: async () => {
+      // Observed BEFORE the final flush: the count already seen persisted at the halfway point.
+      if (appdb._fingerprints.size > storedMidPass) storedMidPass = appdb._fingerprints.size;
+      return { ok: true, id: `new_${appdb._fingerprints.size}` };
+    },
+    sources: ['contacts'],
+  });
+
+  await runner.runPass('contacts');
+
+  assert.ok(storedMidPass >= FINGERPRINT_FLUSH_BATCH, `progress persisted mid-pass (saw ${storedMidPass})`);
+  assert.ok(storedMidPass < total, 'and the observation really was mid-pass, not the final flush');
+  assert.strictEqual(appdb._fingerprints.size, total, 'every contact ends up advanced');
 });
