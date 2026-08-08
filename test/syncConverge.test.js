@@ -238,8 +238,8 @@ test('desktop converge (pull-based) POSTs its merged shared_circle_contributions
   assert.deepEqual(
     byId(receivedContributions),
     byId([
-      { id: 'vcs:desk:friendA', shared_circle_id: 'vcs', contributor_id: 'desk', name: 'Friend A', phone: null, email: null, note: null, photo_thumb: null, updated_at: 100, deleted: 0, contributor_local_person_id: null },
-      { id: 'vcs:peer:friendB', shared_circle_id: 'vcs', contributor_id: 'peer', name: 'Friend B', phone: null, email: null, note: null, photo_thumb: null, updated_at: 200, deleted: 0, contributor_local_person_id: null },
+      { id: 'vcs:desk:friendA', shared_circle_id: 'vcs', contributor_id: 'desk', name: 'Friend A', phone: null, email: null, note: null, photo_thumb: null, updated_at: 100, deleted: 0, contributor_local_person_id: null, re_added_at: null },
+      { id: 'vcs:peer:friendB', shared_circle_id: 'vcs', contributor_id: 'peer', name: 'Friend B', phone: null, email: null, note: null, photo_thumb: null, updated_at: 200, deleted: 0, contributor_local_person_id: null, re_added_at: null },
     ]),
     'the phone receives the FULL post-merge union — both its own row AND the desktop-only row it never had',
   );
