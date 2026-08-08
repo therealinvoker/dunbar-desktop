@@ -10,6 +10,7 @@
 //   - is a contact FULLY applied (→ melt it out + drop it from the rebuilt list)?
 //   - the review LIST membership = only contacts with something still to review.
 //   - which of a contact's findings are the SAME recommendation (→ one row, one accept, one reject).
+//   - whose card a contact's HEADER opens, if anyone's (→ the friend-detail drawer).
 //   - WHO a row's Accept writes to (the matched person, or the person the FIRST accept creates).
 //   - WHAT a row's Accept writes, for the rows whose label describes only the evidence.
 //   - whether a family row's (editable) relative NAME is usable, and whether it overrides the model's.
@@ -125,6 +126,28 @@
     const n = Number(extras) || 0;
     if (n <= 0) return '';
     return n === 1 ? 'and 1 more message' : `and ${n} more messages`;
+  }
+
+  // ── the card header: whose card does it open? ──────────────────────────────────────────────────
+  /** The reserved synthetic id the job stamps on an OWNER card when the user has not designated their
+   *  own contact (lib/assistantJob SELF_PROFILE_PERSON_ID / dunbar-app SELF_COLUMN_KEY). No `people`
+   *  row stands behind it, so a drawer opened on it lands on "Person not found." */
+  const SELF_SENTINEL_PERSON_ID = 'you';
+
+  /**
+   * PURE: the person a review card's HEADER opens, or null when the header is inert.
+   *
+   * A card is only a door to a person when there IS one. An unmatched contact ("New person — Accept
+   * will create") has nothing to open until its first Accept creates the person, and an owner card
+   * whose user never designated their own contact carries the display-only sentinel above rather than
+   * a real row. A DESIGNATED owner does open: the app's own "You" circle column already routes that
+   * id through `/person/[id]`, and the drawer renders the ordinary card — /profile is the settings
+   * editor, a different screen answering a different question.
+   */
+  function reviewHeaderPersonId(contact) {
+    const personId = String((contact && contact.personId) || '').trim();
+    if (!personId || personId === SELF_SENTINEL_PERSON_ID) return null;
+    return personId;
   }
 
   // ── the editable relative NAME on a family row ─────────────────────────────────────────────────
@@ -777,6 +800,8 @@
     findingGroupKey,
     groupFindings,
     describeExtraSources,
+    SELF_SENTINEL_PERSON_ID,
+    reviewHeaderPersonId,
     isPlaceholderName,
     resolveFindingName,
     resolveRelativeIdentity,

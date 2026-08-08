@@ -17,6 +17,8 @@ const {
   findingGroupKey,
   groupFindings,
   describeExtraSources,
+  SELF_SENTINEL_PERSON_ID,
+  reviewHeaderPersonId,
   isPlaceholderName,
   resolveFindingName,
   acceptCorrectedSuggestion,
@@ -166,6 +168,29 @@ test('describeExtraSources discloses the folded-in messages (and says nothing wh
   assert.equal(describeExtraSources(1), 'and 1 more message');
   assert.equal(describeExtraSources(3), 'and 3 more messages');
   assert.equal(describeExtraSources(undefined), '');
+});
+
+// ── the card header: whose card does it open? ────────────────────────────────────────────────────
+
+test('reviewHeaderPersonId opens a matched contact on the person the card is about', () => {
+  assert.equal(reviewHeaderPersonId({ handle: '+15551112222', matched: true, personId: 'p_paola' }), 'p_paola');
+});
+
+test('reviewHeaderPersonId leaves an unmatched contact inert — there is nobody to open yet', () => {
+  assert.equal(reviewHeaderPersonId({ handle: '+15551112222', matched: false, personId: null }), null);
+  assert.equal(reviewHeaderPersonId({ handle: '+15551112222' }), null);
+  assert.equal(reviewHeaderPersonId({ handle: '+15551112222', personId: '   ' }), null);
+  assert.equal(reviewHeaderPersonId(null), null);
+});
+
+test('reviewHeaderPersonId opens a DESIGNATED owner on their own person row', () => {
+  assert.equal(reviewHeaderPersonId({ handle: 'me/unknown', isOwner: true, personId: 'p_self' }), 'p_self');
+});
+
+// The display-only 'you' id has no `people` row behind it, so the drawer would read "Person not found".
+test('reviewHeaderPersonId refuses the synthetic owner sentinel', () => {
+  assert.equal(SELF_SENTINEL_PERSON_ID, 'you');
+  assert.equal(reviewHeaderPersonId({ handle: 'me/unknown', isOwner: true, personId: SELF_SENTINEL_PERSON_ID }), null);
 });
 
 // ── saying what Accept WRITES ────────────────────────────────────────────────────────────────────
