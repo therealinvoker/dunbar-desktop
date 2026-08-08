@@ -10,7 +10,11 @@ const assert = require('node:assert/strict');
 
 const {
   RAIL_MODE,
+  RAIL_UNRESOLVED,
+  RAIL_PAIRING_GRACE_MS,
   selectRailMode,
+  isRailPairingResolved,
+  settleRailPaired,
   selectRailCta,
   nextRailPreviewMode,
   shareConfirmationToast,
@@ -26,6 +30,8 @@ test('unpaired shows the QR; paired shows the Share badge', () => {
 });
 
 test('an unknown/absent paired flag falls back to the QR (scan to download)', () => {
+  // The legacy two-state helper CANNOT express "not known yet" — that conflation is why selectRailCta
+  // below takes `paired` as a tri-state instead. Locked here so nobody "fixes" this one by accident.
   assert.equal(selectRailMode(undefined), RAIL_MODE.QR);
   assert.equal(selectRailMode(null), RAIL_MODE.QR);
   assert.equal(selectRailMode(0), RAIL_MODE.QR);
@@ -79,15 +85,108 @@ test('selectRailCta: an invalid/absent previewOverride is ignored (falls back to
   assert.equal(selectRailCta({ assistantSetUp: true, paired: true, previewOverride: '' }), RAIL_MODE.SHARE);
 });
 
-test('selectRailCta: sensible defaults for undefined inputs preserve today’s UX', () => {
-  // No state at all → assistantSetUp defaults to true (existing user), paired falsy → QR.
-  assert.equal(selectRailCta(), RAIL_MODE.QR);
-  assert.equal(selectRailCta({}), RAIL_MODE.QR);
-  // assistantSetUp undefined but paired → SHARE (never bumps a configured user back to setup).
+test('selectRailCta: an unresolved assistantSetUp still lands a configured user on qr/share', () => {
+  // assistantSetUp undefined → treated as set up, so a probed-unpaired user still gets the QR and a
+  // paired one still gets the badge; only `paired` gates on being resolved.
+  assert.equal(selectRailCta({ paired: false }), RAIL_MODE.QR);
   assert.equal(selectRailCta({ paired: true }), RAIL_MODE.SHARE);
   // Explicit falsy assistantSetUp (probed as not-set-up) → SETUP.
   assert.equal(selectRailCta({ assistantSetUp: null }), RAIL_MODE.SETUP);
   assert.equal(selectRailCta({ assistantSetUp: 0 }), RAIL_MODE.SETUP);
+});
+
+// ── Unresolved pairing status (the launch flash) ────────────────────────────────────────────────────
+
+test('isRailPairingResolved: only undefined/null mean "not known yet"', () => {
+  assert.equal(isRailPairingResolved(undefined), false);
+  assert.equal(isRailPairingResolved(null), false);
+  assert.equal(isRailPairingResolved(true), true);
+  assert.equal(isRailPairingResolved(false), true);
+  assert.equal(isRailPairingResolved(0), true);
+});
+
+test('selectRailCta: unresolved pairing status renders NO invite mode (no launch flash)', () => {
+  // The bug: at boot `paired` is unknown, and treating that as "unpaired" rendered the two-step
+  // download→pair QR block with full confidence before flipping to the Share badge a few frames later.
+  // Unknown must now resolve to no mode at all so neither block is painted on a guess.
+  assert.equal(selectRailCta({ assistantSetUp: true }), RAIL_UNRESOLVED);
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: undefined }), RAIL_UNRESOLVED);
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: null }), RAIL_UNRESOLVED);
+  // No state at all is the same "nothing known yet" case.
+  assert.equal(selectRailCta(), RAIL_UNRESOLVED);
+  assert.equal(selectRailCta({}), RAIL_UNRESOLVED);
+});
+
+test('"no mode" is the ABSENCE of a mode, not a fourth one', () => {
+  // renderer.js hides every block plus the container on null; nothing downstream has to learn a new
+  // state name, and the renderable set stays exactly setup|qr|share.
+  assert.equal(RAIL_UNRESOLVED, null);
+  assert.deepEqual(Object.values(RAIL_MODE).sort(), ['qr', 'setup', 'share']);
+});
+
+test('selectRailCta: once resolved, the genuine paired/unpaired fallbacks are unchanged', () => {
+  // The point of the unknown state is that it defers the SAME decision, not that it changes it.
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: true }), RAIL_MODE.SHARE);
+  assert.equal(selectRailCta({ assistantSetUp: true, paired: false }), RAIL_MODE.QR);
+  assert.equal(selectRailCta({ assistantSetUp: false, paired: false }), RAIL_MODE.SETUP);
+});
+
+test('selectRailCta: "not set up" outranks unresolved pairing (setup needs no paired flag)', () => {
+  // Precedence rule 2 sits ABOVE the unresolved gate: 'setup' is already the right answer without
+  // consulting pairing, so a pending probe must not blank a rail we can fill correctly right now.
+  assert.equal(selectRailCta({ assistantSetUp: false }), RAIL_MODE.SETUP);
+  assert.equal(selectRailCta({ assistantSetUp: false, paired: undefined }), RAIL_MODE.SETUP);
+  assert.equal(selectRailCta({ assistantSetUp: false, paired: null }), RAIL_MODE.SETUP);
+});
+
+test('selectRailCta: previewOverride forces any mode even while pairing is unresolved', () => {
+  // The ⌃⇧P designer cycle must work from the first frame, before any probe has answered.
+  assert.equal(selectRailCta({ previewOverride: 'setup' }), RAIL_MODE.SETUP);
+  assert.equal(selectRailCta({ previewOverride: 'qr' }), RAIL_MODE.QR);
+  assert.equal(selectRailCta({ previewOverride: 'share' }), RAIL_MODE.SHARE);
+  assert.equal(selectRailCta({ paired: null, assistantSetUp: undefined, previewOverride: 'qr' }), RAIL_MODE.QR);
+  // An invalid override still falls through to the real state — which, unresolved, is no mode.
+  assert.equal(selectRailCta({ previewOverride: 'bogus' }), RAIL_UNRESOLVED);
+});
+
+// ── Failure to resolve (settleRailPaired) ───────────────────────────────────────────────────────────
+
+test('settleRailPaired: a resolved answer passes straight through, however long it took', () => {
+  assert.equal(settleRailPaired(true, 0), true);
+  assert.equal(settleRailPaired(false, 0), false);
+  assert.equal(settleRailPaired(true, RAIL_PAIRING_GRACE_MS * 10), true);
+  // Coerced to a real boolean so the selector sees a resolved value, not a truthy object.
+  assert.equal(settleRailPaired({}, 0), true);
+  assert.equal(settleRailPaired(0, 0), false);
+});
+
+test('settleRailPaired: stays unresolved inside the grace window', () => {
+  assert.equal(settleRailPaired(undefined, 0), undefined);
+  assert.equal(settleRailPaired(null, RAIL_PAIRING_GRACE_MS - 1), undefined);
+  // A garbage/missing elapsed reading must not be mistaken for an expired wait.
+  assert.equal(settleRailPaired(undefined, undefined), undefined);
+  assert.equal(settleRailPaired(undefined, NaN), undefined);
+});
+
+test('settleRailPaired: a probe that never answers settles UNPAIRED, so the rail is never stranded', () => {
+  // No LAN, a missing preload API, an unregistered handler, an IPC that hangs — after the grace window
+  // the rail gives up and shows the QR block. Unpaired is the safe guess: someone with no phone paired
+  // and no QR codes cannot onboard at all, while a paired user seeing them is only looking at the wrong
+  // thing. That's the old always-'qr' fallback, now reached deliberately instead of instantly.
+  assert.equal(settleRailPaired(undefined, RAIL_PAIRING_GRACE_MS), false);
+  assert.equal(settleRailPaired(null, RAIL_PAIRING_GRACE_MS + 5000), false);
+  assert.equal(settleRailPaired(undefined, Infinity), false);
+  // End to end through the selector: an expired wait renders the QR, not a blank rail.
+  assert.equal(
+    selectRailCta({ assistantSetUp: true, paired: settleRailPaired(undefined, RAIL_PAIRING_GRACE_MS) }),
+    RAIL_MODE.QR,
+  );
+});
+
+test('the grace window is long enough to outlast a merely slow probe', () => {
+  // main answers get-pairing-state with a directory read (milliseconds); the renderer re-polls every
+  // 2s. Two full ticks of headroom keeps a slow answer from being mistaken for a missing one.
+  assert.ok(RAIL_PAIRING_GRACE_MS >= 4000);
 });
 
 // ── Preview cycle helper (nextRailPreviewMode) ──────────────────────────────────────────────────────

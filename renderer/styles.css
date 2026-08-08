@@ -186,6 +186,29 @@ body {
   flex-direction: column;
   align-items: center;
   padding: 0 var(--space-sm);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+/* First reveal: the invite stays hidden until pairing status resolves (renderer.js renderRailInvite),
+   so it APPEARS rather than swapping out of a guess. Reserving its height would be worse than the
+   pop-in — `margin-top:auto` bottom-anchors this block, so a reserved slot sized for the tall QR pair
+   would float the short Share badge hundreds of pixels off the rail's bottom edge for the paired
+   majority. Nothing above it moves either way (it grows upward into empty rail), so all that needs
+   softening is its own arrival: renderer.js adds this class for one frame before unhiding, exactly the
+   toast enter treatment. */
+.rail-invite--entering {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-invite {
+    transition: opacity 160ms ease;
+  }
+
+  .rail-invite--entering {
+    transform: none;
+  }
 }
 
 .rail-qr {
@@ -2423,6 +2446,25 @@ body {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
+}
+
+/* A header standing for a real person opens their card. Same calm hover/focus cue as the clickable
+   review rows above (.assistant-textback-body--clickable), so all three surfaces read alike. A card
+   with nobody behind it yet never gets this class and stays plain text. */
+.assistant-contact-header--clickable {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  padding: 2px 4px;
+  margin: -2px -4px;
+}
+
+.assistant-contact-header--clickable:hover {
+  background: var(--c-surface-alt, rgba(0, 0, 0, 0.04));
+}
+
+.assistant-contact-header--clickable:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
 }
 
 /* Small rounded avatar beside the contact name: either the matched person's photo (data: URI) or an

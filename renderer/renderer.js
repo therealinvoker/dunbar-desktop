@@ -600,47 +600,79 @@ window.__dunbarShowToast = showToast;
 // capabilities (Assistant-setup gate), swap Setup ↔ QR ↔ badge, and wire each state's action.
 //
 // Inputs to the selector:
-//   - paired         : window.dunbar.getPairingState (polled ~2s), a phone paired with this Mac.
+//   - paired         : window.dunbar.getPairingState (polled ~2s), a phone paired with this Mac. Held
+//                      as a TRI-state — unknown until the first answer, so the rail shows no invite at
+//                      all rather than flashing the unpaired QR block at paired users on every launch.
 //   - assistantSetUp : fda && llm from window.dunbar.appCapabilities() (async → cached like the poll).
 //   - previewOverride: railPreviewMode, forced by the designer hook window.__dunbarRailPreview(mode).
 
 // The last (paired, assistantSetUp) we rendered, so the poll only touches the DOM when the resolved
-// mode can actually change. null until the first read so the initial paint always applies.
+// mode can actually change. null until the first read; for `paired` that null is MEANINGFUL — it's the
+// "not known yet" tri-state the selector renders as no invite at all, not as unpaired.
 let lastRailPaired = null;
 let lastRailAssistantSetUp = null;
+
+// When the renderer booted, i.e. how long the pairing probe has had to answer. Feeds settleRailPaired
+// so a probe that never answers still lands the rail somewhere instead of leaving it blank forever.
+const railPairingWaitStartedAt = Date.now();
 
 // Designer preview override: 'setup' | 'qr' | 'share' forces that state regardless of the real
 // paired/assistantSetUp values; null (the default) returns to the real state. Set via
 // window.__dunbarRailPreview(mode) — see below.
 let railPreviewMode = null;
 
-/** Compute the current rail mode from the cached inputs via the pure selector (with a safe fallback). */
+/** The grace window before an unanswered pairing probe settles to "unpaired", from the pure module (or
+ *  the same literal the hand-rolled fallback below uses, if the UMD script didn't load). */
+function railPairingGraceMs() {
+  const railBadge = window.DunbarRailBadge;
+  return railBadge && Number.isFinite(railBadge.RAIL_PAIRING_GRACE_MS)
+    ? railBadge.RAIL_PAIRING_GRACE_MS
+    : 4000;
+}
+
+/** Compute the current rail mode from the cached inputs via the pure selector (with a safe fallback).
+ *  Returns null while pairing status is still unknown — see renderRailInvite. */
 function currentRailMode() {
   const railBadge = window.DunbarRailBadge;
+  const waitedMs = Date.now() - railPairingWaitStartedAt;
   if (railBadge && typeof railBadge.selectRailCta === 'function') {
     return railBadge.selectRailCta({
-      paired: lastRailPaired,
+      // Tri-state: undefined while the probe is still out (→ no mode), a real boolean once it answers
+      // or once it has had RAIL_PAIRING_GRACE_MS to and clearly never will.
+      paired: railBadge.settleRailPaired(lastRailPaired, waitedMs),
       // undefined (not yet probed) → selector defaults to "set up" so an existing user lands on qr/share.
       assistantSetUp: lastRailAssistantSetUp === null ? undefined : lastRailAssistantSetUp,
       previewOverride: railPreviewMode,
     });
   }
-  // Minimal fallback if the UMD module didn't load: honor an override, else old two-state behavior.
+  // Minimal fallback if the UMD module didn't load: honor an override, else the same precedence by hand.
   if (railPreviewMode === 'setup' || railPreviewMode === 'qr' || railPreviewMode === 'share') {
     return railPreviewMode;
   }
   if (lastRailAssistantSetUp === false) return 'setup';
+  if (lastRailPaired === null) return waitedMs >= railPairingGraceMs() ? 'qr' : null;
   return lastRailPaired ? 'share' : 'qr';
 }
 
-/** Show exactly the child matching the resolved mode ('setup'|'qr'|'share'); hide the rest, reveal container. */
+/** Show exactly the child matching the resolved mode ('setup'|'qr'|'share') and hide the rest. A null
+ *  mode means pairing status hasn't resolved: hide the whole invite rather than guess at one, and fade
+ *  it in (like a toast) on the reveal, since `margin-top:auto` means it grows upward into empty rail
+ *  space and moves nothing above it. */
 function renderRailInvite() {
   if (!els.railInvite) return;
   const mode = currentRailMode();
+  if (mode === null) {
+    els.railInvite.hidden = true;
+    return;
+  }
+  const revealing = els.railInvite.hidden;
+  if (revealing) els.railInvite.classList.add('rail-invite--entering');
   if (els.railSetup) els.railSetup.hidden = mode !== 'setup';
   if (els.railQr) els.railQr.hidden = mode !== 'qr';
   if (els.railShare) els.railShare.hidden = mode !== 'share';
   els.railInvite.hidden = false;
+  // Next frame: drop the entering class so the CSS transition runs from its start state.
+  if (revealing) requestAnimationFrame(() => els.railInvite.classList.remove('rail-invite--entering'));
 }
 
 /**
@@ -766,12 +798,14 @@ function initRailInvite() {
     });
   }
 
-  // Paint immediately (before the first pairing/capability probe resolves) so the rail is never blank;
-  // with no cached inputs yet the selector defaults to the QR (an existing user's qr/share baseline).
-  // Then reconcile to the real state and keep it in step on a light cadence.
+  // Hold the invite back until the pairing probe answers — it takes milliseconds, and painting a guess
+  // first is what flashed the QR block past paired users. Then reconcile and keep it in step on a light
+  // cadence. The one-shot timer covers the probe never answering at all: settleRailPaired settles on
+  // the unpaired invite at the grace deadline, and this makes sure we repaint the moment it does.
   renderRailInvite();
   refreshRailPairing();
   setInterval(refreshRailPairing, 2000);
+  setTimeout(renderRailInvite, railPairingGraceMs());
 }
 
 /**
@@ -3588,22 +3622,19 @@ function assistantContactLabel(contact) {
 }
 
 /**
- * Build one contact review card (matched person, or a raw handle the first Accept turns into a new
- * person). Every finding row offers exactly two options — Accept and Reject — and each acts on that
- * row alone: there is no card-level apply and nothing to tick first. When `live` (the scan is still
- * streaming), the card is a read-only preview with no row controls at all, because the job only
- * accepts writes from the terminal 'ready' state.
+ * Build a review card's header: avatar, name, and the Matched/You badge.
+ *
+ * When the card stands for a real person the WHOLE header is an "open their card" target — the same
+ * friend-detail drawer the Recently-updated rows and the suggested-update rows open, wired the same
+ * way (openPersonCardFromReview, click + Enter/Space, a named button role). A card with nobody behind
+ * it yet (an unmatched handle, an owner with no designated contact) gets none of that: no pointer, no
+ * focus stop, no announced action. See DunbarAssistantReview.reviewHeaderPersonId.
+ *
+ * The listener lives on the header rather than the card on purpose. Every interactive control on a
+ * review card — the Accept/Reject buttons, the new-person name field, the relationship dropdown, the
+ * friend picker — is a SIBLING of the header, so none of them can bubble a click into this target.
  */
-function buildAssistantContactCard(contact, { live = false } = {}) {
-  const card = document.createElement('div');
-  card.className = 'assistant-contact';
-  // Group the contact's findings + controls under an accessible name so assistive tech announces
-  // whose findings these are when entering the card.
-  const owner = isOwnerContact(contact);
-  const contactLabel = assistantContactLabel(contact);
-  card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', `Findings for ${contactLabel}`);
-
+function buildAssistantContactHeader(contact, contactLabel, owner) {
   const header = document.createElement('div');
   header.className = 'assistant-contact-header';
   // Avatar beside the name. A matched person (or the owner's self-contact) with a stored photo (resolved
@@ -3622,7 +3653,45 @@ function buildAssistantContactCard(contact, { live = false } = {}) {
   } else if (contact.matched) {
     header.append(badge('Matched', 'ok'));
   }
-  card.append(header);
+
+  const RA = window.DunbarAssistantReview;
+  const personId = RA && typeof RA.reviewHeaderPersonId === 'function'
+    ? RA.reviewHeaderPersonId(contact)
+    : null;
+  if (personId) {
+    header.classList.add('assistant-contact-header--clickable');
+    header.setAttribute('role', 'button');
+    header.setAttribute('tabindex', '0');
+    header.setAttribute('aria-label', owner ? 'Open your card' : `Open ${contactLabel}’s card`);
+    header.addEventListener('click', () => openPersonCardFromReview(personId));
+    header.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openPersonCardFromReview(personId);
+      }
+    });
+  }
+  return header;
+}
+
+/**
+ * Build one contact review card (matched person, or a raw handle the first Accept turns into a new
+ * person). Every finding row offers exactly two options — Accept and Reject — and each acts on that
+ * row alone: there is no card-level apply and nothing to tick first. When `live` (the scan is still
+ * streaming), the card is a read-only preview with no row controls at all, because the job only
+ * accepts writes from the terminal 'ready' state.
+ */
+function buildAssistantContactCard(contact, { live = false } = {}) {
+  const card = document.createElement('div');
+  card.className = 'assistant-contact';
+  // Group the contact's findings + controls under an accessible name so assistive tech announces
+  // whose findings these are when entering the card.
+  const owner = isOwnerContact(contact);
+  const contactLabel = assistantContactLabel(contact);
+  card.setAttribute('role', 'group');
+  card.setAttribute('aria-label', `Findings for ${contactLabel}`);
+
+  card.append(buildAssistantContactHeader(contact, contactLabel, owner));
 
   // WHO this card's accepts write to. Shared by every row and adopted ONCE — an unmatched contact's
   // first Accept creates the person and hands the id back here, so the second Accept fills that person
