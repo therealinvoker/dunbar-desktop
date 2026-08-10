@@ -1,7 +1,7 @@
 {
   "name": "dunbar-desktop",
   "productName": "Dunbar",
-  "version": "1.4.14",
+  "version": "1.4.15",
   "description": "Electron GUI for the Dunbar Messages Helper: pick local message sources (iMessage, WhatsApp), merge per-person frequency, and hand off to the phone via an in-window LAN QR. Reuses the dunbar-helper modules (no forked logic).",
   "license": "MIT",
   "private": true,

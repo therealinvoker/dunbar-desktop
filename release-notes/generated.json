@@ -1,6 +1,6 @@
 {
-  "version": "1.4.14",
-  "date": "2026-08-06",
+  "version": "1.4.15",
+  "date": "2026-08-10",
   "platforms": [
     "iphone",
     "desktop"
@@ -8,85 +8,67 @@
   "highlights": [
     {
       "type": "new",
-      "text": "Your \"You\" card is now pinned to the top of the Inner circle"
+      "text": "Link your household — connect a spouse and children to a friend's card",
+      "platform": "iphone"
     },
     {
       "type": "new",
-      "text": "Send photos and videos in Messages — from a single friend or a whole circle (audio files are supported too, with iOS-only delivery)"
+      "text": "Capture birthdays straight from your calendar, and set a friend's birthday with a new date picker",
+      "platform": "iphone"
     },
     {
       "type": "new",
-      "text": "Choose a default messaging app, with a per-friend override"
+      "text": "The Today card's circle picker now includes your shared circles",
+      "platform": "iphone"
     },
     {
       "type": "new",
-      "text": "Sort circle members from a dropdown, including a new \"Has photo\" option"
+      "text": "Anyone in a shared circle can now remove a contact a fellow member added",
+      "platform": "iphone"
     },
     {
       "type": "new",
-      "text": "Merge duplicate contacts in bulk with multi-select"
+      "text": "In the Assistant, open a friend's card right from a review's header",
+      "platform": "desktop"
     },
     {
       "type": "new",
-      "text": "Leave a shared circle right from a friend's details, with a clearer circle picker"
-    },
-    {
-      "type": "new",
-      "text": "Shared circles now auto-join across your paired devices"
-    },
-    {
-      "type": "new",
-      "text": "Retry or re-pair directly from a \"couldn't reach your Mac\" sync notice"
-    },
-    {
-      "type": "new",
-      "text": "On desktop, scan the App Store QR to get Dunbar on your phone — it turns into a \"Share Dunbar\" badge once paired",
+      "text": "Review Assistant suggestions one at a time — accept or reject each change on its own",
       "platform": "desktop"
     },
     {
       "type": "improved",
-      "text": "Faster syncing — unchanged syncs skip the large download, and the app stays responsive while it syncs"
+      "text": "Smarter syncing — your phone skips the long full-sync when your Mac isn't reachable and backs off until it is, so it stops spinning on a sync that can't finish",
+      "platform": "iphone"
     },
     {
       "type": "improved",
-      "text": "The Today carousel loads upcoming cards earlier"
+      "text": "Taller, higher-contrast navigation chevrons on the circles board and the Today deck",
+      "platform": "iphone"
     },
     {
-      "type": "fixed",
-      "text": "Contact photos show reliably across the board, Messages search, and your profile avatar — including after a sync"
-    },
-    {
-      "type": "fixed",
-      "text": "The desktop app now follows your system light/dark appearance",
+      "type": "improved",
+      "text": "The Assistant's review queue now recovers on its own if it gets interrupted",
       "platform": "desktop"
     },
     {
       "type": "fixed",
-      "text": "Global search stays visible after you open a tab over a panel"
+      "text": "Shared-circle changes you make offline are queued and retried, so your adds and removals reliably reach everyone",
+      "platform": "iphone"
     },
     {
       "type": "fixed",
-      "text": "Renamed \"Recently removed\" to \"Recently deleted,\" and merged contacts no longer show up there"
+      "text": "The Assistant no longer fills in a family relationship from a name unless the wording clearly supports it",
+      "platform": "desktop"
     },
     {
       "type": "fixed",
-      "text": "Your last-viewed circle is restored after a restart, on both phone and desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "Shared-circle reliability: contributions are preserved across syncs, deleted circles no longer reappear, and pooled members show up in the ring and board"
-    },
-    {
-      "type": "fixed",
-      "text": "Where map reads better in light mode, and location names resolve correctly on desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "Birthdays in Today now respect each circle's birthday setting"
+      "text": "The left rail no longer flashes a QR code before your pairing status has loaded",
+      "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.4.14",
-  "notesText": "New\n• Your \"You\" card is now pinned to the top of the Inner circle\n• Send photos and videos in Messages — from a single friend or a whole circle (audio files are supported too, with iOS-only delivery)\n• Choose a default messaging app, with a per-friend override\n• Sort circle members from a dropdown, including a new \"Has photo\" option\n• Merge duplicate contacts in bulk with multi-select\n• Leave a shared circle right from a friend's details, with a clearer circle picker\n\n…and more. See what's new at https://thedunbar.app/releases#1.4.14",
+  "url": "https://thedunbar.app/releases#1.4.15",
+  "notesText": "New\n• Link your household — connect a spouse and children to a friend's card\n• Capture birthdays straight from your calendar, and set a friend's birthday with a new date picker\n• The Today card's circle picker now includes your shared circles\n• Anyone in a shared circle can now remove a contact a fellow member added\n• In the Assistant, open a friend's card right from a review's header\n• Review Assistant suggestions one at a time — accept or reject each change on its own\n\n…and more. See what's new at https://thedunbar.app/releases#1.4.15",
   "source": "curated",
-  "generatedAt": "2026-08-06T16:25:09.714Z"
+  "generatedAt": "2026-08-10T14:50:31.638Z"
 }
