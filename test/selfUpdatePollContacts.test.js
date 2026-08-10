@@ -32,10 +32,12 @@ const {
   buildHandleIndex,
   contactSuppressionKeys,
   isContactSuppressed,
+  resolveWhatsAppFallbackForRecord,
   createPollRunner,
   CONTACTS_BULK_NEW_LIMIT,
   FINGERPRINT_FLUSH_BATCH,
 } = require('../lib/selfUpdatePoll');
+const { phoneMatchKey } = require('dunbar-app/src/utils');
 
 // ── fingerprint ─────────────────────────────────────────────────────────────────────────────────
 
@@ -715,6 +717,164 @@ test('photo sub-pass: a FAILED photo write does NOT advance the sidecar (retries
   assert.strictEqual(photo.calls.length, 1, 'the write was attempted');
   assert.strictEqual(res.photosApplied, 0);
   assert.strictEqual(appdb._fingerprints.get('db#1#photo'), 'b:OLD', 'sidecar NOT advanced on failure');
+});
+
+// ── WhatsApp FALLBACK avatars (photoless AddressBook card → WhatsApp thumbnail) ────────────────────
+
+test('normalizeContactRecord: a WhatsApp fallback fills photoKey/photoSource ONLY when the card has no AddressBook photo', () => {
+  // Card WITH an AddressBook likeness: the fallback is ignored entirely (AddressBook always wins).
+  const withAb = normalizeContactRecord(
+    { contactKey: 'db#1', name: 'Ada', phones: ['+15551234567'], emails: [], photoBlob: Buffer.from([1, 2, 3]) },
+    { photoKey: 'b:ab', fallbackPhoto: { source: '/wa/x.thumb', key: 'f:wa' } },
+  );
+  assert.strictEqual(withAb.hasPhoto, true);
+  assert.strictEqual(withAb.photoKey, 'b:ab', 'AddressBook photo wins');
+  assert.strictEqual(withAb.photoIsWhatsAppFallback, false);
+
+  // Card WITHOUT an AddressBook likeness: the WhatsApp fallback fills the sidecar photo fields, but
+  // hasPhoto stays FALSE so the main name/phone/email fingerprint never churns.
+  const noAb = normalizeContactRecord(
+    { contactKey: 'db#2', name: 'Bo', phones: ['+15550009999'], emails: [], photoBlob: null },
+    { photoKey: '', fallbackPhoto: { source: '/wa/y.thumb', key: 'f:wa2' } },
+  );
+  assert.strictEqual(noAb.hasPhoto, false, 'fallback never flips the main photo-presence (no fingerprint churn)');
+  assert.strictEqual(noAb.photoKey, 'f:wa2');
+  assert.strictEqual(noAb.photoSource, '/wa/y.thumb');
+  assert.strictEqual(noAb.photoIsWhatsAppFallback, true);
+
+  // No AddressBook photo AND no fallback → the untouched photoless shape.
+  const none = normalizeContactRecord({ contactKey: 'db#3', name: 'C', phones: [], emails: [], photoBlob: null }, {});
+  assert.strictEqual(none.hasPhoto, false);
+  assert.strictEqual(none.photoKey, '');
+  assert.strictEqual(none.photoSource, null);
+  assert.strictEqual(none.photoIsWhatsAppFallback, false);
+});
+
+test('photo sub-pass: a WhatsApp FALLBACK avatar IS applied to a matched friend who has NO photo (self-heal)', async () => {
+  // An existing photoless WhatsApp contact: the sidecar was seeded '' long ago (card had no likeness),
+  // and now a WhatsApp thumbnail resolves for it. The '' → 'f:wa' transition forwards the fallback.
+  const waAda = {
+    key: 'db#1', name: 'Ada', phones: ['+15551234567'], emails: [],
+    hasPhoto: false, photoKey: 'f:wa', photoSource: '/wa/x.thumb', photoIsWhatsAppFallback: true,
+  };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: { 'db#1': contactFingerprint(waAda), 'db#1#photo': '' },
+    contacts: [{ personId: 'pAda', values: ['+15551234567'] }], // a friend with NO stored photo
+  });
+  const photo = makeMockPhotoBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [waAda],
+    writeContact: makeMockBridge().writeContact,
+    encodePhoto: photo.encodePhoto,
+    writeContactPhoto: photo.writeContactPhoto,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(photo.calls.length, 1, 'the WhatsApp fallback is forwarded once');
+  assert.strictEqual(photo.calls[0].personId, 'pAda');
+  assert.strictEqual(photo.calls[0].photo, 'data:image/jpeg;base64,ENC(f:wa)');
+  assert.strictEqual(res.photosApplied, 1);
+  assert.strictEqual(appdb._fingerprints.get('db#1#photo'), 'f:wa', 'sidecar advanced after the write');
+});
+
+test('photo sub-pass: a WhatsApp FALLBACK is NEVER written over a friend who already has a photo (no-clobber)', async () => {
+  const waAda = {
+    key: 'db#1', name: 'Ada', phones: ['+15551234567'], emails: [],
+    hasPhoto: false, photoKey: 'f:wa', photoSource: '/wa/x.thumb', photoIsWhatsAppFallback: true,
+  };
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: { 'db#1': contactFingerprint(waAda), 'db#1#photo': '' },
+    // The friend ALREADY has a renderable avatar (photoUri present) — the fallback must not overwrite it.
+    contacts: [{ personId: 'pAda', values: ['+15551234567'], photoUri: 'data:image/jpeg;base64,EXISTING' }],
+  });
+  const photo = makeMockPhotoBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [waAda],
+    writeContact: makeMockBridge().writeContact,
+    encodePhoto: photo.encodePhoto,
+    writeContactPhoto: photo.writeContactPhoto,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(photo.calls.length, 0, 'the existing photo is never overwritten by a fallback');
+  assert.strictEqual(res.photosApplied, 0);
+  assert.strictEqual(
+    appdb._fingerprints.get('db#1#photo'),
+    'f:wa',
+    'the sidecar still advances so the fallback is not reconsidered every pass',
+  );
+});
+
+test('resolveWhatsAppFallbackForRecord is keyed PURELY by phone — it does not consult any source field', () => {
+  // David Noh is a plain macOS AddressBook card (source becomes `contacts`, in_contacts=1), NOT a
+  // WhatsApp-source row. The reader must still resolve his WhatsApp thumbnail purely because his phone
+  // matches the WhatsApp photo index — there is no `source` on the record and no source gate.
+  const waIndex = new Map([[phoneMatchKey('+85292836024'), '/wa/Media/Profile/254322327732310-1.thumb']]);
+
+  const davidCard = { contactKey: '/AddressBook#42', name: 'David Noh', phones: new Set(['+85292836024']), emails: new Set() };
+  assert.strictEqual(
+    resolveWhatsAppFallbackForRecord(davidCard, waIndex),
+    '/wa/Media/Profile/254322327732310-1.thumb',
+    'a contacts-source card resolves its WhatsApp thumb by phone',
+  );
+
+  // A different phone that is NOT in the index → no fallback (regardless of any "source").
+  const stranger = { contactKey: '/AddressBook#43', name: 'Nobody WA', phones: ['+15550001111'], emails: [] };
+  assert.strictEqual(resolveWhatsAppFallbackForRecord(stranger, waIndex), null);
+});
+
+test('photo sub-pass: a CONTACTS-source photoless card (David Noh) gets the WhatsApp fallback by PHONE', async () => {
+  // Build David's record exactly as makeContactsReader would: a photoless AddressBook card whose phone
+  // resolves in the WhatsApp path index. `resolveWhatsAppFallbackForRecord` + `normalizeContactRecord`
+  // are the real reader helpers, so this proves the fallback is source-agnostic end-to-end.
+  const waIndex = new Map([[phoneMatchKey('+85292836024'), '/wa/Media/Profile/254322327732310-1.thumb']]);
+  const davidCard = {
+    contactKey: '/AddressBook#42',
+    name: 'David Noh',
+    phones: new Set(['+85292836024']),
+    emails: new Set(),
+    photoBlob: null, // no AddressBook likeness
+  };
+  const file = resolveWhatsAppFallbackForRecord(davidCard, waIndex);
+  const david = normalizeContactRecord(davidCard, { photoKey: '', fallbackPhoto: { source: file, key: 'f:david' } });
+
+  assert.strictEqual(david.photoIsWhatsAppFallback, true, 'a contacts card can carry a WhatsApp fallback');
+  assert.strictEqual(david.hasPhoto, false, 'hasPhoto stays AddressBook-only (no fingerprint churn)');
+  assert.strictEqual(david.photoSource, '/wa/Media/Profile/254322327732310-1.thumb');
+
+  const appdb = makeFakeAppdb({
+    cursors: { contacts: '1700000000000' },
+    fingerprints: { '/AddressBook#42': contactFingerprint(david), '/AddressBook#42#photo': '' },
+    contacts: [{ personId: 'pDavid', values: ['+85292836024'] }], // a photoless friend matched by phone
+  });
+  const photo = makeMockPhotoBridge();
+  const runner = createPollRunner({
+    appdb,
+    runExclusive,
+    readContacts: () => [david],
+    writeContact: makeMockBridge().writeContact,
+    encodePhoto: photo.encodePhoto,
+    writeContactPhoto: photo.writeContactPhoto,
+    sources: ['contacts'],
+  });
+
+  const res = await runner.runPass('contacts');
+
+  assert.strictEqual(photo.calls.length, 1, 'David gets a WhatsApp face even though his card is source=contacts');
+  assert.strictEqual(photo.calls[0].personId, 'pDavid');
+  assert.strictEqual(photo.calls[0].photo, 'data:image/jpeg;base64,ENC(f:david)');
+  assert.strictEqual(res.photosApplied, 1);
+  assert.strictEqual(appdb._fingerprints.get('/AddressBook#42#photo'), 'f:david');
 });
 
 // ── non-Latin names: nameMatchKey folds them to '' so they could never dedupe ──────────────────────
