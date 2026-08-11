@@ -99,6 +99,7 @@ const assistantJob = require('./lib/assistantJob');
 const personSearch = require('./lib/personSearch');
 const messages = require('./lib/messages');
 const messagesSend = require('./lib/messagesSend');
+const whatsappSend = require('./lib/whatsappSend');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
@@ -557,6 +558,28 @@ function themeBg() {
  */
 async function openFullDiskAccessPane() {
   for (const url of [FDA_SETTINGS_URL, FDA_SETTINGS_FALLBACK_URL]) {
+    try {
+      await shell.openExternal(url);
+      return url;
+    } catch {
+      // Try the next (broader) URL.
+    }
+  }
+  return null;
+}
+
+/**
+ * Deep-link to System Settings ▸ Privacy & Security ▸ Accessibility so the user can grant Dunbar the
+ * assistive-access needed to auto-SEND WhatsApp (the `keystroke return`). Like FDA, macOS can't pop the
+ * grant modal itself, so this pane is the max achievable. Tries the specific Accessibility anchor first,
+ * then falls back to the Privacy & Security root. Mirrors {@link openFullDiskAccessPane}.
+ * @returns {Promise<string | null>} the URL that opened, or null if both failed.
+ */
+async function openAccessibilityPane() {
+  for (const url of [
+    whatsappSend.ACCESSIBILITY_SETTINGS_URL,
+    whatsappSend.ACCESSIBILITY_SETTINGS_FALLBACK_URL,
+  ]) {
     try {
       await shell.openExternal(url);
       return url;
@@ -3772,6 +3795,37 @@ ipcMain.handle('messages-send', async (_event, params = {}) => {
   } finally {
     if (tempPath) messagesSend.cleanupTempAttachment(tempPath);
   }
+});
+
+// "Aggressive prefill" WhatsApp auto-SEND. The renderer's app-view calls this via
+// `window.__dunbarWhatsappSend({ phone, body })` (installed in preload-app.js) to open the
+// `whatsapp://send` deep link (the draft lands in the composer) and then press Return via macOS System
+// Events so the message actually SENDS — unlike today's prefill-only hand-off where the user taps send.
+// Async (ipcRenderer.invoke, NOT sendSync) so the AppleScript round-trip — which, on its FIRST run,
+// may surface the one-time Accessibility prompt — can never block the sql.js IPC channel. Driving
+// keystrokes needs the Accessibility (assistive access) grant; the helper PROBES it first and, when it's
+// absent, degrades to a plain prefill so a draft always lands and the caller falls back to "user taps
+// send". The phone is stripped to digits and the deep link is passed as argv (never interpolated), so
+// the phone/body can't inject AppleScript. Always resolves (never throws) with a structured result:
+// { ok:true, status:'sent' } | { ok:true, status:'prefilled-only', reason, needsAccessibilityPermission? }
+// | { ok:false, status:'failed', code, error }. See lib/whatsappSend.js.
+ipcMain.handle('whatsapp-send', async (_event, params = {}) => {
+  const phone = typeof params.phone === 'string' ? params.phone : '';
+  const body = typeof params.body === 'string' ? params.body : '';
+  try {
+    return await whatsappSend.sendWhatsApp({ phone, body });
+  } catch (err) {
+    return { ok: false, status: 'failed', code: 'failed', error: err && err.message ? err.message : String(err) };
+  }
+});
+
+// Surface the one-time "grant Accessibility" guidance + open the Accessibility settings pane. The
+// app-view calls this via `window.__dunbarWhatsappOpenAccessibility()` after a `whatsapp-send` came back
+// `needsAccessibilityPermission`, so the user can enable Dunbar under Privacy & Security ▸ Accessibility
+// and get real auto-send next time. Always resolves (never throws) with { opened, url|null, guidance }.
+ipcMain.handle('whatsapp-open-accessibility', async () => {
+  const url = await openAccessibilityPane();
+  return { opened: Boolean(url), url, guidance: whatsappSend.ACCESSIBILITY_GUIDANCE };
 });
 
 // Shared-circle relay fetch, run in MAIN (plain Node, system trust store) on behalf of the embedded

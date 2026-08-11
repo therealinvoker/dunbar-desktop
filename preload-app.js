@@ -150,6 +150,38 @@ globalThis.__dunbarMessagesSend = function messagesSend(params) {
 // so the app keeps the attach control hidden rather than faking a capability that would drop the file.
 globalThis.__dunbarMessagesCanAttach = true;
 
+// ── WhatsApp "aggressive prefill" auto-SEND bridge ─────────────────────────────────────────────────
+// Today the app can only PREFILL WhatsApp (open `whatsapp://send?phone=…&text=…`; the user taps send).
+// This bridge does "Option 1 aggressive prefill": main opens that SAME deep link (the draft lands in the
+// composer) and then presses Return via macOS System Events so the message actually SENDS. Async
+// (ipcRenderer.invoke, NOT sendSync) so the AppleScript round-trip — which, on its FIRST run, may surface
+// the one-time Accessibility prompt — can never block the sql.js IPC channel. Driving keystrokes needs
+// the Accessibility grant; when it's absent main degrades to a plain prefill so a draft always lands and
+// the app falls back to "user taps send". Main always resolves (never rejects) with a structured result:
+// { ok:true, status:'sent' } | { ok:true, status:'prefilled-only', reason, needsAccessibilityPermission? }
+// | { ok:false, status:'failed', code, error }. Absent off-desktop so an app-side wrapper can degrade to
+// the existing prefill hand-off.
+globalThis.__dunbarWhatsappSend = function whatsappSend(params) {
+  const { phone, body } = params || {};
+  try {
+    return ipcRenderer.invoke('whatsapp-send', { phone, body });
+  } catch (err) {
+    return Promise.resolve({ ok: false, status: 'failed', code: 'failed', error: String(err) });
+  }
+};
+
+// Companion to the WhatsApp send bridge: open System Settings ▸ Privacy & Security ▸ Accessibility and
+// return the one-time grant guidance. The app calls this after a send came back
+// `needsAccessibilityPermission:true`, so the user can enable Dunbar and get real auto-send next time.
+// Always resolves (never rejects) with { opened, url|null, guidance }.
+globalThis.__dunbarWhatsappOpenAccessibility = function whatsappOpenAccessibility() {
+  try {
+    return ipcRenderer.invoke('whatsapp-open-accessibility');
+  } catch (err) {
+    return Promise.resolve({ opened: false, url: null, guidance: '', error: String(err) });
+  }
+};
+
 // ── Shared-circle relay fetch bridge ─────────────────────────────────────────────────────────────
 // The app's shared-circle relay client (dunbar-app/src/lib/shared-circles/relay-client.ts) makes
 // HTTPS calls to the relay (thedunbar.app) to create circles + mint invites. Inside this <webview>
