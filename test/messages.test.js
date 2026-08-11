@@ -348,6 +348,106 @@ test('getThread surfaces a driver (wrong-ABI) error as available:false with driv
   assert.ok(result.driverError && result.driverError.includes('NODE_MODULE_VERSION'));
 });
 
+// --- getRecentDirections (bounded latest-message direction for the Today unified inbox) ---
+
+test('getRecentDirections returns each person latest-message direction from injected DBs', () => {
+  const result = messages.getRecentDirections({
+    personIds: ['p1'],
+    contacts: CONTACTS,
+    db: makeThreadChatDb(),
+    waDb: makeThreadWaDb(),
+    whatsappAvailable: true,
+  });
+
+  assert.equal(result.available, true);
+  assert.equal(result.directions.length, 1);
+  const [dir] = result.directions;
+  assert.equal(dir.personId, 'p1');
+  // Newest across the merged timeline is the user's own "sure!" (messages@1250) → isFromMe true.
+  assert.equal(dir.isFromMe, true);
+  assert.ok(Number.isFinite(dir.lastMessageAt) && dir.lastMessageAt > 0);
+});
+
+test('getRecentDirections marks a person unread when their newest message is inbound', () => {
+  // A chat.db whose only message for the person is inbound (is_from_me 0).
+  const inboundDb = {
+    prepare(sql) {
+      return {
+        all() {
+          if (sql.includes('chat_message_join')) {
+            const limit = sql.match(/LIMIT\s+(\d+)/);
+            let rows = [
+              { chat_id: 100, rowid: 30, text: 'you around?', attributed_body: null, handle_id: 1, is_from_me: 0, mac_seconds: 2000 },
+            ];
+            if (limit) rows = rows.slice(0, Number(limit[1]));
+            return rows;
+          }
+          if (sql.includes('chat_handle_join')) return [{ chat_id: 100, handle_id: 1 }];
+          if (sql.includes('FROM handle')) return [{ rowid: 1, handle: '+16045551234' }];
+          return [];
+        },
+      };
+    },
+  };
+
+  const result = messages.getRecentDirections({
+    personIds: ['p1'],
+    contacts: CONTACTS,
+    db: inboundDb,
+    whatsappAvailable: false,
+  });
+
+  assert.equal(result.available, true);
+  assert.deepEqual(
+    result.directions.map((d) => [d.personId, d.isFromMe]),
+    [['p1', false]],
+  );
+});
+
+test('getRecentDirections omits people with no readable thread', () => {
+  const result = messages.getRecentDirections({
+    personIds: ['p1', 'ghost'],
+    contacts: CONTACTS, // 'ghost' isn't a contact → no handles → no thread → omitted
+    db: makeThreadChatDb(),
+    whatsappAvailable: false,
+  });
+
+  assert.deepEqual(result.directions.map((d) => d.personId), ['p1']);
+});
+
+test('getRecentDirections short-circuits (available, no DB touch) for empty personIds', () => {
+  const neverCalled = {
+    prepare() {
+      throw new Error('DB should not be queried');
+    },
+  };
+
+  assert.deepEqual(messages.getRecentDirections({ personIds: [], contacts: CONTACTS, db: neverCalled }), {
+    available: true,
+    directions: [],
+  });
+});
+
+test('getRecentDirections surfaces a driver (wrong-ABI) error as available:false with driverError', () => {
+  const abiError = {
+    prepare() {
+      const err = new Error('The module was compiled against a different Node.js version using NODE_MODULE_VERSION 148');
+      err.code = 'ERR_DLOPEN_FAILED';
+      throw err;
+    },
+  };
+
+  const result = messages.getRecentDirections({
+    personIds: ['p1'],
+    contacts: CONTACTS,
+    db: abiError,
+    whatsappAvailable: false,
+  });
+
+  assert.equal(result.available, false);
+  assert.ok(result.driverError && result.driverError.includes('NODE_MODULE_VERSION'));
+});
+
 test('search surfaces a driver (wrong-ABI) error as available:false with driverError', () => {
   const abiError = {
     prepare() {

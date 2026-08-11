@@ -3761,6 +3761,20 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
   });
 });
 
+// Latest-message DIRECTION for a BOUNDED set of people — the Today unified inbox uses it to lead with
+// "unread" (they messaged last) conversations. The renderer calls this via
+// `window.__dunbarMessages.recentDirections({ personIds })` with only its recency-windowed, capped
+// candidate set (never all threads). Full-Disk-Access-gated exactly like the search/thread handlers:
+// with no FDA we return `available:false` (no chat.db read attempted) so the app degrades to
+// "direction unknown" (no unread tier). Reuses the same app-DB contact scope + combined-thread reader.
+ipcMain.handle('messages-recent-directions', async (_event, params = {}) => {
+  const fda = probeFullDiskAccess();
+  if (!fda.granted) return { available: false, directions: [], needsFullDiskAccess: true };
+  const contacts = appdb.listContactsForSearch();
+  const personIds = Array.isArray(params.personIds) ? params.personIds : [];
+  return messages.getRecentDirections({ personIds, contacts });
+});
+
 // TRUE background SEND through macOS Messages for (a) the Info Assistant's "Request updated
 // information" flow and (b) the single-friend "Messages" compose sending a photo/video. The renderer's
 // app-view calls this via `window.__dunbarMessagesSend({ handle, body, attachment })` (installed in

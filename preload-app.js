@@ -121,6 +121,16 @@ globalThis.__dunbarMessages = {
       return Promise.resolve({ available: false, items: [], error: String(err) });
     }
   },
+  // Latest-message DIRECTION for a bounded set of people (`{ personIds }`), so the Today unified inbox
+  // can lead with "unread" (they messaged last) conversations. Always resolves (never rejects) so the
+  // UI degrades gracefully; main gates it on Full Disk Access and scopes to the user's own contacts.
+  recentDirections(params) {
+    try {
+      return ipcRenderer.invoke('messages-recent-directions', params || {});
+    } catch (err) {
+      return Promise.resolve({ available: false, directions: [], error: String(err) });
+    }
+  },
 };
 
 // ── Messages background-SEND bridge (Info Assistant + single-friend photo/video compose) ───────────
