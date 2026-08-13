@@ -194,6 +194,45 @@ test('extractInfoAnswers (grounding): drops a fabricated model address NOT prese
   assert.strictEqual(mismatched.dropped.mailing_address, 'not-grounded');
 });
 
+test('extractInfoAnswers (repro): a bare "2" reply is NOT accepted as a mailing address', () => {
+  // The live bug: a still-pending mailing_address request was "answered" by matching an UNRELATED
+  // inbound reply — "2" (the friend answering "one burner or two?" in a different thread) — by
+  // handle+recency, and the model echoed "2" as the address. Grounding passed ("2" is a token of the
+  // reply), so a nonsense "Mailing address → 2" suggested update surfaced. It must now be dropped.
+  const { answers, dropped } = extractInfoAnswers('2', ['mailing_address'], { mailing_address: '2' });
+
+  assert.ok(!('mailing_address' in answers));
+  assert.strictEqual(dropped.mailing_address, 'invalid-format');
+});
+
+test('extractInfoAnswers: a numeric/short model "address" is rejected even when grounded', () => {
+  // Bare numbers a chatty reply happens to contain (a ZIP-looking run, "2 things", a house number with
+  // no street) are not mailing addresses on their own — the model must return an address-shaped value.
+  const bareZip = extractInfoAnswers('Hey yo. 2 things...', ['mailing_address'], { mailing_address: '2' });
+  const numericRun = extractInfoAnswers('it was 90210 people', ['mailing_address'], { mailing_address: '90210' });
+
+  assert.ok(!('mailing_address' in bareZip.answers));
+  assert.strictEqual(bareZip.dropped.mailing_address, 'invalid-format');
+  assert.ok(!('mailing_address' in numericRun.answers));
+  assert.strictEqual(numericRun.dropped.mailing_address, 'invalid-format');
+});
+
+test('isPlausibleAddress: rejects junk, accepts genuine addresses (numbered, bare-postal, city-only)', () => {
+  const { isPlausibleAddress } = require('../lib/infoAnswerExtract');
+
+  // Junk — the shapes the grounding gate alone let through.
+  assert.strictEqual(isPlausibleAddress('2'), false);
+  assert.strictEqual(isPlausibleAddress('12345'), false);
+  assert.strictEqual(isPlausibleAddress(''), false);
+  assert.strictEqual(isPlausibleAddress('no'), false);
+
+  // Genuine addresses across shapes/countries — every one must pass.
+  assert.strictEqual(isPlausibleAddress('88 Oak Ave, Denver CO 80203'), true);
+  assert.strictEqual(isPlausibleAddress("8999B Trudy's Lndg, Whistler, BC, V8E 0G6"), true);
+  assert.strictEqual(isPlausibleAddress('221B Baker Street, London, NW1 6XE'), true);
+  assert.strictEqual(isPlausibleAddress('Vancouver, British Columbia, Canada'), true);
+});
+
 test('extractInfoAnswers (grounding): tolerates model reformatting when the street number is grounded', () => {
   // Model rewrote "St" → "Street" and dropped the unit — grounded via the street-number anchor.
   const model = { mailing_address: '412 Main Street' };

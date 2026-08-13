@@ -76,6 +76,37 @@ test('buildInfoAnswerProposals: a matched reply with nothing parseable yields no
   assert.deepStrictEqual(proposals, []);
 });
 
+test('buildInfoAnswerProposals (repro): an unrelated bare "2" reply does NOT become a "2" address proposal', async () => {
+  // The live Andrew Reid bug: a still-pending mailing_address request, and the ONLY in-window inbound
+  // reply is a bare "2" from a different conversation ("one burner or two?"). An echoing model returns
+  // that token as the address; grounding passes ("2" is in the reply). The plausibility gate must stop
+  // it so NO "Mailing address → 2" suggested update is produced.
+  // Mirrors the observed model behavior: it correctly returns null for prose ("Grab a bbq brush…") but
+  // wrongly echoed the bare token "2" as the address. The plausibility gate is what must catch the "2".
+  const echoBareTokenModel = async (text) => {
+    const t = String(text || '').trim();
+    return /^\d{1,3}$/.test(t) ? { mailing_address: t } : null;
+  };
+  const requests = [
+    {
+      token: 'tokAndrew',
+      personId: 'contact_andrew',
+      sentAt: 1_000_000,
+      status: 'pending',
+      fields: ['mailing_address'],
+      handles: ['+16047241500'],
+    },
+  ];
+  const replies = [
+    { handle: '+16047241500', text: '2', timestampMs: 1_000_000 + DAY, isFromMe: 0 },
+    { handle: '+16047241500', text: 'Grab a bbq brush. Should be clean now tho', timestampMs: 1_000_000 + 2 * DAY, isFromMe: 0 },
+  ];
+
+  const proposals = await buildInfoAnswerProposals({ replies, requests, extractModel: echoBareTokenModel });
+
+  assert.deepStrictEqual(proposals, []);
+});
+
 test('buildInfoAnswerProposals: unmatched replies are ignored', async () => {
   const requests = [
     { token: 'tok1', personId: 'p1', sentAt: 1_000_000, status: 'pending', fields: ['email'], handles: ['4155550100'] },

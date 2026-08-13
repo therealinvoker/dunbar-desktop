@@ -192,6 +192,25 @@
   }
 
   /**
+   * The SINGLE distinct person a pending set points at, or null when it spans several people (or none).
+   * Drives the review toast's tap target: for one friend, tapping the toast opens THEIR detail drawer
+   * (the per-field "Suggested updates" surface) directly — matching the "…from <Name>. Tap to review"
+   * copy; for several friends there's no single card to land on, so the caller opens the Assistant list
+   * instead. Keyed on `personId` so several proposals for the SAME friend (address from one token,
+   * birthday from another) still resolve to that one person.
+   * @param {Array} pending  the already-filtered pending proposals (computeReviewToast().pending)
+   * @returns {string|null}
+   */
+  function reviewToastTargetPersonId(pending) {
+    const ids = new Set();
+    for (const p of Array.isArray(pending) ? pending : []) {
+      const id = p && p.personId ? String(p.personId) : '';
+      if (id) ids.add(id);
+    }
+    return ids.size === 1 ? [...ids][0] : null;
+  }
+
+  /**
    * The full show/hide DECISION for the review toast, given the raw sweep proposals, the handled-set,
    * and the latch key of a set the user manually dismissed.
    *
@@ -287,6 +306,7 @@
     pendingReviewProposals,
     proposalsKey,
     reviewToastCopy,
+    reviewToastTargetPersonId,
     computeReviewToast,
     updatedFriendLine,
     updatedFriendsSummary,

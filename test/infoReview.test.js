@@ -17,6 +17,7 @@ const {
   pendingReviewProposals,
   proposalsKey,
   reviewToastCopy,
+  reviewToastTargetPersonId,
   computeReviewToast,
   updatedFriendLine,
   updatedFriendsSummary,
@@ -154,6 +155,30 @@ test('reviewToastCopy: several proposals for the SAME friend count as ONE friend
 
   assert.equal(copy.title, 'Updated info from Sam', 'one friend, not "2 suggested updates"');
   assert.match(copy.body, /address and email/);
+});
+
+test('reviewToastTargetPersonId: one friend → their id (toast taps straight to their drawer)', () => {
+  // The banner bug: a "…from Andrew" toast tap must open Andrew's detail drawer, not just the Assistant.
+  // A single distinct person resolves to their id; several proposals for the SAME friend still do.
+  const one = reviewToastTargetPersonId([proposal({ personId: 'p1', name: 'Sam' })]);
+  const sameFriend = reviewToastTargetPersonId([
+    proposal({ token: 't1', personId: 'p1', name: 'Sam', fields: ['mailing_address'], answers: { mailing_address: '1 New Rd' } }),
+    proposal({ token: 't2', personId: 'p1', name: 'Sam', fields: ['email'], answers: { email: 'sam@x.com' } }),
+  ]);
+
+  assert.equal(one, 'p1');
+  assert.equal(sameFriend, 'p1');
+});
+
+test('reviewToastTargetPersonId: several friends (or none) → null (toast opens the Assistant list)', () => {
+  const many = reviewToastTargetPersonId([
+    proposal({ personId: 'p1', name: 'Sam' }),
+    proposal({ token: 't2', personId: 'p2', name: 'Ada', answers: { mailing_address: '9 Ada Way' } }),
+  ]);
+
+  assert.equal(many, null);
+  assert.equal(reviewToastTargetPersonId([]), null);
+  assert.equal(reviewToastTargetPersonId(null), null);
 });
 
 test('computeReviewToast shows when proposals are pending', () => {

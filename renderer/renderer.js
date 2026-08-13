@@ -4620,6 +4620,12 @@ function applyInfoReviewProposals(proposals) {
   // per session) so the review list + Discover take focus. Reversible via the gear.
   collapseAssistantSettingsForReview();
   if (!decision.show) return;
+  // The whole card is the "Review" action. When the pending set is ONE friend, tap opens THEIR detail
+  // drawer directly (the per-field Accept/Reject "Suggested updates" surface) — matching the copy
+  // "…from <Name>. Tap to review". Previously this only opened the Assistant tab, so a "…from Andrew"
+  // toast never took you to Andrew's card. For several friends there's no single card to land on, so we
+  // fall back to opening the Assistant list.
+  const singlePendingPersonId = window.DunbarInfoReview.reviewToastTargetPersonId(decision.pending);
   showToast({
     kind: 'success',
     key: REVIEW_TOAST_KEY,
@@ -4627,8 +4633,11 @@ function applyInfoReviewProposals(proposals) {
     body: decision.body,
     dismissAfterMs: 0,
     closeLabel: 'Dismiss suggested updates',
-    // The whole card is the "Review" action: jump to the Assistant tab (the list sits above Discover).
     onClick: () => {
+      if (singlePendingPersonId) {
+        openPersonCardFromReview(singlePendingPersonId);
+        return;
+      }
       if (typeof window.__dunbarOpenAssistant === 'function') window.__dunbarOpenAssistant();
     },
     // ✕ latches THIS pending set so it won't re-raise on the next sweep; the list stays reviewable.
