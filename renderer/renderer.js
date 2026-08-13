@@ -277,6 +277,8 @@ const els = {
   assistantModelProvider: document.getElementById('assistant-model-provider'),
   assistantReviewMode: document.getElementById('assistant-review-mode'),
   assistantScanScope: document.getElementById('assistant-scan-scope'),
+  assistantAutoRequest: document.getElementById('assistant-auto-request'),
+  assistantAutoRequestHint: document.getElementById('assistant-auto-request-hint'),
   // Assistant settings accordion: the heading toggles the reqs + fields body (open by default).
   assistantSettingsAccordion: document.getElementById('assistant-settings-accordion'),
   assistantSettingsToggle: document.getElementById('assistant-settings-toggle'),
@@ -2505,6 +2507,14 @@ const ASSISTANT_SETTING_KEYS = {
   reviewMode: 'assistant_review_mode',
   scanScope: 'assistant_scan_scope',
 };
+
+/**
+ * Automatic "Assistant Request" for newly-added contacts. Kept OUT of ASSISTANT_SETTING_KEYS above
+ * because those are `<select>`s driven by a shared loop with a "default value" string; this is a
+ * boolean whose UNSET state means ON, which needs its own load/persist. Mirrors main.js
+ * (lib/autoInfoRequest.js AUTO_REQUEST_ENABLED_KEY) — only the literal 'false' is off.
+ */
+const ASSISTANT_AUTO_REQUEST_KEY = 'assistant_auto_request_enabled';
 const ASSISTANT_SETTING_DEFAULTS = {
   [ASSISTANT_SETTING_KEYS.provider]: 'apple-fm',
   [ASSISTANT_SETTING_KEYS.reviewMode]: 'review',
@@ -2619,6 +2629,31 @@ function updateAssistantDiscoverGate() {
       ? ''
       : 'Discover unlocks once Full Disk Access is granted and your selected model is ready above.';
   }
+  // The automatic-request row's active/inert state follows the SAME model availability.
+  updateAssistantAutoRequestUi();
+}
+
+/**
+ * Reflect the automatic-request setting's real state.
+ *
+ * The tick is the user's PREFERENCE; whether it does anything also needs an available on-device model
+ * (main.js `resolveAutoOutboundActive` is the authority — this is only the honest UI mirror of it).
+ * With no model the row is disabled and says so, rather than showing a tick that quietly does nothing.
+ * The stored preference is deliberately NOT rewritten when the model is missing, so a user who has
+ * this on keeps it on and it resumes when their model is ready.
+ */
+function updateAssistantAutoRequestUi() {
+  const modelReady = Boolean(assistantSelectedProviderAvailable);
+  if (els.assistantAutoRequest) els.assistantAutoRequest.disabled = !modelReady;
+  if (!els.assistantAutoRequestHint) return;
+  if (!modelReady) {
+    els.assistantAutoRequestHint.textContent =
+      'Needs an on-device model. Until one is ready above, Dunbar sends nothing automatically.';
+    return;
+  }
+  els.assistantAutoRequestHint.textContent = els.assistantAutoRequest && els.assistantAutoRequest.checked
+    ? 'Contacts you add from now on only — never the ones you already have — and a couple a day at most.'
+    : 'Dunbar won’t message anyone automatically. You can still send requests yourself.';
 }
 
 // Show the sub-UI for the SELECTED provider and refresh its availability, then re-gate Discover.
@@ -2736,7 +2771,11 @@ async function initAssistantSelectors() {
     [els.assistantScanScope, ASSISTANT_SETTING_KEYS.scanScope],
   ];
 
-  const allKeys = [...Object.values(ASSISTANT_SETTING_KEYS), ...Object.values(ASSISTANT_BYO_KEYS)];
+  const allKeys = [
+    ...Object.values(ASSISTANT_SETTING_KEYS),
+    ...Object.values(ASSISTANT_BYO_KEYS),
+    ASSISTANT_AUTO_REQUEST_KEY,
+  ];
   let stored = {};
   try {
     stored = (await window.dunbar.assistantGetSettings(allKeys)) || {};
@@ -2755,6 +2794,23 @@ async function initAssistantSelectors() {
       if (selectEl === els.assistantModelProvider) refreshAssistantProviderUi();
     });
   }
+
+  // Automatic Assistant Requests — ON unless explicitly turned off (only 'false' is off, so a user who
+  // never touched this gets the default and a user who opted out keeps their choice even once a model
+  // becomes available). The tick is what the user WANTS; whether it can act also depends on a model
+  // being available, which updateAssistantAutoRequestUi reflects.
+  if (els.assistantAutoRequest) {
+    els.assistantAutoRequest.checked = stored[ASSISTANT_AUTO_REQUEST_KEY] !== 'false';
+    els.assistantAutoRequest.addEventListener('change', () => {
+      window.dunbar
+        .assistantSetSettings({
+          [ASSISTANT_AUTO_REQUEST_KEY]: els.assistantAutoRequest.checked ? 'true' : 'false',
+        })
+        .catch(() => {});
+      updateAssistantAutoRequestUi();
+    });
+  }
+  updateAssistantAutoRequestUi();
 
   // BYO config (endpoint / model / non-loopback trust) — load, persist on change, and re-probe.
   if (els.assistantByoEndpoint) els.assistantByoEndpoint.value = stored[ASSISTANT_BYO_KEYS.endpoint] || '';
@@ -5202,6 +5258,9 @@ async function acceptInfoTextback(proposal, itemEl) {
       token: proposal.token,
       personId: proposal.personId,
       answers: proposal.answers,
+      // The handle the friend actually replied FROM, so main's closing acknowledgement lands in the
+      // same thread as the exchange (and is tied to the matched reply, not to arbitrary contact info).
+      replyHandle: (proposal.reply && proposal.reply.handle) || '',
     });
   } catch (err) {
     res = { ok: false, error: err && err.message ? err.message : String(err) };

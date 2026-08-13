@@ -778,14 +778,6 @@ body {
   line-height: 1.5;
 }
 
-/* A secondary intro line: present and readable, but subordinate to the paragraph above it.
-   Used for the diagnostics disclosure under the Assistant's on-device promise — it has to be
-   findable to keep that promise honest, without competing with it for attention. */
-.panel-intro-fine {
-  font-size: 12px;
-  opacity: 0.85;
-}
-
 /* Attention panel (Full Disk Access) — warm accent wash, matching the app's callouts. */
 .panel.warn {
   background: var(--c-accent-wash);
@@ -2171,6 +2163,46 @@ body {
    full width, so they aren't crammed into a single narrow column. */
 .assistant-fields-grid > .assistant-field > .assistant-provider-status {
   grid-column: 1 / -1;
+}
+
+/* A FULL-WIDTH field below the three selects (the automatic-request toggle). It is a 4th child of a
+   3-column grid, so without this it would start a cramped fourth column; instead it spans every column
+   on its own rows. These rules must stay AFTER the label/hint row assignments above — they carry equal
+   specificity and win on order. */
+.assistant-fields-grid > .assistant-field-wide > * {
+  grid-column: 1 / -1;
+}
+
+.assistant-fields-grid > .assistant-field-wide > .assistant-toggle {
+  grid-row: 4;
+  margin-top: var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--c-border);
+}
+
+.assistant-fields-grid > .assistant-field-wide > .assistant-field-hint {
+  grid-row: 5;
+}
+
+/* Checkbox + its sentence on one baseline. Matches .assistant-confirm's affordance (the BYO trust
+   box) rather than inventing a second checkbox treatment. */
+.assistant-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  font-size: 13px;
+  color: var(--c-ink);
+  cursor: pointer;
+}
+
+.assistant-toggle input[type='checkbox'] {
+  margin: 2px 0 0;
+  flex: 0 0 auto;
+}
+
+.assistant-toggle:has(input:disabled) {
+  cursor: default;
+  opacity: 0.6;
 }
 
 /* Base selector field (also used if ever rendered outside the 3-up grid): label over a full-width

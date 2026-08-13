@@ -514,15 +514,17 @@
                   passing: birthdays, and the names of partners, kids and family, so Dunbar can
                   remind you about the people who matter to the people you care about.
                 </p>
-                <!-- Diagnostics disclosure. The line above used to read "nothing is uploaded", which
-                     stopped being literally true the moment anonymous crash reporting was added (see
-                     lib/errorReport/). The strong promise about CONTENT is unchanged and still the
-                     point; this sentence is what keeps the paragraph honest about the one thing that
-                     does leave the Mac, and names where to switch it off. -->
-                <p class="panel-intro panel-intro-fine">
-                  Dunbar does send anonymous crash reports so problems get found and fixed — the kind
-                  of error and where it happened in Dunbar’s code, never your messages, contacts,
-                  notes or names. Turn it off any time in Settings ▸ Privacy ▸ Diagnostics.
+                <!-- OUTBOUND DISCLOSURE. This sits OUTSIDE the collapsible body on purpose: the
+                     setting it describes is ON by default (whenever an on-device model is available)
+                     and it sends messages to real people in the user's name, so the user must be able
+                     to read what will happen without opening anything. Kept in the same voice as the
+                     paragraph above, and deliberately concrete about the three things that bound it —
+                     new contacts only, a few at a time, and where the off switch is. -->
+                <p class="panel-intro">
+                  <strong>Dunbar will message new contacts to ask for their details</strong> — their
+                  mailing address and birthday — and will thank them once you’ve saved what they send
+                  back. Only people you add from now on, never the contacts you already have, and only
+                  a couple a day. Turn it off below any time.
                 </p>
                 <div id="assistant-settings-body" class="assistant-settings-body">
                 <ul class="assistant-reqs">
@@ -610,6 +612,19 @@
                     <option value="all">All messages</option>
                   </select>
                   <span class="assistant-field-hint">A wider window finds more, but takes longer to scan.</span>
+                </div>
+                <!-- Automatic Assistant Requests. ON by default, but only ever ACTIVE when an
+                     on-device model is available (main.js resolveAutoOutboundActive) — with no model
+                     the whole path is inert, so the row renders disabled and explains why rather than
+                     showing a tick that does nothing. Persisted like every other setting in this panel
+                     (the synced `settings` table via assistantSetSettings), storing the string 'false'
+                     for an explicit opt-out so that choice keeps sticking once a model appears. -->
+                <div class="assistant-field assistant-field-wide">
+                  <label class="assistant-toggle" for="assistant-auto-request">
+                    <input id="assistant-auto-request" type="checkbox" />
+                    <span>Use Assistant Request to ask new contacts for their information</span>
+                  </label>
+                  <span class="assistant-field-hint" id="assistant-auto-request-hint"></span>
                 </div>
                 </div>
                 </div>
@@ -699,7 +714,7 @@
               <section class="panel">
                 <div class="assistant-action">
                   <p class="assistant-action-desc" id="assistant-discover-desc">
-                    Search Messages, WhatsApp, and connected Mail for Birthdays and Family relationships
+                    Search connections for Birthdays and Family relationships
                   </p>
                   <button id="assistant-discover" class="btn primary assistant-request-btn" type="button" disabled
                           aria-label="Assistant Search"

@@ -138,6 +138,8 @@ const infoExtractCache = require('./lib/infoExtractCache');
 const vcardSweep = require('./lib/vcardSweep');
 const infoHandledSignature = require('./lib/infoHandledSignature');
 const { filterProposalsForReview } = require('./lib/infoProposalFilter');
+const autoInfoRequest = require('./lib/autoInfoRequest');
+const infoAckMessage = require('./lib/infoAckMessage');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const { APP_STORE_URL } = require('./lib/appStore');
@@ -2437,6 +2439,37 @@ const ASSISTANT_SCAN_SCOPE_KEY = 'assistant_scan_scope';
 /** Master switch for the "Request updated information" TEXT-BACK path (defaults ON when unset). */
 const ASSISTANT_TEXTBACK_ENABLED_KEY = 'assistant_textback_enabled';
 
+/** Fields an AUTOMATIC request asks for. Kept narrow deliberately — see requestAutoInfoForNewContacts. */
+const AUTO_REQUEST_FIELDS = ['mailing_address', 'birthday'];
+
+/**
+ * Resolve whether the AUTOMATED outbound paths (the automatic info request AND its closing
+ * acknowledgement) are active right now: the user's preference (default ON) AND an available
+ * on-device model.
+ *
+ * The `llm` term is read from the SAME provider probe `app-capabilities` uses, so there is exactly one
+ * notion of "a model is enabled" in the product. Both features share this one gate on purpose: a user
+ * who switches automatic requests off must not keep having automated thank-yous sent in their name.
+ *
+ * Never throws — a provider-probe failure resolves to inactive, which is the safe direction.
+ * @returns {Promise<{active:boolean, reason:string|null}>}
+ */
+async function resolveAutoOutboundActive() {
+  const pref = appdb.getSetting(autoInfoRequest.AUTO_REQUEST_ENABLED_KEY);
+  // Cheap check first: an explicit opt-out needs no provider probe at all.
+  if (!autoInfoRequest.isAutoRequestPreferenceOn(pref)) return { active: false, reason: 'user-off' };
+  const providerId = appdb.getSetting(ASSISTANT_PROVIDER_KEY) || modelProviders.DEFAULT_PROVIDER_ID;
+  let llm = false;
+  try {
+    const provider = modelProviders.getProvider(providerId, buildProviderConfig(providerId));
+    const status = await provider.isAvailable();
+    llm = Boolean(status && status.available);
+  } catch {
+    llm = false;
+  }
+  return autoInfoRequest.resolveAutoRequestActive({ pref, llm });
+}
+
 // Resolve the capabilities the app-view's "Request updated information" flow branches on, exposed to
 // the app-view via `window.__dunbarCapabilities` (preload-app.js):
 //   fda             — Full Disk Access granted (needed to read chat.db for the friend's reply)
@@ -2550,6 +2583,11 @@ function prepareReviewProposals(proposals, opts) {
 ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
   const trigger = opts && typeof opts.trigger === 'string' && opts.trigger ? opts.trigger : 'unknown';
   dlog(`[textback] sweep invoked (trigger=${trigger})`);
+  // Automatic requests for newly-arrived friends ride THIS cadence rather than a timer of their own —
+  // the same "existing Discover-run / view-open cadence" the review sweep uses. Deliberately ahead of
+  // the sweep's own gates: it is self-gating, needs no FDA (it sends rather than reads chat.db), and
+  // must still run on a pass that has no pending requests to match.
+  await requestAutoInfoForNewContacts();
   try {
     if (!probeFullDiskAccess().granted) {
       dlog('[textback] gate: FDA not granted for this binary → abort (grant Full Disk Access to Electron)');
@@ -2753,14 +2791,30 @@ ipcMain.handle('info-textback-apply', async (_event, payload = {}) => {
     const token = payload && typeof payload.token === 'string' ? payload.token : '';
     const personId = payload && typeof payload.personId === 'string' ? payload.personId : '';
     const answers = payload && payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
+    const replyHandle = payload && typeof payload.replyHandle === 'string' ? payload.replyHandle : '';
     if (token) {
       const res = await mcpWriteBridge.forwardWrite('applyInfoAnswer', { token, answers });
-      if (res && res.ok) broadcastInfoUpdateApplied({ personId, fields: Object.keys(answers) });
+      if (res && res.ok) {
+        broadcastInfoUpdateApplied({ personId, fields: Object.keys(answers) });
+        // Only NOW — after the real repository seam confirmed the write — may we tell the friend their
+        // information was updated. Awaited so a send failure is logged in order, but its result never
+        // affects the apply's own answer to the renderer: the save DID succeed either way.
+        await maybeAcknowledgeInfoAnswer({
+          token,
+          personId,
+          appliedFields: Object.keys(answers),
+          replyHandle,
+        });
+      }
       return res;
     }
     if (personId) {
       const res = await mcpWriteBridge.forwardWrite('applyInfoAnswerToPerson', { personId, answers });
       if (res && res.ok) broadcastInfoUpdateApplied({ personId, fields: Object.keys(answers) });
+      // NO acknowledgement on this branch by design: a token-less apply is a shared vCard or a
+      // free-text reply with NO request row behind it, so there is no ask of ours for the friend to
+      // have answered. Thanking them for "updating their information with Ryan" would be a response to
+      // a message they never sent us in reply to anything.
       return res;
     }
     return { ok: false, error: 'missing token' };
@@ -2768,6 +2822,192 @@ ipcMain.handle('info-textback-apply', async (_event, payload = {}) => {
     return { ok: false, error: describeError(err) };
   }
 });
+
+// ── Closing acknowledgement ("◎ Thank you Brian. I've updated your information with Ryan.") ───────
+// Sent after — and ONLY after — a friend's reply to an Assistant Request has actually been stored.
+// Every guard here is defending one of two promises: never claim an update that didn't happen, and
+// never send a friend more than one of these.
+
+/**
+ * Backstop ceiling on acknowledgements per rolling day.
+ *
+ * Higher than the automatic-request cap on purpose, and for a different reason. An acknowledgement is
+ * a REPLY to someone who just chose to engage, and it is already hard-bounded to one per request by
+ * the outbox claim, so it cannot fan out the way an unsolicited request can. This cap is not the
+ * primary control — it is a backstop against a pathological state (a corrupted or wiped ledger) so
+ * even then the damage is bounded to a handful of notes rather than one per historical request.
+ */
+const ACK_MAX_PER_DAY = 10;
+
+/**
+ * Send the closing acknowledgement for a just-applied answer, if every safety condition holds.
+ *
+ * Ordered so the cheapest and most important checks come first; each `return` is a decision NOT to
+ * send, which is always the safe outcome. Never throws.
+ *
+ * @param {{token:string, personId?:string, appliedFields:string[], replyHandle?:string}} o
+ * @returns {Promise<{sent:boolean, reason?:string}>}
+ */
+async function maybeAcknowledgeInfoAnswer({ token, personId, appliedFields, replyHandle } = {}) {
+  try {
+    // (1) TRUTHFULNESS. No token means no request of ours; no applied field means nothing was stored,
+    // so there is no update to announce. This is the guard that answers the "reply of '2' matched to
+    // an unrelated message" case: if the plausibility check rejected everything, nothing reaches here
+    // and the friend correctly hears nothing.
+    if (!token) return { sent: false, reason: 'no-token' };
+    const applied = Array.isArray(appliedFields) ? appliedFields.filter((f) => typeof f === 'string' && f) : [];
+    if (!applied.length) return { sent: false, reason: 'nothing-applied' };
+
+    // (2) The shared on/off gate — a user who turned automatic requests off sends nothing automatic.
+    const gate = await resolveAutoOutboundActive();
+    if (!gate.active) return { sent: false, reason: gate.reason || 'inactive' };
+
+    // (3) Backstop rate cap.
+    const since = Date.now() - autoInfoRequest.DAY_MS;
+    if (appdb.countAutoOutboxSince('ack', since) >= ACK_MAX_PER_DAY) {
+      dlog('[ack] rate cap reached for this rolling day → not sending');
+      return { sent: false, reason: 'rate-capped' };
+    }
+
+    // (4) Resolve WHERE to reply. The handle the friend actually replied FROM is preferred, so the
+    // thank-you lands in the same thread as the exchange; their stored primary is the fallback.
+    let handle = String(replyHandle || '').trim();
+    if (!handle) {
+      const person = appdb
+        .listPeopleForAutoRequest()
+        .find((p) => p.personId === personId);
+      handle = (person && (person.phone || person.email)) || '';
+    }
+    if (!handle) return { sent: false, reason: 'no-handle' };
+
+    // (5) EXACTLY ONCE, keyed by the request token and claimed BEFORE the send. A repeated sweep, a
+    // relaunch, or a phone sync all re-enter this function with the same token and lose the claim. The
+    // ledger survives hydrate (see appdb SELF_UPDATE_LOCAL_TABLES), which is what makes the sync case
+    // safe rather than merely unlikely.
+    if (!appdb.claimAutoOutbox('ack', token, { personId, sentAt: Date.now() })) {
+      dlog('[ack] already acknowledged this request → not sending again');
+      return { sent: false, reason: 'already-acknowledged' };
+    }
+
+    const body = infoAckMessage.buildInfoAckMessage({
+      name: personId ? appdb.getContactName(personId) : '',
+      ownerName: appdb.getUserProfile().displayName,
+      appliedFields: applied,
+    });
+    // Defence in depth: the builder returns null when there is nothing honest to say. If that ever
+    // happens after check (1), hand the claim back rather than burning it.
+    if (!body) {
+      appdb.releaseAutoOutbox('ack', token);
+      return { sent: false, reason: 'nothing-to-say' };
+    }
+
+    const res = await messagesSend.sendMessage({ handle, body });
+    if (!res || res.ok !== true) {
+      // A transient Messages/Automation failure must not permanently consume the one-shot.
+      appdb.releaseAutoOutbox('ack', token);
+      dlog(`[ack] send failed (${(res && res.code) || 'unknown'}) → claim released for a later retry`);
+      return { sent: false, reason: (res && res.code) || 'send-failed' };
+    }
+    dlog(`[ack] acknowledgement sent via ${res.via} for one request (${applied.length} field(s) applied)`);
+    return { sent: true };
+  } catch (err) {
+    console.warn(`[ack] acknowledgement skipped: ${describeError(err)}`);
+    return { sent: false, reason: 'error' };
+  }
+}
+
+// ── Automatic info requests for NEW contacts ──────────────────────────────────────────────────────
+/**
+ * Ask newly-arrived friends for their details automatically, if the feature is active and anyone
+ * clears every safety brake. Runs on the EXISTING sweep cadence (no new timer), mirroring how the
+ * text-back review is driven.
+ *
+ * All of the "who is eligible" reasoning — watermark, settle delay, bulk-import suppression, rate cap —
+ * lives in the pure `lib/autoInfoRequest.js` so it is unit-testable without a DB or a clock. This
+ * function is only the driver: resolve state, persist the watermark, claim, send, log.
+ *
+ * The SEND is delegated to the app view (`createInfoRequest`), which owns the server-side token mint —
+ * see the hook's comment in lib/mcpWriteBridge.js. Until the app installs that hook the bridge resolves
+ * `{ ok:false }` and this FAILS CLOSED: the claim is released and nothing is sent.
+ *
+ * Never throws.
+ * @returns {Promise<{sent:number, reason?:string}>}
+ */
+async function requestAutoInfoForNewContacts() {
+  try {
+    const gate = await resolveAutoOutboundActive();
+    if (!gate.active) {
+      dlog(`[auto-request] inactive (${gate.reason}) → nothing to do`);
+      return { sent: 0, reason: gate.reason || 'inactive' };
+    }
+
+    const now = Date.now();
+    // The WATERMARK. Established the first time the feature is seen active and never moved. It is
+    // persisted BEFORE any selection so a crash here cannot let a later launch mint a newer watermark
+    // and thereby make the people who arrived in between eligible.
+    const { watermarkMs, established } = autoInfoRequest.resolveWatermark({
+      stored: appdb.getSetting(autoInfoRequest.AUTO_REQUEST_WATERMARK_KEY),
+      now,
+    });
+    if (established) {
+      appdb.setSetting(autoInfoRequest.AUTO_REQUEST_WATERMARK_KEY, String(watermarkMs));
+      dlog(
+        '[auto-request] activation watermark established — every contact already on file is ' +
+          'permanently ineligible; only people who arrive from now on can be asked',
+      );
+    }
+
+    const people = appdb.listPeopleForAutoRequest();
+    const { targets, skipped } = autoInfoRequest.selectAutoRequestTargets({
+      people,
+      watermarkMs,
+      now,
+      alreadyRequested: appdb.listAutoOutboxRefs('request'),
+      sentInLastDay: appdb.countAutoOutboxSince('request', now - autoInfoRequest.DAY_MS),
+    });
+
+    // NON-PII: reason CODES and counts only, never names or handles.
+    if (skipped.length) {
+      const tally = new Map();
+      for (const s of skipped) tally.set(s.reason, (tally.get(s.reason) || 0) + 1);
+      dlog(
+        `[auto-request] candidates=${people.length} eligible=${targets.length} skipped: ` +
+          [...tally].map(([reason, n]) => `${reason}=${n}`).join(' '),
+      );
+    }
+    if (!targets.length) return { sent: 0, reason: 'no-targets' };
+
+    let sent = 0;
+    for (const target of targets) {
+      // Claim before sending — same ordering and rationale as the acknowledgement.
+      if (!appdb.claimAutoOutbox('request', target.personId, { personId: target.personId, sentAt: Date.now() })) {
+        continue;
+      }
+      let res = null;
+      try {
+        res = await mcpWriteBridge.forwardWrite('createInfoRequest', {
+          personId: target.personId,
+          fields: AUTO_REQUEST_FIELDS,
+          source: 'auto',
+        });
+      } catch (err) {
+        res = { ok: false, error: describeError(err) };
+      }
+      if (!res || res.ok !== true) {
+        appdb.releaseAutoOutbox('request', target.personId);
+        dlog(`[auto-request] send failed (${(res && res.error) || 'unknown'}) → claim released, nothing sent`);
+        // A failing bridge fails for every target this pass; stop rather than retrying in a loop.
+        break;
+      }
+      sent += 1;
+    }
+    if (sent) dlog(`[auto-request] automatic requests sent this pass: ${sent}`);
+    return { sent };
+  } catch (err) {
+    console.warn(`[auto-request] pass skipped: ${describeError(err)}`);
+    return { sent: 0, reason: 'error' };
+  }
+}
 
 /**
  * Broadcast a just-applied info update to the CHROME renderer (`info-update-applied`) so its "updated
