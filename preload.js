@@ -19,6 +19,25 @@ contextBridge.exposeInMainWorld('dunbar', {
   appStoreUrl: APP_STORE_URL,
 
   /**
+   * Hand a renderer-side crash to main's error reporter (lib/errorReport), which applies the consent
+   * gate, the scrubbers and the per-run budget before anything is transmitted — see main.js.
+   *
+   * `send`, not `invoke`: the caller is a `window.onerror` handler, so it must not await anything and
+   * must not be able to produce a rejection of its own. Deliberately takes a PLAIN, ALREADY-FLATTENED
+   * payload rather than an Error, because contextBridge cannot clone an Error across the boundary —
+   * only `{ name, message, stack }` survives, which is exactly the shape a report is allowed to carry.
+   *
+   * Nothing here decides whether a report is sent; this bridge is a pipe, and main is the gate.
+   */
+  reportRendererError: (payload) => {
+    try {
+      ipcRenderer.send('diagnostics-renderer-error', payload);
+    } catch {
+      // The bridge failing must never become a second error inside an error handler.
+    }
+  },
+
+  /**
    * Left-rail invite: the App Store listing as an OFFLINE PNG data URL (generated in main via the
    * bundled `qrcode` dep). → { qrDataUrl, url, error? }. Rendered by an <img> at the bottom of the nav.
    */

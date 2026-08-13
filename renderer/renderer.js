@@ -2,6 +2,34 @@
 
 // Renderer: pure UI. All privileged work happens in main via the `window.dunbar` bridge.
 
+// ── Crash reporting ─────────────────────────────────────────────────────────
+// Installed FIRST, before any other statement in this file, so a throw while the rest of the module
+// is evaluating is still caught — that failure mode (a blank window, nothing in any log) is precisely
+// the one this exists for. main's `uncaughtException` handler cannot see a sandboxed page's errors.
+//
+// This forwards; it does not decide. The consent gate (Settings ▸ Privacy ▸ Diagnostics, on by
+// default), the scrubbers and the per-run budget all live in main (lib/errorReport), so nothing is
+// transmitted merely because these listeners fired. The Error is flattened to three plain strings
+// because contextBridge cannot clone an Error, and because those three ARE the whole allowed payload.
+(() => {
+  const forward = (origin, value) => {
+    try {
+      if (!window.dunbar || typeof window.dunbar.reportRendererError !== 'function') return;
+      const err = value instanceof Error ? value : null;
+      window.dunbar.reportRendererError({
+        origin,
+        name: err ? err.name : 'NonError',
+        message: err ? err.message : String(value),
+        stack: err && typeof err.stack === 'string' ? err.stack : '',
+      });
+    } catch {
+      // An error handler that can itself throw is worse than no error handler.
+    }
+  };
+  window.addEventListener('error', (event) => forward('renderer.error', event.error ?? event.message));
+  window.addEventListener('unhandledrejection', (event) => forward('renderer.rejection', event.reason));
+})();
+
 // Every source the checklist shows, all inside the one "Import from this Mac" card:
 //   - `db`         iMessage + WhatsApp read a local DB (Phase 1), Full-Disk-Access-gated.
 //   - `mail`       Apple Mail body mining (Assistant source): a checkbox-less opt-in "connection"

@@ -13,7 +13,14 @@ const os = require('node:os');
 // (an explicit `KEY=… npm start` still wins); missing files are ignored. Chiefly powers the desktop
 // Google Calendar OAuth client id/secret (DUNBAR_GCAL_DESKTOP_*) and is a no-op in packaged builds.
 const { loadLocalEnv } = require('./lib/loadLocalEnv');
-loadLocalEnv([path.join(__dirname, '.env.notary'), path.join(__dirname, '.env.gcal')]);
+loadLocalEnv([
+  path.join(__dirname, '.env.notary'),
+  path.join(__dirname, '.env.gcal'),
+  // SENTRY_DSN for crash/error reporting (see lib/errorReport/). A DSN is a public,
+  // write-only credential, but keeping it out of the repo means the checkout carries
+  // no account binding — and an unset DSN leaves the whole reporter inert.
+  path.join(__dirname, '.env.diagnostics'),
+]);
 
 const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, nativeImage, Menu, clipboard } = require('electron');
 const QRCode = require('qrcode');
@@ -164,6 +171,34 @@ const { parseDeepLink, routeForDeepLink } = require('./lib/deepLink');
 // timers exist, and normal launches are unaffected.
 const diagnostics = require('./lib/diagnostics');
 diagnostics.installEarly();
+
+// ── Crash/error REPORTING (distinct from the local profiler above) ────────────────────────────────
+// The profiler on the line above is opt-in, local, and writes to disk. This is the thing that
+// TRANSMITS: main-process exceptions and unhandled rejections go to Sentry so a fault on someone
+// else's Mac is visible at all, instead of dying in a console nobody reads.
+//
+// It is gated four ways and is a hard no-op unless every gate passes: a `SENTRY_DSN` must be set
+// (unset ⇒ inert, which is the state this repository ships in), the user must not have opted out
+// (Settings ▸ Privacy ▸ Diagnostics, ON by default, read from the SYNCED `settings` row on every
+// report so a toggle takes effect immediately), the payload is assembled by an allowlist, and every
+// free-form string is scrubbed. See lib/errorReport/index.js for why there is no `@sentry/electron`.
+const { createErrorReporter } = require('./lib/errorReport');
+const errorReporter = createErrorReporter({
+  dsn: process.env.SENTRY_DSN || '',
+  // Read per report, not cached: see the note on `isEnabled`.
+  getSetting: (key) => appdb.getSetting(key),
+  appVersion: app.getVersion(),
+  electronVersion: process.versions.electron,
+  isPackaged: app.isPackaged,
+  // The SAME anonymous id the app mints for its PostHog events, read out of the synced settings
+  // table rather than invented here — one anonymous install id, never an account identity.
+  installId: () => appdb.getSetting('anon_id'),
+  // Primed on the first report only: the actual person names in this database, so the scrubber can
+  // delete them by exact match rather than by heuristic. Used ONLY to recognize themselves — this
+  // call is what keeps names OUT of a report, not what puts them in.
+  getRedactionNames: () => appdb.listPeopleForSearch().map((p) => p.name),
+  log: (line) => dlog(line),
+});
 
 // Verbose assistant/sweep diagnostics ([assistant]/[textback]/[vcard]) are gated behind DUNBAR_DEBUG
 // (see lib/debugFlag.js) so a normal `npm start` stays quiet. When the flag is off, dlog is a no-op;
@@ -441,7 +476,14 @@ async function runDesktopConverge(merger, source) {
 
 // Surface (don't swallow) main-process failures — the default handler prints "undefined: undefined"
 // for non-Error throws/rejections. Log the FULL detail, then show a safe dialog with real content.
+//
+// The `errorReporter.report` calls are the REMOTE half of the same idea, and the reason this feature
+// exists: the local console line below is only ever read on a developer's own machine, so until now a
+// fault on someone else's Mac was invisible. Reporting is deliberately FIRST but cannot displace the
+// local behaviour — it swallows every failure internally and returns immediately, so the console line
+// and the dialog happen exactly as before whether or not a report was sent (or even attempted).
 process.on('uncaughtException', (err) => {
+  errorReporter.report(err, { origin: 'uncaughtException', level: 'fatal', handled: false });
   const detail = describeError(err);
   console.error('[main] uncaughtException:\n' + detail);
   try {
@@ -451,7 +493,32 @@ process.on('uncaughtException', (err) => {
   }
 });
 process.on('unhandledRejection', (reason) => {
+  errorReporter.report(reason, { origin: 'unhandledRejection', handled: false });
   console.error('[main] unhandledRejection:\n' + describeError(reason));
+});
+
+// The RENDERER half. `renderer/renderer.js` runs in a sandboxed page whose crashes never reach the
+// handlers above, so an exception there just leaves the UI wedged with no trace anywhere. The page
+// forwards a flattened `{ name, message, stack }` over the preload bridge and main does all the
+// deciding — consent, scrubbing and the per-run budget are enforced HERE, exactly as they are for a
+// main-process fault, so a compromised or buggy page cannot widen what gets transmitted.
+//
+// `ipcMain.on` (not `handle`): the sender is a `window.onerror` handler and must not await a reply.
+// The payload is treated as untrusted: an object is only ever read for those three string fields.
+ipcMain.on('diagnostics-renderer-error', (_event, payload) => {
+  try {
+    const source = payload && typeof payload === 'object' ? payload : {};
+    const err = new Error(typeof source.message === 'string' ? source.message : 'Unknown renderer error');
+    if (typeof source.name === 'string' && source.name !== '') err.name = source.name;
+    err.stack = typeof source.stack === 'string' ? source.stack : '';
+    errorReporter.report(err, {
+      origin: typeof source.origin === 'string' ? source.origin : 'renderer',
+      handled: false,
+    });
+    dlog('[diagnostics] renderer error reported');
+  } catch {
+    // Reporting a crash must never be able to crash the process it reports to.
+  }
 });
 
 // The Expo Web export of dunbar-app (produced by `cd ../dunbar-app && npx expo export --platform web`).

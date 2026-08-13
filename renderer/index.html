@@ -509,10 +509,20 @@
                 <p class="panel-intro">
                   The Assistant reads your local Messages, WhatsApp, and — when you connect it — the
                   email Apple Mail has already downloaded <strong>on this Mac</strong>, using Apple’s
-                  on-device intelligence — nothing is uploaded and no message or email text ever
-                  leaves your computer. It looks for the little things people mention in passing:
-                  birthdays, and the names of partners, kids and family, so Dunbar can remind you
-                  about the people who matter to the people you care about.
+                  on-device intelligence — no message or email text, and none of your contacts or
+                  notes, ever leaves your computer. It looks for the little things people mention in
+                  passing: birthdays, and the names of partners, kids and family, so Dunbar can
+                  remind you about the people who matter to the people you care about.
+                </p>
+                <!-- Diagnostics disclosure. The line above used to read "nothing is uploaded", which
+                     stopped being literally true the moment anonymous crash reporting was added (see
+                     lib/errorReport/). The strong promise about CONTENT is unchanged and still the
+                     point; this sentence is what keeps the paragraph honest about the one thing that
+                     does leave the Mac, and names where to switch it off. -->
+                <p class="panel-intro panel-intro-fine">
+                  Dunbar does send anonymous crash reports so problems get found and fixed — the kind
+                  of error and where it happened in Dunbar’s code, never your messages, contacts,
+                  notes or names. Turn it off any time in Settings ▸ Privacy ▸ Diagnostics.
                 </p>
                 <div id="assistant-settings-body" class="assistant-settings-body">
                 <ul class="assistant-reqs">

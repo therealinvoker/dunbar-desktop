@@ -273,5 +273,9 @@ unrelated features while `main` moves is how you end up reconciling a scary dive
 - [`docs/versioning.md`](docs/versioning.md) — the unified version line + the build gate.
 - [`docs/signing.md`](docs/signing.md) — code-signing, notarization, env vars, verification.
 - [`docs/diagnostics.md`](docs/diagnostics.md) — opt-in CPU/IPC/DB profiling (`DUNBAR_PROFILE=1`).
+  Local only; transmits nothing.
+- [`docs/error-reporting.md`](docs/error-reporting.md) — anonymous crash reporting to Sentry
+  (`lib/errorReport/`): the allowlist, the scrubber mirrored across all three repos, the
+  Settings ▸ Privacy ▸ Diagnostics opt-out, and the `SENTRY_DSN` that arms it. Dormant while unset.
 - [`../dunbar-app/AGENTS.md`](../dunbar-app/AGENTS.md) and
   [`../dunbar-app/docs/architecture.md`](../dunbar-app/docs/architecture.md) — the embedded app.
