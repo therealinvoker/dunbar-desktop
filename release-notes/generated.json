@@ -1,37 +1,58 @@
 {
-  "version": "1.4.16",
-  "date": "2026-08-10",
+  "version": "1.4.17",
+  "date": "2026-08-13",
   "platforms": [
-    "iphone",
     "desktop"
   ],
   "highlights": [
     {
       "type": "new",
-      "text": "Reply right from a friend's card — a new message box sends straight through Messages when you've allowed it, or hands off to WhatsApp or Messages with your text already filled in",
+      "text": "Mail is now a Connection — link your Mac's mail accounts and see at a glance how much of your history Dunbar can read, with the account list and a shortcut to Internet Accounts",
       "platform": "desktop"
     },
     {
       "type": "new",
-      "text": "Friends now show their WhatsApp profile photo when there's no other picture on their card",
+      "text": "Dunbar can read the messages in Apple Mail to suggest people and details for you to review, all on your Mac",
+      "platform": "desktop"
+    },
+    {
+      "type": "new",
+      "text": "Your email can now fill in when you were last in touch with someone — preview exactly what would change before anything is applied",
+      "platform": "desktop"
+    },
+    {
+      "type": "new",
+      "text": "When a friend replies to an Assistant Request and you save what they sent, Dunbar thanks them for you — once, and only when something was actually saved",
       "platform": "desktop"
     },
     {
       "type": "fixed",
-      "text": "Skipping someone in Today now resets their rhythm, so they stop resurfacing until they're genuinely due again"
+      "text": "Opening a review from the Assistant banner now takes you straight to that friend",
+      "platform": "desktop"
     },
     {
       "type": "fixed",
-      "text": "Contacts you've already sorted no longer get pulled back into \"New friends,\" and the \"Added\" date there now reflects when they actually arrived"
+      "text": "The Assistant no longer offers to save no-reply and other junk addresses as someone's email",
+      "platform": "desktop"
     },
     {
       "type": "fixed",
-      "text": "Your phone no longer shows a false \"Couldn't reach your Mac\" warning right after a successful pairing and sync",
-      "platform": "iphone"
+      "text": "You can dismiss a row in \"Recently updated\" you don't want to see",
+      "platform": "desktop"
+    },
+    {
+      "type": "fixed",
+      "text": "A friend's card no longer flashes and disappears when you open it from the Assistant, and closing a panel opened on top of another now returns you to the one underneath",
+      "platform": "desktop"
+    },
+    {
+      "type": "fixed",
+      "text": "Routine background syncs no longer interrupt you with a \"sync complete\" banner",
+      "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.4.16",
-  "notesText": "New\n• Reply right from a friend's card — a new message box sends straight through Messages when you've allowed it, or hands off to WhatsApp or Messages with your text already filled in\n• Friends now show their WhatsApp profile photo when there's no other picture on their card\n\nFixed\n• Skipping someone in Today now resets their rhythm, so they stop resurfacing until they're genuinely due again\n• Contacts you've already sorted no longer get pulled back into \"New friends,\" and the \"Added\" date there now reflects when they actually arrived\n• Your phone no longer shows a false \"Couldn't reach your Mac\" warning right after a successful pairing and sync",
+  "url": "https://thedunbar.app/releases#1.4.17",
+  "notesText": "New\n• Mail is now a Connection — link your Mac's mail accounts and see at a glance how much of your history Dunbar can read, with the account list and a shortcut to Internet Accounts\n• Dunbar can read the messages in Apple Mail to suggest people and details for you to review, all on your Mac\n• Your email can now fill in when you were last in touch with someone — preview exactly what would change before anything is applied\n• When a friend replies to an Assistant Request and you save what they sent, Dunbar thanks them for you — once, and only when something was actually saved\n\nFixed\n• Opening a review from the Assistant banner now takes you straight to that friend\n• The Assistant no longer offers to save no-reply and other junk addresses as someone's email\n\n…and more. See what's new at https://thedunbar.app/releases#1.4.17",
   "source": "curated",
-  "generatedAt": "2026-08-10T17:16:05.258Z"
+  "generatedAt": "2026-08-13T19:24:49.361Z"
 }
