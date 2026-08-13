@@ -23,20 +23,20 @@ const CATALOG = [
   { id: 'imessage', label: 'iMessage / SMS', kind: 'db' },
   { id: 'whatsapp', label: 'WhatsApp', kind: 'db' },
   {
-    // Apple Mail body mining (Assistant source, Option A): a checkbox-less "connection" row (kind
-    // 'mail', built by renderMailRow — like Google Calendar's custom row) that opts the Assistant's
-    // on-device Discover into reading the email Apple Mail has ALREADY downloaded to this Mac
-    // (~/Library/Mail), Full-Disk-Access-gated. DISTINCT from the headers-only IMAP "Email" row below
-    // (which never reads bodies and needs a password) — the two are never conflated. Nothing is
+    // Apple Mail body mining (Assistant source, Option A): a STANDARD connection row (kind 'mail')
+    // that opts the Assistant's on-device Discover into reading the email Apple Mail has ALREADY
+    // downloaded to this Mac (~/Library/Mail), Full-Disk-Access-gated. It uses the SHARED checkbox +
+    // logo + label + inline-ⓘ layout (renderMailRow, dispatched like the db rows) — the leading
+    // checkbox is the persistent opt-in toggle; the row shows Ready + an available-email count; and
+    // ALL the coverage detail + Gmail/Mail actions live in the inline ⓘ popover. DISTINCT from the
+    // headers-only IMAP "Email" row below (which never reads bodies and needs a password). Nothing is
     // uploaded; mail is read from the local Mail.app store only. See lib/mailCandidates / lib/mailCoverage.
+    //
+    // No `steps` here: renderMailRow builds a RICH ⓘ (live coverage figure + caveat + actions) instead
+    // of the static one-liner the shared path would render from `steps`.
     id: 'mail',
     label: 'Mail',
     kind: 'mail',
-    steps:
-      'Lets the Assistant read the email Apple Mail has already downloaded to this Mac — using the ' +
-      'same Full Disk Access you grant above — to find birthdays and family mentions with Apple’s ' +
-      'on-device intelligence. Nothing is uploaded; mail is read from the local Mail.app store only. ' +
-      'This is separate from the headers-only “Email” option below.',
   },
   {
     // Phone calls read the Mac's Call History (incl. Continuity/iPhone-relayed calls). It uses the same
@@ -1199,7 +1199,8 @@ function setActionsEnabled() {
   const anySelected = [...els.sourceList.querySelectorAll('input[type="checkbox"]')].some(
     // Google Calendar's checkbox is a read-only connected-state indicator (not `disabled`, so it reads
     // accent-blue), driven by its own Connect button — it must NOT count toward the batch import gate.
-    (c) => c.checked && !c.disabled && c.dataset.kind !== 'gcal',
+    // Mail's checkbox is a persistent Assistant opt-in (not a one-shot import), so it's excluded too.
+    (c) => c.checked && !c.disabled && c.dataset.kind !== 'gcal' && c.dataset.kind !== 'mail',
   );
   els.importMac.disabled = !anySelected;
   return anySelected;
@@ -1233,6 +1234,10 @@ let infoPopSeq = 0;
  * Optional `link` ({ label, onClick }) appends an inline text link after the copy (used by the
  * Spreadsheet row to offer the CSV template). Its click is handled in JS only — it never navigates
  * the shell window; the caller routes it through the external-open IPC (shell.openExternal in main).
+ *
+ * `text` may also be a DOM Node (not just a string) when a row needs RICH popover content — multiple
+ * paragraphs plus action buttons (the Mail row's coverage readout + Gmail/Mail deep-links). The node
+ * is appended verbatim, so its own click handlers work while the popover is open.
  */
 function infoAffordance(text, link) {
   const wrap = document.createElement('span');
@@ -1251,7 +1256,7 @@ function infoAffordance(text, link) {
   pop.className = 'info-pop';
   pop.id = popId;
   pop.setAttribute('role', 'tooltip');
-  pop.append(document.createTextNode(text));
+  pop.append(text instanceof Node ? text : document.createTextNode(text));
 
   // Optional inline link (e.g. the Spreadsheet row's CSV template). Rendered as a <button> styled as
   // a text link so it's a JS-only action — clicking runs `link.onClick` (which opens the URL in the
@@ -1399,77 +1404,27 @@ async function onSyncEditsToContacts() {
 }
 
 /**
- * The opt-in write-back sub-block shown under a readable Contacts row: the toggle, a Mac-only note, a
- * "needs access" hint when authorization is missing, and — when enabled + authorized — a passive note
- * that edits now sync AUTOMATICALLY (edits made on a person card push to the matching Mac Contacts card
- * with no button click) plus a small "Sync all now" one-shot full reconcile. OFF by default; nothing
- * writes until ON.
+ * The write-back opt-in as a SECONDARY, clearly-labelled control that sits ON the Contacts row (in the
+ * right-aligned controls group), rather than a separate sub-block below it. Distinct from the row's
+ * PRIMARY (left, unlabeled) connect/import checkbox: this one is explicitly captioned "Let Dunbar
+ * update my Contacts". Same persistence + behaviour as before — the change routes through
+ * onToggleContactsWriteback (lazy Contacts write-access request in main); OFF by default; nothing
+ * writes until ON. The passive "edits sync automatically" note rides along as the label's tooltip so
+ * the row stays a single clean line.
  */
-function renderContactsWritebackBlock() {
-  const wrap = document.createElement('div');
-  wrap.className = 'contacts-writeback';
-
-  // Mirror a normal connection row: [checkbox][Dunbar ring glyph][label][ⓘ info] on the left, with the
-  // "Sync all now" control pushed to the RIGHT via the shared .source-controls (margin-left:auto).
-  // The whole left cluster is one <label>, so clicking the glyph/text toggles the feature.
-  const row = document.createElement('label');
-  row.className = 'wb-toggle';
+function contactsWritebackControl() {
+  const label = document.createElement('label');
+  label.className = 'wb-inline';
+  label.title = 'Your edits sync to Contacts automatically.';
   const cb = document.createElement('input');
   cb.type = 'checkbox';
   cb.checked = contactsWritebackEnabled;
   cb.disabled = contactsWritebackBusy;
   cb.addEventListener('change', () => onToggleContactsWriteback(cb.checked));
-  const labelText = document.createElement('span');
-  labelText.className = 'label';
-  labelText.textContent = 'Let Dunbar update my Contacts';
-  row.append(cb, dunbarRingGlyph(), labelText);
-  wrap.append(row);
-
-  // The passive "…sync automatically" copy now lives in the SAME inline ⓘ affordance the other rows
-  // use for their instruction text, instead of a full-width note line.
-  wrap.append(infoAffordance('Your edits sync to Contacts automatically.'));
-
-  // Right-aligned controls, mirroring the source rows. "Needs Contacts access" is a warn badge; the
-  // one-shot full reconcile is the "Sync all now" ghost (only once enabled + authorized).
-  const buttons = [];
-  const badges = [];
-  if (contactsWritebackEnabled && contactsWritebackAuth !== 'authorized') {
-    badges.push(badge('Needs Contacts access', 'warn'));
-  }
-  if (contactsWritebackEnabled && contactsWritebackAuth === 'authorized') {
-    const b = button('Sync all now', 'ghost', onSyncEditsToContacts);
-    b.disabled = contactsWritebackBusy;
-    buttons.push(b);
-  }
-  if (buttons.length || badges.length) wrap.append(controlsGroup(buttons, badges));
-
-  if (contactsWritebackStatus) {
-    const status = document.createElement('p');
-    status.className = 'wb-status';
-    status.textContent = contactsWritebackStatus;
-    wrap.append(status);
-  }
-  return wrap;
-}
-
-/**
- * The Dunbar bullseye "ring" mark in the same 28px badge slot the other rows use for their brand logo
- * (see sourceLogo). Drawn on transparency (no colored tile) since it represents Dunbar itself, not a
- * third-party source. Decorative — the adjacent label already names the row.
- */
-function dunbarRingGlyph() {
-  const badge = document.createElement('span');
-  badge.className = 'source-logo wb-glyph';
-  badge.setAttribute('aria-hidden', 'true');
-  badge.innerHTML =
-    '<svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true">' +
-    '<circle cx="24" cy="24" r="22" fill="none" stroke="#2F6FE0" stroke-width="4"/>' +
-    '<circle cx="24" cy="24" r="16.5" fill="none" stroke="#16A5B0" stroke-width="4"/>' +
-    '<circle cx="24" cy="24" r="11" fill="none" stroke="#2E9E4F" stroke-width="4"/>' +
-    '<circle cx="24" cy="24" r="6" fill="none" stroke="#F0862A" stroke-width="3.5"/>' +
-    '<circle cx="24" cy="24" r="2.4" fill="#E23B3B"/>' +
-    '</svg>';
-  return badge;
+  const text = document.createElement('span');
+  text.textContent = 'Let Dunbar update my Contacts';
+  label.append(cb, text);
+  return label;
 }
 
 /**
@@ -1497,13 +1452,36 @@ function renderContactsRow(li, checkbox, src) {
   if (info && info.available) {
     checkbox.disabled = false;
     checkbox.checked = contactsSelected;
-    li.append(controlsGroup([], [badge('Ready', 'ok')]));
-    // Contacts write-back opt-in lives under the readable Contacts row (Mac-only, OFF by default).
+    // Contacts write-back opt-in lives ON the readable Contacts row now (Mac-only, OFF by default).
     if (!contactsWritebackLoaded) {
       contactsWritebackLoaded = true;
       loadContactsWritebackState();
     }
-    li.append(renderContactsWritebackBlock());
+
+    // TWO controls share this one row, disambiguated by role + labelling:
+    //   • the LEFT checkbox (`checkbox`, id src-contacts) is the PRIMARY connect/import selection —
+    //     unlabeled, in the same column as every other source row's selection checkbox.
+    //   • the write-back opt-in below is a SECONDARY, explicitly-labelled toggle ("Let Dunbar update
+    //     my Contacts") in the right-aligned controls group, so the two can never be confused: one
+    //     imports Contacts INTO Dunbar, the other lets Dunbar write edits BACK to Contacts.
+    const controls = [contactsWritebackControl()];
+    const badges = [badge('Ready', 'ok')];
+    if (contactsWritebackEnabled && contactsWritebackAuth !== 'authorized') {
+      badges.push(badge('Needs Contacts access', 'warn'));
+    }
+    if (contactsWritebackEnabled && contactsWritebackAuth === 'authorized') {
+      const b = button('Sync all now', 'ghost', onSyncEditsToContacts);
+      b.disabled = contactsWritebackBusy;
+      controls.push(b);
+    }
+    li.append(controlsGroup(controls, badges));
+
+    if (contactsWritebackStatus) {
+      const status = document.createElement('p');
+      status.className = 'wb-status';
+      status.textContent = contactsWritebackStatus;
+      li.append(status);
+    }
     return;
   }
 
@@ -1705,10 +1683,15 @@ let mailEnabledLoading = false;
 let mailCoverageReport = null; // { available, enabled, state, totalKnown, fullyCached, partial, percent, caveat, ... }
 let mailCoverageLoading = false;
 
-// Gmail deep-links that fix the two settings gating a full local history (the detect-and-guide steps):
-// Folder Size Limits → "Do not limit", and "Show in IMAP" for the All Mail label.
-const GMAIL_IMAP_SETTINGS_URL = 'https://mail.google.com/mail/u/0/#settings/fwdandpop';
-const GMAIL_LABELS_SETTINGS_URL = 'https://mail.google.com/mail/u/0/#settings/labels';
+// Gmail deep-links that fix the two settings gating a full local history:
+//   * Folder Size Limits → "Do not limit"  (Forwarding and POP/IMAP tab)
+//   * "Show in IMAP" for the All Mail label (Labels tab)
+// NOTE: no `/u/0/` account index — that pins the link to the FIRST signed-in Gmail, which opens the
+// WRONG account (or a chooser) for anyone with multiple Google logins. Omitting it lets Gmail route to
+// the currently-active/default account. The `#settings/...` fragment is Gmail's own settings router
+// (verified current form) and is opened in the system browser via the open-external IPC.
+const GMAIL_IMAP_SETTINGS_URL = 'https://mail.google.com/mail/#settings/fwdandpop';
+const GMAIL_LABELS_SETTINGS_URL = 'https://mail.google.com/mail/#settings/labels';
 
 /** Read the persisted Mail opt-in once (best-effort) so the toggle reflects its saved state. */
 async function ensureMailEnabledLoaded() {
@@ -1759,142 +1742,114 @@ async function onToggleMail(checked) {
   if (checked && fdaGranted) loadMailCoverage(true);
 }
 
-/** A slim coverage progress bar (0–100%). Pure DOM; inline-styled so it needs no CSS additions. */
-function mailCoverageBar(percent) {
-  const pct = Math.max(0, Math.min(100, Math.round((percent || 0) * 100)));
-  const track = document.createElement('div');
-  track.className = 'mail-coverage-track';
-  track.setAttribute('role', 'progressbar');
-  track.setAttribute('aria-valuenow', String(pct));
-  track.setAttribute('aria-valuemin', '0');
-  track.setAttribute('aria-valuemax', '100');
-  track.style.cssText = 'height:6px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden;margin-top:6px';
-  const fill = document.createElement('div');
-  fill.style.cssText = `height:100%;width:${pct}%;background:${pct >= 60 ? '#34a853' : '#e8a13a'};transition:width .2s ease`;
-  track.append(fill);
-  return track;
-}
-
 /**
- * The coverage/guidance sub-block under the Mail row. Chooses copy from the coverage `state`:
- *   needs-fda / no-mail-store / unreadable → a single explanatory/empty line (no bar),
- *   ok → the honest figure + bar + the "synced to this Mac" caveat,
- *   no-all-mail / mostly-partial / no-local-store → figure + bar + the two Gmail deep-links + Open Mail.
- * Returns null when there's nothing to show (toggle off and coverage healthy/absent).
+ * Build the RICH content node for the Mail row's inline ⓘ popover. ALL the coverage detail lives here
+ * (the row itself stays compact — just Ready + a count). Copy is chosen from the coverage `state`:
+ *   needs-fda / no-mail-store / unreadable → a single explanatory line (the actionable next step),
+ *   healthy/partial → the honest "N of ~M (~P%)" figure, the "synced to this Mac" caveat, the
+ *     download-more guidance, and the three Gmail/Mail deep-link actions.
+ * The actions are ALWAYS present whenever there's local mail (not gated on a degraded state), so the
+ * user can always reach the Gmail settings that widen their local history.
  */
-function renderMailCoverageBlock() {
-  const wrap = document.createElement('div');
-  wrap.className = 'mail-coverage';
-  wrap.style.cssText = 'margin-top:8px;font-size:12px;line-height:1.5;opacity:.9';
-
-  const line = (text) => {
-    const p = document.createElement('div');
-    p.textContent = text;
-    return p;
+function mailInfoContent(r) {
+  const frag = document.createElement('span');
+  frag.className = 'mail-info';
+  const line = (text, cls) => {
+    const d = document.createElement('div');
+    d.className = cls ? `mail-info-line ${cls}` : 'mail-info-line';
+    d.textContent = text;
+    return d;
   };
 
-  if (mailCoverageLoading && !mailCoverageReport) {
-    wrap.append(line('Checking how much of your mail is already on this Mac…'));
-    return wrap;
-  }
-  const r = mailCoverageReport;
-  if (!r) {
-    // Not loaded yet (FDA off, or not probed). Nudge toward the FDA control the panel already shows.
-    if (!fdaGranted) wrap.append(line('Grant Full Disk Access above so Dunbar can read the mail already on this Mac.'));
-    else return null;
-    return wrap;
-  }
-
-  if (r.state === 'needs-fda') {
-    wrap.append(line('Grant Full Disk Access above so Dunbar can read the mail already on this Mac.'));
-    return wrap;
+  if (!fdaGranted || !r || r.state === 'needs-fda') {
+    frag.append(line('Grant Full Disk Access above so Dunbar can read the email Apple Mail has already downloaded to this Mac.'));
+    return frag;
   }
   if (r.state === 'no-mail-store') {
-    wrap.append(line('Apple Mail isn’t set up on this Mac, so there’s no local mail to read. Add your account in Mail, let it sync, then check back.'));
-    return wrap;
+    frag.append(line('Apple Mail isn’t set up on this Mac, so there’s no local mail to read. Add your account in Mail, let it sync, then check back.'));
+    return frag;
   }
   if (r.state === 'unreadable') {
-    wrap.append(line('Couldn’t read the local Mail database. Make sure Full Disk Access is granted and Mail has run at least once.'));
-    return wrap;
+    frag.append(line('Couldn’t read the local Mail database. Make sure Full Disk Access is granted and Mail has run at least once.'));
+    return frag;
   }
 
-  // Healthy or partial: show the honest figure + bar.
   const known = Number(r.totalKnown || 0);
   const full = Number(r.fullyCached || 0);
   const pct = typeof r.percent === 'number' ? Math.round(r.percent * 100) : (known ? Math.round((full / known) * 100) : 0);
-  wrap.append(line(`Dunbar can read ${full.toLocaleString()} of ~${known.toLocaleString()} emails already on this Mac (~${pct}%).`));
-  wrap.append(mailCoverageBar(r.percent != null ? r.percent : (known ? full / known : 0)));
-  if (r.caveat) {
-    const cav = line(r.caveat);
-    cav.style.cssText = 'margin-top:4px;opacity:.7';
-    wrap.append(cav);
-  }
+  frag.append(line(`Dunbar can read ${full.toLocaleString()} of ~${known.toLocaleString()} emails already on this Mac (~${pct}%).`));
+  frag.append(line(
+    r.caveat || 'This counts mail already synced to this Mac by Apple Mail — which can be fewer than everything on Gmail.',
+    'mail-info-muted',
+  ));
+  frag.append(line('To download more of your mail locally, set Gmail’s folder size limits to “Do not limit”, then open Mail and let it finish syncing.'));
 
-  // Detect-and-guide (lightweight — links + Open Mail, never an automated Rebuild) for the gates.
-  if (r.state === 'no-all-mail' || r.state === 'mostly-partial' || r.state === 'no-local-store') {
-    const tip = line(
-      r.state === 'no-all-mail'
-        ? 'To reach more of your Gmail history, turn on “Show in IMAP” for All Mail and set folder size limits to “Do not limit”, then open Mail and let it sync.'
-        : 'To download more of your mail locally, set Gmail’s folder size limits to “Do not limit”, then open Mail and let it finish syncing.',
-    );
-    tip.style.cssText = 'margin-top:6px';
-    wrap.append(tip);
+  const actions = controlsGroup(
+    [
+      button('Gmail: don’t limit folder size', 'ghost', () => window.dunbar.openExternal(GMAIL_IMAP_SETTINGS_URL)),
+      button('Gmail: show All Mail in IMAP', 'ghost', () => window.dunbar.openExternal(GMAIL_LABELS_SETTINGS_URL)),
+      button('Open Mail', 'ghost', () => window.dunbar.openMailApp()),
+    ],
+    [],
+  );
+  actions.classList.add('mail-info-actions');
+  frag.append(actions);
+  return frag;
+}
 
-    const steps = controlsGroup(
-      [
-        button('Gmail: don’t limit folder size', 'ghost', () => window.dunbar.openExternal(GMAIL_IMAP_SETTINGS_URL)),
-        button('Gmail: show All Mail in IMAP', 'ghost', () => window.dunbar.openExternal(GMAIL_LABELS_SETTINGS_URL)),
-        button('Open Mail', 'ghost', () => window.dunbar.openMailApp()),
-      ],
-      [],
-    );
-    steps.style.cssText = 'margin-top:6px';
-    wrap.append(steps);
-  }
-  return wrap;
+/** The compact warn-pill text for a degraded coverage state (detail stays in the ⓘ popover). */
+function mailShortStatus(r) {
+  if (!r || r.state === 'needs-fda') return 'Grant Full Disk Access';
+  if (r.state === 'no-mail-store') return 'Apple Mail not set up';
+  if (r.state === 'unreadable') return 'Can’t read local mail';
+  return 'Not available';
 }
 
 /**
- * The Mail connection row: a checkbox-style opt-in toggle (persisted in main) plus a local-coverage
- * readout + detect-and-guide, built as its own <li> (like renderGcalRow). Kicks the one-time enabled
- * read + a coverage load (when FDA is granted) so the row self-populates on first render.
+ * The Mail connection row — now the SAME standard pattern as the db/Contacts rows (shared checkbox +
+ * logo + label built by renderSources; this fills in the inline ⓘ + right-aligned status badges).
+ * The leading checkbox is the persistent Assistant opt-in (onToggleMail → persisted in main), NOT a
+ * batch-import selection. FDA-gated exactly like the db rows: locked until Full Disk Access is granted.
+ * When available the row shows a green "Ready" pill + a compact available-email count; every other
+ * detail (coverage figure, caveat, Gmail/Mail actions) lives in the inline ⓘ popover.
  */
-function renderMailRow(src) {
+function renderMailRow(li, checkbox, src) {
   ensureMailEnabledLoaded();
-  if (fdaGranted && !mailCoverageReport && !mailCoverageLoading) loadMailCoverage(false);
 
-  const li = document.createElement('li');
-  li.className = 'source';
+  // FDA is the one gate for reading the local Mail store — lock the row with the section like db rows.
+  if (!fdaGranted) {
+    li.classList.add('locked');
+    checkbox.checked = false;
+    checkbox.disabled = true;
+    li.append(infoAffordance(mailInfoContent(null)));
+    li.append(controlsGroup([], [badge('Locked')]));
+    return;
+  }
 
-  const checkbox = document.createElement('input');
-  checkbox.type = 'checkbox';
-  checkbox.id = `src-${src.id}`;
-  checkbox.dataset.sourceId = src.id;
-  checkbox.dataset.kind = 'mail'; // NOT 'db' → excluded from the CSV/frequency batch (selectedDbSources)
+  if (!mailCoverageReport && !mailCoverageLoading) loadMailCoverage(false);
+  const r = mailCoverageReport;
+
+  // The checkbox is the persistent opt-in (enable mining), not a one-shot selection.
+  checkbox.disabled = false;
   checkbox.checked = Boolean(mailEnabled);
   checkbox.setAttribute('aria-label', mailEnabled ? 'Mail connected' : 'Mail not connected');
   checkbox.addEventListener('change', (e) => onToggleMail(e.target.checked));
 
-  const label = document.createElement('label');
-  label.className = 'label';
-  label.setAttribute('for', checkbox.id);
-  label.textContent = src.label;
+  // Inline ⓘ holds ALL the detail; the row stays compact.
+  li.append(infoAffordance(mailInfoContent(r)));
 
-  const logo = sourceLogo(src);
-  if (logo) li.append(checkbox, logo, label);
-  else li.append(checkbox, label);
-
-  if (src.steps) li.append(infoAffordance(src.steps));
-
-  // Compact status pill on the row's right, mirroring the other connection rows.
+  // Right-aligned status badges: Ready + an available-email count (mirrors the other rows' pills).
   const badges = [];
-  if (mailEnabled) badges.push(badge('Connected ✓', 'ok'));
-  if (badges.length) li.append(controlsGroup([], badges));
-
-  const block = renderMailCoverageBlock();
-  if (block) li.append(block);
-
-  return li;
+  const degraded = !r || r.state === 'needs-fda' || r.state === 'no-mail-store' || r.state === 'unreadable';
+  if (mailCoverageLoading && !r) {
+    badges.push(badge('Checking…'));
+  } else if (degraded) {
+    badges.push(badge(mailShortStatus(r), 'warn'));
+  } else {
+    badges.push(badge('Ready', 'ok'));
+    badges.push(badge(`${Number(r.fullyCached || 0).toLocaleString()} emails`));
+  }
+  li.append(controlsGroup([], badges));
 }
 
 /**
@@ -2021,13 +1976,6 @@ function renderSources() {
       els.sourceList.append(renderGcalRow(src));
       continue;
     }
-    // Mail is a checkbox-less connection row (an Assistant opt-in toggle + local-coverage readout),
-    // built by renderMailRow rather than the shared batch-checkbox path below. See renderMailRow.
-    if (src.kind === 'mail') {
-      els.sourceList.append(renderMailRow(src));
-      continue;
-    }
-
     const li = document.createElement('li');
     li.className = 'source';
 
@@ -2054,6 +2002,7 @@ function renderSources() {
     if (src.kind === 'archive') renderArchiveRow(li, checkbox, src);
     // Phone calls reuse the FDA-gated `db` row treatment (auto-check when Ready, availability badges).
     else if (src.kind === 'callhistory') renderDbRow(li, checkbox, src);
+    else if (src.kind === 'mail') renderMailRow(li, checkbox, src);
     else if (src.kind === 'contacts') renderContactsRow(li, checkbox, src);
     else if (src.kind === 'spreadsheet') renderSpreadsheetRow(li, checkbox, src);
     else if (src.kind === 'email') renderEmailRow(li, checkbox, src);

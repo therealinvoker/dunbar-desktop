@@ -993,6 +993,30 @@ body {
   text-decoration: none;
 }
 
+/* Mail row's rich ⓘ content: the coverage figure, the "synced to this Mac" caveat, the download-more
+   guidance, and the three Gmail/Mail deep-link actions — all stacked inside the shared .info-pop so
+   the row itself stays compact (just Ready + an email count). */
+.mail-info-line {
+  margin-bottom: var(--space-sm);
+}
+
+.mail-info-line:last-child {
+  margin-bottom: 0;
+}
+
+.mail-info-muted {
+  color: var(--c-muted);
+}
+
+/* Left-align + wrap the action buttons inside the popover (the shared .source-controls right-aligns
+   them, which is wrong in this narrow popover context). */
+.mail-info-actions {
+  margin-top: var(--space-sm);
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
 /* Right-aligned controls group on the header row: action button(s) FIRST, then the status badge(s),
    so buttons sit BESIDE the badge instead of stacked below it. `margin-left:auto` pushes the whole
    group to the right edge of the row (past the label). Wraps gracefully on a narrow card. */
@@ -1011,74 +1035,32 @@ body {
   margin-left: 0;
 }
 
-/* Contacts write-back opt-in ("Let Dunbar update my Contacts"), Phase B step 1. Rendered as a
-   full-width sub-block under the readable Contacts row (the row is .source.archive → flex-wrap:wrap,
-   so flex-basis:100% drops this onto its own line). OFF by default. */
-.contacts-writeback {
-  flex-basis: 100%;
-  width: 100%;
-  margin-top: var(--space-sm);
-  padding-top: var(--space-sm);
-  border-top: 1px solid var(--c-border-strong);
-  /* One line: the toggle (checkbox + "Let Dunbar update my Contacts"), the ⓘ info, and the "Sync all
-     now" button flow inline; wrap only when the card is too narrow. --space-md matches .source so the
-     ⓘ (which carries a -space-sm nudge) sits the same small distance from the label as the other rows. */
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
+/* Contacts write-back opt-in ("Let Dunbar update my Contacts"), Phase B step 1.
+   The write-back opt-in now rides ON the Contacts row as a secondary, clearly-labelled toggle in the
+   right-aligned controls group (see contactsWritebackControl). It reads lighter than the row's primary
+   selection checkbox + label so the two controls are visually distinct on the one line. */
+.wb-inline {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-md);
-}
-
-.contacts-writeback .wb-toggle {
-  display: flex;
-  align-items: center;
-  /* --space-md matches the source rows so the checkbox → icon → label columns line up with the others. */
-  gap: var(--space-md);
-  font-weight: 600;
-  color: var(--c-ink);
+  gap: var(--space-sm);
+  font-size: 13px;
+  color: var(--c-muted);
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.contacts-writeback .wb-toggle input {
+.wb-inline input {
   accent-color: var(--c-accent);
 }
 
-.contacts-writeback .wb-note {
-  margin: 0;
-  color: var(--c-muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.contacts-writeback .wb-status {
+/* Transient write-back status ("Updated N contacts · M skipped", access hints, errors) drops onto its
+   own line below the Contacts row. */
+.wb-status {
+  flex-basis: 100%;
+  width: 100%;
   margin: var(--space-xs) 0 0;
   color: var(--c-muted);
   font-size: 12px;
-  flex-basis: 100%; /* transient status drops onto its own line below the one-line row */
-}
-
-/* Dunbar ring glyph reuses the .source-logo badge slot. It sits in a WHITE tile so the 28px boxed
-   footprint aligns with the other rows' colored logo boxes (the ring's colored strokes read on white
-   in both themes). */
-.contacts-writeback .wb-glyph {
-  background: var(--c-white);
-}
-
-.contacts-writeback .wb-auto {
-  margin: 0;
-  color: var(--c-ink);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-
-.contacts-writeback .badge.warn {
-  align-self: flex-start;
-}
-
-.contacts-writeback .btn {
-  align-self: center;
 }
 
 .source-actions {
