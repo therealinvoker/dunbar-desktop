@@ -5974,6 +5974,14 @@ renderSectionFromCache();
   // overlay, or a spurious beforeRemove during the open reconcile, would otherwise flash-then-vanish the
   // drawer we just opened. Reset on teardown. See renderer/assistantFront.js for the pure decision.
   let assistantFrontRevealedAt = 0;
+  // How many /person-overlay screens the guest currently reports stacked (window.__dunbarOverlayDepth),
+  // cached from the primed-front poll. The friend drawer can PUSH a second /person-overlay/<child> over
+  // a parent (tapping a linked family member); dismissing the CHILD pops back to the still-transparent
+  // PARENT overlay, so the front must stay armed. Depth ≥ 2 at a dismiss SIGNAL means "child pop → keep
+  // fronted"; depth ≤ 1 means the last overlay is leaving → lower. The ipc fast-path reads this cache
+  // (the child was opened well over a poll ago, so it reflects the stack at dismiss time). Defaults to 1
+  // (single overlay) and resets to 1 on open/teardown. See renderer/assistantFront.js.
+  let assistantFrontDepth = 1;
   // The app <webview>'s last-reported route (group-stripped), cached so closeAssistant can re-light
   // the correct app tab immediately without waiting for the next 700ms poll.
   let currentPath = '';
@@ -6297,6 +6305,7 @@ renderSectionFromCache();
     assistantFrontPrimed = false;
     assistantFrontDismissing = false;
     assistantFrontRevealedAt = 0;
+    assistantFrontDepth = 1;
     if (viewApp) viewApp.classList.remove('assistant-fronted', 'assistant-front-priming');
   }
   // Hide-then-lower teardown for a primed /person-overlay front, driven by the app's EARLY dismiss
@@ -6314,24 +6323,27 @@ renderSectionFromCache();
   // timer even if this is somehow re-entered, so the webview never stays stuck invisible.
   //
   // `reason` distinguishes a SIGNAL-based dismiss ('signal': the guest's `overlay-dismissing` ipc or its
-  // polled `__dunbarOverlayDismissing` flag) from a ROUTE-LEAVE ('route-left'). A SIGNAL that lands within
-  // a short grace of the reveal is IGNORED as spurious (a stale/echoed signal from a just-dismissed prior
-  // overlay, or a beforeRemove fired while expo-router reconciles the freshly pushed screen) — otherwise
-  // it flash-then-vanishes the drawer we just opened. A genuine user dismiss always lands well after the
-  // drawer animates in, so its immediate anti-flash hide is unchanged. Route-leave is never gated: a real
-  // navigation away is honored at once so a genuinely-gone drawer never stays stuck fronted.
+  // polled `__dunbarOverlayDismissing` flag) from a ROUTE-LEAVE ('route-left'). The pure helper
+  // (renderer/assistantFront.js) decides whether to actually lower:
+  //   - route-left → always lower (the guest genuinely left the /person-overlay family);
+  //   - a signal within the post-reveal grace → ignore (spurious stale/echoed signal — the flash-then-
+  //     vanish guard from before);
+  //   - a signal while ≥ 2 overlays are stacked → ignore (a stacked CHILD pop returns to a parent overlay
+  //     that must stay fronted; the guest animates child→parent inside the still-lifted webview);
+  //   - otherwise (the last overlay is leaving) → lower with the anti-flash hide.
   function beginPrimedFrontDismiss(reason) {
     if (!assistantFrontActive || !assistantFrontPrimed || assistantFrontDismissing) return;
-    if (
-      reason === 'signal' &&
+    const action =
       window.DunbarAssistantFront &&
-      window.DunbarAssistantFront.shouldSuppressPrimedFrontDismiss({
-        revealedAt: assistantFrontRevealedAt,
-        now: Date.now(),
-      })
-    ) {
-      return;
-    }
+      typeof window.DunbarAssistantFront.primedFrontDismissAction === 'function'
+        ? window.DunbarAssistantFront.primedFrontDismissAction({
+            reason,
+            overlayDepth: assistantFrontDepth,
+            revealedAt: assistantFrontRevealedAt,
+            now: Date.now(),
+          })
+        : 'lower';
+    if (action !== 'lower') return;
     assistantFrontDismissing = true;
     // A late reveal must not un-hide us mid-dismiss.
     if (assistantFrontRevealTimer) {
@@ -6373,6 +6385,7 @@ renderSectionFromCache();
     assistantFrontMatch = matchFn;
     assistantFrontPrimed = prime;
     assistantFrontDismissing = false;
+    assistantFrontDepth = 1;
     navigateApp(route);
     // Confirm the guest has PAINTED the (opacity:0) primed overlay via a double rAF, then reveal by
     // dropping the priming class. Hard-capped so we always reveal even if the paint signal never lands.
@@ -6412,7 +6425,7 @@ renderSectionFromCache();
     // ipc-message bridge is missed — a POLLED fallback for the event-based fast path. /request-info
     // keeps the byte-for-byte path-only query (no behavior change).
     const guestQuery = prime
-      ? 'JSON.stringify({p:(window.__dunbarPathname||(location&&location.pathname)||""),d:(window.__dunbarOverlayDismissing===true)})'
+      ? 'JSON.stringify({p:(window.__dunbarPathname||(location&&location.pathname)||""),d:(window.__dunbarOverlayDismissing===true),depth:(typeof window.__dunbarOverlayDepth==="number"?window.__dunbarOverlayDepth:1)})'
       : '(window.__dunbarPathname || (location && location.pathname) || "")';
     assistantFrontWatch = setInterval(() => {
       if (!assistantFrontActive || !appWebview || !appWebviewReady) return;
@@ -6427,6 +6440,12 @@ renderSectionFromCache();
               const parsed = JSON.parse(raw);
               path = typeof parsed.p === 'string' ? parsed.p : '';
               dismissing = parsed.d === true;
+              // Cache the guest's stacked-overlay depth so both this polled path AND the immediate
+              // ipc fast-path can tell a stacked child-pop (depth ≥ 2, keep fronted) from the last
+              // overlay leaving (depth ≤ 1, lower). See beginPrimedFrontDismiss / assistantFront.js.
+              if (typeof parsed.depth === 'number' && parsed.depth >= 0) {
+                assistantFrontDepth = parsed.depth;
+              }
             } catch {
               path = '';
             }
@@ -6435,6 +6454,7 @@ renderSectionFromCache();
           }
           // Primed dismiss (polled fallback): the app flagged the drawer as dismissing before the
           // route change lands — hide-then-lower now so no Circles frame flashes over the Assistant.
+          // beginPrimedFrontDismiss consults the cached depth so a stacked child-pop is NOT lowered.
           if (prime && assistantFrontSeenOpen && dismissing) {
             beginPrimedFrontDismiss('signal');
             return;
@@ -6644,8 +6664,10 @@ renderSectionFromCache();
     // the fronting watcher's polled __dunbarOverlayDismissing flag is the fallback. Gated on
     // `assistantFrontSeenOpen` (like the polled path) so an early/stale 'overlay-dismissing' — echoed
     // from a just-dismissed prior overlay or fired while the freshly pushed screen reconciles — can't
-    // tear down a front that hasn't even revealed yet; the grace inside beginPrimedFrontDismiss handles
-    // a stale signal that lands just AFTER the reveal.
+    // tear down a front that hasn't even revealed yet. beginPrimedFrontDismiss then applies the pure
+    // decision: the post-reveal grace ignores a stale signal just AFTER the reveal, and the cached
+    // overlay DEPTH ignores a stacked child-pop (dismissing a /person-overlay/<child> back to a parent
+    // overlay) so the parent drawer stays fronted — only the last overlay leaving actually lowers.
     wv.addEventListener('ipc-message', (e) => {
       if (
         e.channel === 'dunbar-guest' &&
