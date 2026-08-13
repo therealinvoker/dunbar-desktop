@@ -2180,8 +2180,24 @@ body {
   border-top: 1px solid var(--c-border);
 }
 
-.assistant-fields-grid > .assistant-field-wide > .assistant-field-hint {
+/* The disclosure paragraph under the toggle, then the live state hint beneath it. */
+.assistant-fields-grid > .assistant-field-wide > .assistant-toggle-detail {
   grid-row: 5;
+}
+
+.assistant-fields-grid > .assistant-field-wide > .assistant-field-hint {
+  grid-row: 6;
+}
+
+/* Indented to the toggle's text column so the paragraph reads as belonging to that setting rather
+   than to the grid as a whole. Sized like .assistant-field-hint, but in the body ink colour — it is
+   load-bearing disclosure, not a de-emphasised aside. */
+.assistant-toggle-detail {
+  margin: var(--space-xs) 0 0;
+  padding-left: calc(var(--space-sm) + 13px);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-ink);
 }
 
 /* Checkbox + its sentence on one baseline. Matches .assistant-confirm's affordance (the BYO trust

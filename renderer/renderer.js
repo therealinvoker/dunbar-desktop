@@ -2641,6 +2641,10 @@ function updateAssistantDiscoverGate() {
  * With no model the row is disabled and says so, rather than showing a tick that quietly does nothing.
  * The stored preference is deliberately NOT rewritten when the model is missing, so a user who has
  * this on keeps it on and it resumes when their model is ready.
+ *
+ * This hint carries only the STATE that the static markup can't: no model available, or switched off.
+ * What the setting DOES is stated in the disclosure paragraph above it (.assistant-toggle-detail), so
+ * the on-and-ready case adds nothing here rather than repeating that paragraph in miniature.
  */
 function updateAssistantAutoRequestUi() {
   const modelReady = Boolean(assistantSelectedProviderAvailable);
@@ -2652,7 +2656,7 @@ function updateAssistantAutoRequestUi() {
     return;
   }
   els.assistantAutoRequestHint.textContent = els.assistantAutoRequest && els.assistantAutoRequest.checked
-    ? 'Contacts you add from now on only — never the ones you already have — and a couple a day at most.'
+    ? ''
     : 'Dunbar won’t message anyone automatically. You can still send requests yourself.';
 }
 

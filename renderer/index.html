@@ -507,24 +507,10 @@
                   </button>
                 </h2>
                 <p class="panel-intro">
-                  The Assistant reads your local Messages, WhatsApp, and — when you connect it — the
-                  email Apple Mail has already downloaded <strong>on this Mac</strong>, using Apple’s
-                  on-device intelligence — no message or email text, and none of your contacts or
-                  notes, ever leaves your computer. It looks for the little things people mention in
-                  passing: birthdays, and the names of partners, kids and family, so Dunbar can
-                  remind you about the people who matter to the people you care about.
-                </p>
-                <!-- OUTBOUND DISCLOSURE. This sits OUTSIDE the collapsible body on purpose: the
-                     setting it describes is ON by default (whenever an on-device model is available)
-                     and it sends messages to real people in the user's name, so the user must be able
-                     to read what will happen without opening anything. Kept in the same voice as the
-                     paragraph above, and deliberately concrete about the three things that bound it —
-                     new contacts only, a few at a time, and where the off switch is. -->
-                <p class="panel-intro">
-                  <strong>Dunbar will message new contacts to ask for their details</strong> — their
-                  mailing address and birthday — and will thank them once you’ve saved what they send
-                  back. Only people you add from now on, never the contacts you already have, and only
-                  a couple a day. Turn it off below any time.
+                  The Assistant reads your locally stored connections — no message or email text,
+                  contacts or notes, ever leaves your computer. Assistant looks for the little things
+                  people mention in passing: birthdays, and the names of partners, kids and family, so
+                  Dunbar can remind you about the people who matter to the people you care about.
                 </p>
                 <div id="assistant-settings-body" class="assistant-settings-body">
                 <ul class="assistant-reqs">
@@ -624,6 +610,17 @@
                     <input id="assistant-auto-request" type="checkbox" />
                     <span>Use Assistant Request to ask new contacts for their information</span>
                   </label>
+                  <!-- OUTBOUND DISCLOSURE, sitting directly under the toggle it describes. The setting
+                       is ON by default (whenever an on-device model is available) and it sends messages
+                       to real people in the user's name, so it states plainly what will happen and the
+                       three things that bound it: new contacts only, a couple a day, and where the off
+                       switch is. The live hint below carries only the STATE (no model / switched off). -->
+                  <p class="assistant-toggle-detail">
+                    <strong>Dunbar will message new contacts to ask for their details</strong> — their
+                    mailing address and birthday — and will thank them once you’ve saved what they send
+                    back. Only people you add from now on, never the contacts you already have, and
+                    only a couple a day. Turn it off below any time.
+                  </p>
                   <span class="assistant-field-hint" id="assistant-auto-request-hint"></span>
                 </div>
                 </div>
