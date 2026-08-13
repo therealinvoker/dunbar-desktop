@@ -146,6 +146,9 @@ const SOURCE_LOGOS = {
   // standalone Google Calendar row reads distinctly from the (Apple) Calendar row above it.
   gcal: { file: 'googlecalendar.svg', color: '#4285F4' },
   contacts: { file: 'contacts.svg', color: '#C0714B' },
+  // Apple Mail row — a generic envelope glyph (NOT Apple's mark, like contacts/imessage) on a mail-blue
+  // tile, kept visually distinct from the Gmail-marked headers-only "Email" row below.
+  mail: { file: 'mail.svg', color: '#3A76F0' },
   instagram: { file: 'instagram.svg', color: '#E1306C' },
   facebook: { file: 'facebook.svg', color: '#1877F2' },
   linkedin: { file: 'linkedin.svg', color: '#0A66C2' },
@@ -1273,18 +1276,36 @@ function infoAffordance(text, link) {
     pop.append(' ', a);
   }
 
+  // Click-to-open/pin (not hover): once open the popover stays put so the pointer can travel onto it
+  // and click the links/buttons inside. It closes on the ⓘ again, click-outside (a captured
+  // document pointerdown while open), keyboard focus leaving the whole affordance, or Escape.
+  let onDocPointerDown = null;
   const setOpen = (open) => {
+    if (open === wrap.classList.contains('open')) return;
     wrap.classList.toggle('open', open);
     btn.setAttribute('aria-expanded', String(open));
+    if (open) {
+      onDocPointerDown = (ev) => {
+        if (!wrap.contains(ev.target)) setOpen(false);
+      };
+      // Defer so the very click that opened the popover doesn't immediately close it.
+      setTimeout(() => document.addEventListener('pointerdown', onDocPointerDown, true), 0);
+    } else if (onDocPointerDown) {
+      document.removeEventListener('pointerdown', onDocPointerDown, true);
+      onDocPointerDown = null;
+    }
   };
 
   btn.addEventListener('click', (e) => {
     e.preventDefault();
     setOpen(!wrap.classList.contains('open'));
   });
-  // Dismiss on blur (focus leaving the button + popover entirely) and on Escape.
+  // Keyboard: close when focus TABS out of the whole affordance (relatedTarget is a real element
+  // elsewhere). A null relatedTarget — e.g. a mouse click on the popover's own text — must NOT close
+  // it, or the panel would vanish before the user reaches a button (that's the click-outside case,
+  // handled by the captured pointerdown above).
   wrap.addEventListener('focusout', (e) => {
-    if (!wrap.contains(e.relatedTarget)) setOpen(false);
+    if (e.relatedTarget && !wrap.contains(e.relatedTarget)) setOpen(false);
   });
   wrap.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && wrap.classList.contains('open')) {
@@ -1692,6 +1713,10 @@ let mailCoverageLoading = false;
 // (verified current form) and is opened in the system browser via the open-external IPC.
 const GMAIL_IMAP_SETTINGS_URL = 'https://mail.google.com/mail/#settings/fwdandpop';
 const GMAIL_LABELS_SETTINGS_URL = 'https://mail.google.com/mail/#settings/labels';
+// System Settings ▸ Internet Accounts (Ventura+ deep-link; verified current for Sonoma/Sequoia). Opened
+// via the open-external IPC — its `x-apple.systempreferences:` scheme is allowlisted in main.js beside
+// http/https/mailto — so the user can see/manage which mail accounts feed Dunbar.
+const INTERNET_ACCOUNTS_URL = 'x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension';
 
 /** Read the persisted Mail opt-in once (best-effort) so the toggle reflects its saved state. */
 async function ensureMailEnabledLoaded() {
@@ -1784,10 +1809,14 @@ function mailInfoContent(r) {
   ));
   frag.append(line('To download more of your mail locally, set Gmail’s folder size limits to “Do not limit”, then open Mail and let it finish syncing.'));
 
+  const accountsBlock = mailAccountsBlock(r);
+  if (accountsBlock) frag.append(accountsBlock);
+
   const actions = controlsGroup(
     [
       button('Gmail: don’t limit folder size', 'ghost', () => window.dunbar.openExternal(GMAIL_IMAP_SETTINGS_URL)),
       button('Gmail: show All Mail in IMAP', 'ghost', () => window.dunbar.openExternal(GMAIL_LABELS_SETTINGS_URL)),
+      button('Manage accounts in System Settings', 'ghost', () => window.dunbar.openExternal(INTERNET_ACCOUNTS_URL)),
       button('Open Mail', 'ghost', () => window.dunbar.openMailApp()),
     ],
     [],
@@ -1795,6 +1824,43 @@ function mailInfoContent(r) {
   actions.classList.add('mail-info-actions');
   frag.append(actions);
   return frag;
+}
+
+/**
+ * The "which mailboxes am I reading" block for the ⓘ popover: one line per connected account with its
+ * resolved email address (from coverage metadata) and its own coverage figure. Accounts whose address
+ * couldn't be resolved fall back to a truthful "Gmail account" / "Mail account" label. Returns null
+ * when the report carries no per-account breakdown.
+ */
+function mailAccountsBlock(r) {
+  const accounts = Array.isArray(r.accounts) ? r.accounts : [];
+  if (!accounts.length) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'mail-info-line mail-info-accounts';
+
+  const head = document.createElement('div');
+  head.className = 'mail-info-accounts-head';
+  head.textContent = accounts.length === 1 ? 'Reading this account:' : `Reading these ${accounts.length} accounts:`;
+  wrap.append(head);
+
+  const list = document.createElement('ul');
+  list.className = 'mail-info-accounts-list';
+  for (const a of accounts) {
+    const item = document.createElement('li');
+    const label = a && a.address ? a.address : (a && a.isGmail ? 'Gmail account' : 'Mail account');
+    const full = Number((a && a.fullyCached) || 0).toLocaleString();
+    const known = Number((a && a.known) || 0).toLocaleString();
+    const name = document.createElement('span');
+    name.className = 'mail-info-account-name';
+    name.textContent = label;
+    const count = document.createElement('span');
+    count.className = 'mail-info-muted';
+    count.textContent = ` — ${full} of ~${known}`;
+    item.append(name, count);
+    list.append(item);
+  }
+  wrap.append(list);
+  return wrap;
 }
 
 /** The compact warn-pill text for a degraded coverage state (detail stays in the ⓘ popover). */
@@ -1846,8 +1912,9 @@ function renderMailRow(li, checkbox, src) {
   } else if (degraded) {
     badges.push(badge(mailShortStatus(r), 'warn'));
   } else {
-    badges.push(badge('Ready', 'ok'));
+    // Count on the LEFT, Ready pill on the RIGHT (swapped per feedback).
     badges.push(badge(`${Number(r.fullyCached || 0).toLocaleString()} emails`));
+    badges.push(badge('Ready', 'ok'));
   }
   li.append(controlsGroup([], badges));
 }

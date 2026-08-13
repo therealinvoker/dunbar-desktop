@@ -33,6 +33,7 @@ and Apple's marks are trademark-restricted, so these are neutral, SF-Symbols-sty
 | `imessage.svg` | Message bubble | iMessage / SMS | Generic system glyph, not Apple's mark |
 | `contacts.svg` | Person         | Contacts       | Generic system glyph, not Apple's mark |
 | `phone.svg`    | Handset        | Phone calls    | Generic system glyph, not Apple's mark |
+| `mail.svg`     | Envelope       | Mail (Apple Mail body mining) | Generic system glyph, not Apple's mark |
 
 **Note on Calendar:** there are two standalone calendar rows. The "Apple Calendar" row reads the
 Mac's (Apple) Calendar but displays the Google Calendar mark (a real, recognizable mark rather than a

@@ -49,6 +49,39 @@ test('Mail row shows a Ready badge + a compact available-email count', () => {
   );
 });
 
+test('Mail row shows the email COUNT first, then the Ready pill (swapped order)', () => {
+  const countPush = RENDERER.indexOf("badges.push(badge(`${Number(r.fullyCached || 0).toLocaleString()} emails`));");
+  const readyPush = RENDERER.indexOf("badges.push(badge('Ready', 'ok'));");
+  assert.ok(countPush !== -1 && readyPush !== -1, 'both badges should be pushed');
+  assert.ok(countPush < readyPush, 'the email count must be pushed BEFORE the Ready pill (count left, Ready right)');
+});
+
+test('Mail row has its own logo (SOURCE_LOGOS.mail + a bundled mail.svg asset)', () => {
+  assert.match(
+    RENDERER,
+    /mail:\s*\{\s*file:\s*'mail\.svg'/,
+    'SOURCE_LOGOS should map the mail row to a bundled mail.svg (same convention as the other rows)',
+  );
+  const svgPath = path.join(__dirname, '..', 'renderer', 'assets', 'logos', 'mail.svg');
+  assert.ok(fs.existsSync(svgPath), 'renderer/assets/logos/mail.svg should exist');
+  const svg = fs.readFileSync(svgPath, 'utf8');
+  assert.match(svg, /viewBox="0 0 24 24"/, 'the mail glyph should use the shared 24×24 viewBox');
+  assert.match(svg, /fill="#fff"/, 'the mail glyph should be white-filled to read on the colored tile');
+});
+
+test('The ⓘ popover is CLICK-TO-OPEN (pinned) and closes on click-outside/Escape — not hover', () => {
+  // Hover-reveal removed from CSS (it dropped the panel while the pointer travelled to it).
+  assert.ok(
+    !/\.source-info:hover \.info-pop/.test(STYLES),
+    'hover should no longer reveal the popover (it must be click-to-open so its buttons stay clickable)',
+  );
+  assert.match(STYLES, /\.source-info\.open \.info-pop\s*\{/, 'the popover reveals on the pinned .open state');
+  // Click toggles; a captured document pointerdown closes on click-outside; Escape closes.
+  assert.match(RENDERER, /document\.addEventListener\('pointerdown', onDocPointerDown, true\)/);
+  assert.match(RENDERER, /if \(!wrap\.contains\(ev\.target\)\) setOpen\(false\);/);
+  assert.match(RENDERER, /if \(e\.key === 'Escape'/);
+});
+
 test('Mail row is excluded from the batch-import gate (setActionsEnabled)', () => {
   assert.match(
     RENDERER,
@@ -75,12 +108,28 @@ test('The Mail ⓘ popover holds the exact required detail copy + the three acti
     ),
     'the download-more guidance should be present',
   );
-  for (const label of ['Gmail: don’t limit folder size', 'Gmail: show All Mail in IMAP', 'Open Mail']) {
+  for (const label of ['Gmail: don’t limit folder size', 'Gmail: show All Mail in IMAP', 'Manage accounts in System Settings', 'Open Mail']) {
     assert.ok(RENDERER.includes(label), `action "${label}" should be present`);
   }
   // The detail must be built INTO the ⓘ (mailInfoContent → infoAffordance), not left on the row.
   assert.match(RENDERER, /function mailInfoContent\(r\)/);
   assert.match(RENDERER, /li\.append\(infoAffordance\(mailInfoContent\(r\)\)\);/);
+});
+
+test('The ⓘ popover lists connected accounts (addresses w/ truthful Gmail-account fallback)', () => {
+  assert.match(RENDERER, /function mailAccountsBlock\(r\)/, 'an accounts-list builder should exist');
+  assert.match(RENDERER, /const accountsBlock = mailAccountsBlock\(r\);/, 'mailInfoContent should include the accounts block');
+  // Real identity when resolvable, otherwise a truthful fallback label.
+  assert.match(RENDERER, /a\.address \? a\.address : \(a && a\.isGmail \? 'Gmail account' : 'Mail account'\)/);
+  assert.match(RENDERER, /Reading these \$\{accounts\.length\} accounts:/);
+});
+
+test('The Internet Accounts deep-link is wired + passes the open-external allowlist', () => {
+  assert.ok(
+    RENDERER.includes("const INTERNET_ACCOUNTS_URL = 'x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension';"),
+    'the verified Internet Accounts deep-link constant should be present',
+  );
+  assert.match(RENDERER, /window\.dunbar\.openExternal\(INTERNET_ACCOUNTS_URL\)/, 'the action should open the deep-link via openExternal');
 });
 
 test('Gmail deep-links are account-agnostic (no /u/0/) and use the correct settings fragments', () => {
@@ -101,9 +150,13 @@ test('The Gmail/Mail actions are wired to the external-open + open-mail IPC', ()
   assert.match(RENDERER, /window\.dunbar\.openMailApp\(\)/);
 });
 
-test('main.js registers open-external with an http/https/mailto allowlist', () => {
+test('main.js open-external allowlist now also admits the System Settings (Internet Accounts) scheme', () => {
   assert.match(MAIN, /ipcMain\.handle\('open-external'/, 'the open-external IPC handler must exist');
-  assert.match(MAIN, /\/\^\(https\?\|mailto\):\/i/, 'open-external must allowlist http/https/mailto schemes');
+  assert.match(
+    MAIN,
+    /\/\^\(https\?\|mailto\|x-apple\\\.systempreferences\):\/i/,
+    'open-external must allowlist http/https/mailto + x-apple.systempreferences (for Internet Accounts)',
+  );
   assert.match(MAIN, /ipcMain\.handle\('open-mail-app'/, 'the open-mail-app IPC handler must exist');
 });
 

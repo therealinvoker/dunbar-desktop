@@ -45,6 +45,77 @@ function makeStore(uuid, { full = [], partial = [] } = {}) {
   return root;
 }
 
+/**
+ * Fake handle that ALSO answers the metadata address-resolution queries (sender in Sent mailboxes,
+ * else top recipient) used to surface each account's own email. `sender`/`recipient` are the addresses
+ * returned for those two query shapes.
+ */
+function fakeDbWithAddresses(dataset, { sender = null, recipient = null } = {}) {
+  return {
+    prepare(sql) {
+      return {
+        all(...args) {
+          if (/FROM mailboxes/.test(sql)) {
+            return dataset.mailboxes.map((m) => ({ ROWID: m.ROWID, url: m.url, total_count: m.total_count || 0 }));
+          }
+          if (/ROWID AS rowid FROM messages WHERE mailbox IN/.test(sql)) {
+            const ids = new Set(args.map(Number));
+            return dataset.messages.filter((m) => ids.has(Number(m.mailbox))).map((m) => ({ rowid: m.rowid }));
+          }
+          if (/JOIN addresses a ON m\.sender = a\.ROWID/.test(sql)) {
+            return sender ? [{ address: sender }] : [];
+          }
+          if (/JOIN addresses a ON r\.address = a\.ROWID/.test(sql)) {
+            return recipient ? [{ address: recipient }] : [];
+          }
+          return [];
+        },
+      };
+    },
+    close() {},
+  };
+}
+
+test('account address resolves from the Sent sender (preferred over recipient)', () => {
+  const root = makeStore('ACCT-A', { full: [100] });
+  const dataset = {
+    mailboxes: [
+      { ROWID: 1, url: 'imap://ACCT-A/%5BGmail%5D/All%20Mail', total_count: 1 },
+      { ROWID: 2, url: 'imap://ACCT-A/%5BGmail%5D/Sent%20Mail' },
+    ],
+    messages: [{ rowid: 100, mailbox: 1 }],
+  };
+  const r = computeCoverage({
+    mailRoot: root,
+    openDb: () => fakeDbWithAddresses(dataset, { sender: 'Me@Example.com', recipient: 'them@example.com' }),
+  });
+  assert.strictEqual(r.accounts.length, 1);
+  assert.strictEqual(r.accounts[0].address, 'me@example.com', 'sent-sender wins and is lowercased');
+});
+
+test('account address falls back to the dominant recipient when no Sent sender', () => {
+  const root = makeStore('ACCT-A', { full: [100] });
+  const dataset = {
+    mailboxes: [{ ROWID: 1, url: 'imap://ACCT-A/%5BGmail%5D/All%20Mail', total_count: 1 }],
+    messages: [{ rowid: 100, mailbox: 1 }],
+  };
+  const r = computeCoverage({
+    mailRoot: root,
+    openDb: () => fakeDbWithAddresses(dataset, { sender: null, recipient: 'owner@example.com' }),
+  });
+  assert.strictEqual(r.accounts[0].address, 'owner@example.com');
+});
+
+test('account address is null (truthful fallback) when neither resolves', () => {
+  const root = makeStore('ACCT-A', { full: [100] });
+  const dataset = {
+    mailboxes: [{ ROWID: 1, url: 'imap://ACCT-A/%5BGmail%5D/All%20Mail', total_count: 1 }],
+    messages: [{ rowid: 100, mailbox: 1 }],
+  };
+  const r = computeCoverage({ mailRoot: root, openDb: () => fakeDbWithAddresses(dataset, {}) });
+  assert.strictEqual(r.accounts[0].address, null);
+});
+
 test('no ~/Library/Mail → state no-mail-store', () => {
   const r = computeCoverage({ mailRoot: path.join(os.tmpdir(), 'dunbar-none-xyz') });
   assert.strictEqual(r.available, false);

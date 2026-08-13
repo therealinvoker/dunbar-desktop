@@ -3514,11 +3514,13 @@ ipcMain.handle('open-export-url', async (_event, platform) => {
 });
 
 // Open an arbitrary EXTERNAL URL in the default browser (Connections ▸ Mail's Gmail-settings
-// deep-links). Allowlisted to http/https/mailto so the renderer can't route it into a local scheme;
-// always via shell.openExternal (never the Electron window). → { ok } / { ok:false }.
+// deep-links) or a System Settings pane (the "Manage accounts in System Settings" ▸ Internet Accounts
+// link). Allowlisted to http/https/mailto + the `x-apple.systempreferences:` scheme so the renderer
+// can't route it into an arbitrary local scheme; always via shell.openExternal (never the Electron
+// window). → { ok } / { ok:false }.
 ipcMain.handle('open-external', async (_event, url) => {
   const raw = String(url || '');
-  if (!/^(https?|mailto):/i.test(raw)) return { ok: false };
+  if (!/^(https?|mailto|x-apple\.systempreferences):/i.test(raw)) return { ok: false };
   try {
     await shell.openExternal(raw);
     return { ok: true };

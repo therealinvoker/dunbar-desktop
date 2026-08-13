@@ -966,8 +966,10 @@ body {
   pointer-events: none;
 }
 
-.source-info:hover .info-pop,
-.source-info:focus-within .info-pop,
+/* CLICK-TO-OPEN (not hover): the popover is shown only when pinned open via the ⓘ button (`.open`).
+   Hover-reveal was removed because the pointer loses the panel while travelling from the trigger to
+   it, and the popover carries links/buttons that MUST stay reliably clickable. Dismiss via the ⓘ
+   again, click-outside, or Escape (see infoAffordance). */
 .source-info.open .info-pop {
   opacity: 1;
   visibility: visible;
@@ -1006,6 +1008,24 @@ body {
 
 .mail-info-muted {
   color: var(--c-muted);
+}
+
+/* Connected-accounts list inside the ⓘ popover: which mailboxes Dunbar is reading (address + its own
+   coverage figure), so the count on the row is attributable to specific accounts. */
+.mail-info-accounts-head {
+  margin-bottom: 2px;
+}
+
+.mail-info-accounts-list {
+  margin: 0;
+  padding-left: var(--space-md);
+  list-style: disc;
+}
+
+.mail-info-account-name {
+  color: var(--c-ink);
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
 }
 
 /* Left-align + wrap the action buttons inside the popover (the shared .source-controls right-aligns
