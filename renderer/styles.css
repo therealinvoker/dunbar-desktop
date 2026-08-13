@@ -1028,6 +1028,30 @@ body {
   word-break: break-all;
 }
 
+/* Opt-in "update last-contacted from email" flow inside the Mail ⓘ. The movers list is capped +
+   scrollable so a large preview never blows the popover height. */
+.mail-tp {
+  border-top: 1px solid var(--c-border-strong);
+  padding-top: var(--space-sm);
+}
+
+.mail-tp-body:empty {
+  display: none;
+}
+
+.mail-tp-movers {
+  margin: var(--space-sm) 0 0;
+  padding-left: var(--space-md);
+  list-style: disc;
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.mail-tp-movers li {
+  margin-bottom: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Left-align + wrap the action buttons inside the popover (the shared .source-controls right-aligns
    them, which is wrong in this narrow popover context). */
 .mail-info-actions {

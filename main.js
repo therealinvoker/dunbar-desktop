@@ -98,12 +98,17 @@ const modelDownload = require('./lib/modelDownload');
 const assistantJob = require('./lib/assistantJob');
 const mailCandidates = require('./lib/mailCandidates');
 const mailCoverage = require('./lib/mailCoverage');
+const mailTouchpoints = require('./lib/mailTouchpoints');
 const personSearch = require('./lib/personSearch');
 
 // Synced `settings` key for the Connections ▸ Mail opt-in. 'true' → the Apple Mail body miner runs
 // during Discover; anything else (default) → it contributes nothing. Persisted like every other
 // Assistant setting (assistant-get/set-settings) so it also syncs to the phone.
 const MAIL_ENABLED_SETTING = 'assistant_mail_enabled';
+// Records that the user has APPLIED email-derived last-contacted touchpoints at least once (set true
+// by mail-touchpoints-apply). Purely informational for the UI — it does NOT auto-run anything: the
+// scan + write happen ONLY when the user explicitly triggers preview/apply. Off by default.
+const MAIL_TOUCHPOINTS_ENABLED_SETTING = 'mail_touchpoints_enabled';
 const messages = require('./lib/messages');
 const messagesSend = require('./lib/messagesSend');
 const { startAppServer } = require('./lib/appServer');
@@ -2139,6 +2144,77 @@ ipcMain.handle('mail-connection-get', async () => ({
 ipcMain.handle('mail-connection-set', async (_event, enabled) => {
   appdb.setSetting(MAIL_ENABLED_SETTING, enabled ? 'true' : 'false');
   return { ok: true, enabled: Boolean(enabled) };
+});
+
+// Build the email→person index (normalized address → { personId, name, lastContactAtMs }) used by the
+// email-touchpoint preview/apply matcher. MATCH-ONLY: only addresses that already belong to a Dunbar
+// person appear here, so an unknown address can never mint a person. First writer wins on the rare
+// address shared by two people (a collision the UI surfaces as a single matched person).
+function buildEmailToPersonIndex() {
+  const index = new Map();
+  for (const p of appdb.listPeopleEmailAnchors()) {
+    for (const email of p.emails) {
+      if (!index.has(email)) index.set(email, { personId: p.personId, name: p.name, lastContactAtMs: p.lastContactAtMs });
+    }
+  }
+  return index;
+}
+
+// DRY-RUN preview for email-derived last-contacted (Connections ▸ Mail ▸ "Update last-contacted from
+// email"). Reads Envelope Index METADATA only + the app DB, computes how many people would change and
+// the top movers, and WRITES NOTHING. FDA-gated. Never throws. This is the gate the user reviews
+// before any apply. → { available, enabled, stats, totalChanged, movedGt30, movers, … } | failure state.
+ipcMain.handle('mail-touchpoints-preview', async () => {
+  const fda = probeFullDiskAccess();
+  if (!fda.granted) return { available: false, state: 'needs-fda' };
+  let scan;
+  try {
+    scan = mailTouchpoints.scanTouchpoints({ since: null }); // full known history → truest last-contacted
+  } catch (err) {
+    return { available: false, state: 'unreadable', error: describeError(err) };
+  }
+  const emailToPerson = buildEmailToPersonIndex();
+  const preview = mailTouchpoints.computeTouchpointPreview({ contacts: scan.contacts, emailToPerson, topN: 50 });
+  return {
+    available: true,
+    state: 'ok',
+    enabled: appdb.getSetting(MAIL_TOUCHPOINTS_ENABLED_SETTING) === 'true',
+    stats: scan.stats,
+    ...preview,
+  };
+});
+
+// APPLY email-derived last-contacted touchpoints — the ONLY write path, invoked exclusively when the
+// user clicks Apply after reviewing the preview. Recomputes from the live store (never trusts a stale
+// preview), then for each MATCHED person whose email date is NEWER than their current anchor, upserts
+// the neutral deterministic "Imported" touchpoint and advances last_contact_at — all under the shared
+// writeQueue mutex, idempotent + re-runnable. FDA-gated. → { ok, peopleChanged, written, anchored }.
+ipcMain.handle('mail-touchpoints-apply', async () => {
+  const fda = probeFullDiskAccess();
+  if (!fda.granted) return { ok: false, error: 'Full Disk Access is required to read local Mail.' };
+  let scan;
+  try {
+    scan = mailTouchpoints.scanTouchpoints({ since: null });
+  } catch (err) {
+    return { ok: false, error: describeError(err) };
+  }
+  const emailToPerson = buildEmailToPersonIndex();
+  const { groups } = mailTouchpoints.groupByPerson(scan.contacts, emailToPerson);
+  const toWrite = [...groups.values()].filter(
+    (g) => g.proposedMs !== null && (g.lastContactAtMs === null || g.proposedMs > g.lastContactAtMs),
+  );
+  const result = await runExclusive(() => {
+    let written = 0;
+    let anchored = 0;
+    for (const g of toWrite) {
+      const r = appdb.upsertImportedTouchpoint({ personId: g.personId, occurredAt: g.proposedMs });
+      if (r && r.written) written += 1;
+      if (r && r.anchored) anchored += 1;
+    }
+    return { written, anchored };
+  });
+  appdb.setSetting(MAIL_TOUCHPOINTS_ENABLED_SETTING, 'true');
+  return { ok: true, peopleChanged: toWrite.length, ...result };
 });
 
 // Read a set of Assistant settings from the synced `settings` table by key. Returns { key: value|null }

@@ -405,6 +405,19 @@ contextBridge.exposeInMainWorld('dunbar', {
   /** Connections ▸ Mail: persist the opt-in toggle (synced `settings`) → { ok, enabled }. */
   mailConnectionSet: (enabled) => ipcRenderer.invoke('mail-connection-set', enabled),
 
+  /**
+   * Connections ▸ Mail: DRY-RUN preview of email-derived last-contacted. Reads Mail metadata + the app
+   * DB and returns the impact (how many people would change, top movers, exclusion stats). Writes
+   * nothing — this is the gate the user reviews before applying.
+   */
+  mailTouchpointsPreview: () => ipcRenderer.invoke('mail-touchpoints-preview'),
+
+  /**
+   * Connections ▸ Mail: APPLY email-derived last-contacted touchpoints (the only write path; invoked
+   * only when the user confirms after the preview) → { ok, peopleChanged, written, anchored }.
+   */
+  mailTouchpointsApply: () => ipcRenderer.invoke('mail-touchpoints-apply'),
+
   /** Open an external http/https/mailto URL in the default browser (Mail card's Gmail deep-links). */
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
 

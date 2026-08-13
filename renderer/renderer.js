@@ -1812,6 +1812,8 @@ function mailInfoContent(r) {
   const accountsBlock = mailAccountsBlock(r);
   if (accountsBlock) frag.append(accountsBlock);
 
+  frag.append(mailTouchpointsSection());
+
   const actions = controlsGroup(
     [
       button('Gmail: don’t limit folder size', 'ghost', () => window.dunbar.openExternal(GMAIL_IMAP_SETTINGS_URL)),
@@ -1861,6 +1863,124 @@ function mailAccountsBlock(r) {
   }
   wrap.append(list);
   return wrap;
+}
+
+/** Format an epoch-ms last-contacted as YYYY-MM-DD (or '—' when absent). */
+function mailTpDate(ms) {
+  if (ms == null || !Number.isFinite(Number(ms))) return '—';
+  return new Date(Number(ms)).toISOString().slice(0, 10);
+}
+
+/**
+ * The OPT-IN "update last-contacted from email" flow inside the Mail ⓘ. Off by default: nothing runs
+ * until the user clicks Preview (a read-only dry-run). The preview renders the impact + a list of top
+ * movers and only THEN offers Apply (the sole write). Apply is idempotent/re-runnable and only ever
+ * advances a person's last-contacted, never regresses it.
+ */
+function mailTouchpointsSection() {
+  const wrap = document.createElement('div');
+  wrap.className = 'mail-info-line mail-tp';
+
+  const head = document.createElement('div');
+  head.className = 'mail-info-accounts-head';
+  head.textContent = 'Update last-contacted from email';
+
+  const desc = document.createElement('div');
+  desc.className = 'mail-info-muted';
+  desc.textContent =
+    'Uses email send/receive dates for ~100% of known mail (vs ~71% for Discover’s body reading). '
+    + 'This changes last-contacted, which drives Today nudges and the Circles “days ago”. It’s off by '
+    + 'default — preview the impact first. Applying only ever moves a date forward, and is re-runnable.';
+
+  const body = document.createElement('div');
+  body.className = 'mail-tp-body';
+
+  const previewBtn = button('Preview last-contacted updates', 'ghost', async () => {
+    body.textContent = 'Computing preview…';
+    let res;
+    try {
+      res = await window.dunbar.mailTouchpointsPreview();
+    } catch {
+      body.textContent = 'Preview failed — please try again.';
+      return;
+    }
+    renderMailTouchpointsPreview(body, res);
+  });
+  const actions = controlsGroup([previewBtn], []);
+  actions.classList.add('mail-info-actions');
+
+  wrap.append(head, desc, actions, body);
+  return wrap;
+}
+
+/** Render a completed dry-run preview into `container`, with an Apply button when there are changes. */
+function renderMailTouchpointsPreview(container, res) {
+  container.textContent = '';
+  const line = (text, cls) => {
+    const d = document.createElement('div');
+    d.className = cls ? `mail-info-line ${cls}` : 'mail-info-line';
+    d.textContent = text;
+    return d;
+  };
+
+  if (!res || res.available === false) {
+    container.append(line(res && res.state === 'needs-fda' ? 'Grant Full Disk Access first.' : 'Couldn’t read local Mail.'));
+    return;
+  }
+
+  const s = res.stats || {};
+  container.append(line(
+    `${Number(res.totalChanged || 0).toLocaleString()} people would get a newer last-contacted `
+    + `(${Number(res.movedGt30 || 0).toLocaleString()} by more than 30 days).`,
+  ));
+  container.append(line(
+    `Matched ${Number(res.matchedPeople || 0).toLocaleString()} people · `
+    + `${Number(res.unmatchedAddresses || 0).toLocaleString()} addresses matched no one. `
+    + `Excluded ${Number(s.bulkDropped || 0).toLocaleString()} bulk, `
+    + `${Number(s.fanoutDropped || 0).toLocaleString()} fan-out, `
+    + `${Number(s.listOnlyDropped || 0).toLocaleString()} list-only.`,
+    'mail-info-muted',
+  ));
+
+  const movers = Array.isArray(res.movers) ? res.movers : [];
+  if (movers.length) {
+    const list = document.createElement('ul');
+    list.className = 'mail-tp-movers';
+    for (const m of movers.slice(0, 8)) {
+      const li = document.createElement('li');
+      const delta = m.deltaDays == null ? 'new' : `+${Number(m.deltaDays).toLocaleString()}d`;
+      const who = m.name || m.matchedAddress || '(unknown)';
+      li.textContent = `${who}: ${mailTpDate(m.currentLastContactedAt)} → ${mailTpDate(m.proposedLastContactedAt)} (${delta}, ${Number(m.messageCount || 0).toLocaleString()} msgs)`;
+      list.append(li);
+    }
+    container.append(list);
+  }
+
+  if (Number(res.totalChanged || 0) > 0) {
+    const applyBtn = button('Apply to my data', 'primary', async () => {
+      applyBtn.disabled = true;
+      applyBtn.textContent = 'Applying…';
+      let ap;
+      try {
+        ap = await window.dunbar.mailTouchpointsApply();
+      } catch {
+        applyBtn.textContent = 'Apply failed';
+        applyBtn.disabled = false;
+        return;
+      }
+      container.textContent = '';
+      container.append(line(
+        ap && ap.ok
+          ? `Updated ${Number(ap.peopleChanged || 0).toLocaleString()} people. Re-run anytime — it only advances dates, never regresses them.`
+          : `Apply failed: ${ap && ap.error ? ap.error : 'unknown error'}`,
+      ));
+    });
+    const applyRow = controlsGroup([applyBtn], []);
+    applyRow.classList.add('mail-info-actions');
+    container.append(applyRow);
+  } else {
+    container.append(line('Nothing to change — every matched person already has a newer last-contacted.', 'mail-info-muted'));
+  }
 }
 
 /** The compact warn-pill text for a degraded coverage state (detail stays in the ⓘ popover). */
