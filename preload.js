@@ -392,6 +392,26 @@ contextBridge.exposeInMainWorld('dunbar', {
   pickSpreadsheet: () => ipcRenderer.invoke('pick-spreadsheet'),
 
   /**
+   * Connections ▸ Mail (Apple Mail body mining, Option A): compute the honest local-mail coverage
+   * figure + failure state for the Mail card → { available, enabled, state, totalKnown, fullyCached,
+   * partial, percent, accounts:[…], caveat }. `state` ∈ needs-fda | no-mail-store | unreadable |
+   * no-local-store | no-all-mail | mostly-partial | ok. Read-only; never rejects.
+   */
+  mailCoverage: () => ipcRenderer.invoke('mail-coverage'),
+
+  /** Connections ▸ Mail: read the opt-in toggle's persisted state → { enabled }. */
+  mailConnectionGet: () => ipcRenderer.invoke('mail-connection-get'),
+
+  /** Connections ▸ Mail: persist the opt-in toggle (synced `settings`) → { ok, enabled }. */
+  mailConnectionSet: (enabled) => ipcRenderer.invoke('mail-connection-set', enabled),
+
+  /** Open an external http/https/mailto URL in the default browser (Mail card's Gmail deep-links). */
+  openExternal: (url) => ipcRenderer.invoke('open-external', url),
+
+  /** Bring Apple Mail to the front so it can finish syncing (Mail card's "Open Mail" step). */
+  openMailApp: () => ipcRenderer.invoke('open-mail-app'),
+
+  /**
    * Phase 2 full-DB sync (inbound): fetch the phone's whole dunbar.db over the LAN ({ host, port,
    * token }) and re-hydrate the desktop's sql.js instance from it → { ok, bytes, counts }. Rejects
    * with a readable message on failure. The renderer reloads the app view on success.

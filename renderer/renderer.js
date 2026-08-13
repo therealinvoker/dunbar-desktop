@@ -4,6 +4,8 @@
 
 // Every source the checklist shows, all inside the one "Import from this Mac" card:
 //   - `db`         iMessage + WhatsApp read a local DB (Phase 1), Full-Disk-Access-gated.
+//   - `mail`       Apple Mail body mining (Assistant source): a checkbox-less opt-in "connection"
+//                  (renderMailRow) with a local-coverage readout, FDA-gated. Distinct from `email`.
 //   - `archive`    Instagram + Facebook — the user picks a Meta "Download Your Information" ZIP/folder
 //                  (Phase 2). Archive rows carry short guided steps for the "Request my data" flow.
 //   - `contacts`   this Mac's AddressBook (Full-Disk-Access-gated like the DB sources).
@@ -20,6 +22,22 @@
 const CATALOG = [
   { id: 'imessage', label: 'iMessage / SMS', kind: 'db' },
   { id: 'whatsapp', label: 'WhatsApp', kind: 'db' },
+  {
+    // Apple Mail body mining (Assistant source, Option A): a checkbox-less "connection" row (kind
+    // 'mail', built by renderMailRow — like Google Calendar's custom row) that opts the Assistant's
+    // on-device Discover into reading the email Apple Mail has ALREADY downloaded to this Mac
+    // (~/Library/Mail), Full-Disk-Access-gated. DISTINCT from the headers-only IMAP "Email" row below
+    // (which never reads bodies and needs a password) — the two are never conflated. Nothing is
+    // uploaded; mail is read from the local Mail.app store only. See lib/mailCandidates / lib/mailCoverage.
+    id: 'mail',
+    label: 'Mail',
+    kind: 'mail',
+    steps:
+      'Lets the Assistant read the email Apple Mail has already downloaded to this Mac — using the ' +
+      'same Full Disk Access you grant above — to find birthdays and family mentions with Apple’s ' +
+      'on-device intelligence. Nothing is uploaded; mail is read from the local Mail.app store only. ' +
+      'This is separate from the headers-only “Email” option below.',
+  },
   {
     // Phone calls read the Mac's Call History (incl. Continuity/iPhone-relayed calls). It uses the same
     // FDA-gated availability treatment as the `db` sources (renderDbRow), but its own `kind` so it is
@@ -1679,6 +1697,206 @@ function renderGcalRow(src) {
   return li;
 }
 
+// ── Connections ▸ Mail (Apple Mail body mining, Option A) ─────────────────────────────────────────
+// State backing the Mail connection row: the opt-in toggle (null = not yet read from settings) and
+// the last local-coverage report from main. Both survive renderSources() rebuilds (module scope).
+let mailEnabled = null; // tri-state: null unknown → resolved to boolean once mailConnectionGet lands
+let mailEnabledLoading = false;
+let mailCoverageReport = null; // { available, enabled, state, totalKnown, fullyCached, partial, percent, caveat, ... }
+let mailCoverageLoading = false;
+
+// Gmail deep-links that fix the two settings gating a full local history (the detect-and-guide steps):
+// Folder Size Limits → "Do not limit", and "Show in IMAP" for the All Mail label.
+const GMAIL_IMAP_SETTINGS_URL = 'https://mail.google.com/mail/u/0/#settings/fwdandpop';
+const GMAIL_LABELS_SETTINGS_URL = 'https://mail.google.com/mail/u/0/#settings/labels';
+
+/** Read the persisted Mail opt-in once (best-effort) so the toggle reflects its saved state. */
+async function ensureMailEnabledLoaded() {
+  if (mailEnabled !== null || mailEnabledLoading) return;
+  mailEnabledLoading = true;
+  try {
+    const res = await window.dunbar.mailConnectionGet();
+    mailEnabled = Boolean(res && res.enabled);
+  } catch {
+    mailEnabled = false;
+  } finally {
+    mailEnabledLoading = false;
+    renderSources();
+  }
+}
+
+/**
+ * (Re)load the local-mail coverage from main. `force` re-fetches even when a report is cached (used on
+ * every availability probe so re-opening Connections shows any improvement after the user syncs Mail).
+ * Read-only + best-effort; a failure degrades to an 'unreadable' report. Re-renders on completion.
+ */
+async function loadMailCoverage(force = false) {
+  if (mailCoverageLoading) return;
+  if (mailCoverageReport && !force) return;
+  mailCoverageLoading = true;
+  try {
+    mailCoverageReport = await window.dunbar.mailCoverage();
+    if (mailCoverageReport && typeof mailCoverageReport.enabled === 'boolean') {
+      mailEnabled = mailCoverageReport.enabled;
+    }
+  } catch {
+    mailCoverageReport = { available: false, state: 'unreadable', totalKnown: 0, fullyCached: 0, partial: 0, percent: null };
+  } finally {
+    mailCoverageLoading = false;
+    renderSources();
+  }
+}
+
+/** Persist + apply the Mail opt-in toggle. Enabling kicks a fresh coverage read when FDA is granted. */
+async function onToggleMail(checked) {
+  mailEnabled = checked;
+  try {
+    await window.dunbar.mailConnectionSet(checked);
+  } catch {
+    /* best-effort — the toggle still reflects the user's choice in-session */
+  }
+  renderSources();
+  if (checked && fdaGranted) loadMailCoverage(true);
+}
+
+/** A slim coverage progress bar (0–100%). Pure DOM; inline-styled so it needs no CSS additions. */
+function mailCoverageBar(percent) {
+  const pct = Math.max(0, Math.min(100, Math.round((percent || 0) * 100)));
+  const track = document.createElement('div');
+  track.className = 'mail-coverage-track';
+  track.setAttribute('role', 'progressbar');
+  track.setAttribute('aria-valuenow', String(pct));
+  track.setAttribute('aria-valuemin', '0');
+  track.setAttribute('aria-valuemax', '100');
+  track.style.cssText = 'height:6px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden;margin-top:6px';
+  const fill = document.createElement('div');
+  fill.style.cssText = `height:100%;width:${pct}%;background:${pct >= 60 ? '#34a853' : '#e8a13a'};transition:width .2s ease`;
+  track.append(fill);
+  return track;
+}
+
+/**
+ * The coverage/guidance sub-block under the Mail row. Chooses copy from the coverage `state`:
+ *   needs-fda / no-mail-store / unreadable → a single explanatory/empty line (no bar),
+ *   ok → the honest figure + bar + the "synced to this Mac" caveat,
+ *   no-all-mail / mostly-partial / no-local-store → figure + bar + the two Gmail deep-links + Open Mail.
+ * Returns null when there's nothing to show (toggle off and coverage healthy/absent).
+ */
+function renderMailCoverageBlock() {
+  const wrap = document.createElement('div');
+  wrap.className = 'mail-coverage';
+  wrap.style.cssText = 'margin-top:8px;font-size:12px;line-height:1.5;opacity:.9';
+
+  const line = (text) => {
+    const p = document.createElement('div');
+    p.textContent = text;
+    return p;
+  };
+
+  if (mailCoverageLoading && !mailCoverageReport) {
+    wrap.append(line('Checking how much of your mail is already on this Mac…'));
+    return wrap;
+  }
+  const r = mailCoverageReport;
+  if (!r) {
+    // Not loaded yet (FDA off, or not probed). Nudge toward the FDA control the panel already shows.
+    if (!fdaGranted) wrap.append(line('Grant Full Disk Access above so Dunbar can read the mail already on this Mac.'));
+    else return null;
+    return wrap;
+  }
+
+  if (r.state === 'needs-fda') {
+    wrap.append(line('Grant Full Disk Access above so Dunbar can read the mail already on this Mac.'));
+    return wrap;
+  }
+  if (r.state === 'no-mail-store') {
+    wrap.append(line('Apple Mail isn’t set up on this Mac, so there’s no local mail to read. Add your account in Mail, let it sync, then check back.'));
+    return wrap;
+  }
+  if (r.state === 'unreadable') {
+    wrap.append(line('Couldn’t read the local Mail database. Make sure Full Disk Access is granted and Mail has run at least once.'));
+    return wrap;
+  }
+
+  // Healthy or partial: show the honest figure + bar.
+  const known = Number(r.totalKnown || 0);
+  const full = Number(r.fullyCached || 0);
+  const pct = typeof r.percent === 'number' ? Math.round(r.percent * 100) : (known ? Math.round((full / known) * 100) : 0);
+  wrap.append(line(`Dunbar can read ${full.toLocaleString()} of ~${known.toLocaleString()} emails already on this Mac (~${pct}%).`));
+  wrap.append(mailCoverageBar(r.percent != null ? r.percent : (known ? full / known : 0)));
+  if (r.caveat) {
+    const cav = line(r.caveat);
+    cav.style.cssText = 'margin-top:4px;opacity:.7';
+    wrap.append(cav);
+  }
+
+  // Detect-and-guide (lightweight — links + Open Mail, never an automated Rebuild) for the gates.
+  if (r.state === 'no-all-mail' || r.state === 'mostly-partial' || r.state === 'no-local-store') {
+    const tip = line(
+      r.state === 'no-all-mail'
+        ? 'To reach more of your Gmail history, turn on “Show in IMAP” for All Mail and set folder size limits to “Do not limit”, then open Mail and let it sync.'
+        : 'To download more of your mail locally, set Gmail’s folder size limits to “Do not limit”, then open Mail and let it finish syncing.',
+    );
+    tip.style.cssText = 'margin-top:6px';
+    wrap.append(tip);
+
+    const steps = controlsGroup(
+      [
+        button('Gmail: don’t limit folder size', 'ghost', () => window.dunbar.openExternal(GMAIL_IMAP_SETTINGS_URL)),
+        button('Gmail: show All Mail in IMAP', 'ghost', () => window.dunbar.openExternal(GMAIL_LABELS_SETTINGS_URL)),
+        button('Open Mail', 'ghost', () => window.dunbar.openMailApp()),
+      ],
+      [],
+    );
+    steps.style.cssText = 'margin-top:6px';
+    wrap.append(steps);
+  }
+  return wrap;
+}
+
+/**
+ * The Mail connection row: a checkbox-style opt-in toggle (persisted in main) plus a local-coverage
+ * readout + detect-and-guide, built as its own <li> (like renderGcalRow). Kicks the one-time enabled
+ * read + a coverage load (when FDA is granted) so the row self-populates on first render.
+ */
+function renderMailRow(src) {
+  ensureMailEnabledLoaded();
+  if (fdaGranted && !mailCoverageReport && !mailCoverageLoading) loadMailCoverage(false);
+
+  const li = document.createElement('li');
+  li.className = 'source';
+
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.id = `src-${src.id}`;
+  checkbox.dataset.sourceId = src.id;
+  checkbox.dataset.kind = 'mail'; // NOT 'db' → excluded from the CSV/frequency batch (selectedDbSources)
+  checkbox.checked = Boolean(mailEnabled);
+  checkbox.setAttribute('aria-label', mailEnabled ? 'Mail connected' : 'Mail not connected');
+  checkbox.addEventListener('change', (e) => onToggleMail(e.target.checked));
+
+  const label = document.createElement('label');
+  label.className = 'label';
+  label.setAttribute('for', checkbox.id);
+  label.textContent = src.label;
+
+  const logo = sourceLogo(src);
+  if (logo) li.append(checkbox, logo, label);
+  else li.append(checkbox, label);
+
+  if (src.steps) li.append(infoAffordance(src.steps));
+
+  // Compact status pill on the row's right, mirroring the other connection rows.
+  const badges = [];
+  if (mailEnabled) badges.push(badge('Connected ✓', 'ok'));
+  if (badges.length) li.append(controlsGroup([], badges));
+
+  const block = renderMailCoverageBlock();
+  if (block) li.append(block);
+
+  return li;
+}
+
 /**
  * Run the Google Calendar connect from the row's Connect button. Delegates the whole flow to
  * main via `window.dunbar.connectGoogleCalendar()` (OAuth in the system browser → forward tokens to the
@@ -1801,6 +2019,12 @@ function renderSources() {
     // builds its own <li> via renderGcalRow rather than the shared checkbox path below.
     if (src.kind === 'gcal') {
       els.sourceList.append(renderGcalRow(src));
+      continue;
+    }
+    // Mail is a checkbox-less connection row (an Assistant opt-in toggle + local-coverage readout),
+    // built by renderMailRow rather than the shared batch-checkbox path below. See renderMailRow.
+    if (src.kind === 'mail') {
+      els.sourceList.append(renderMailRow(src));
       continue;
     }
 
@@ -2072,6 +2296,9 @@ async function refreshAvailability() {
     lastSourceRenderSignature = signature;
     renderSources();
   }
+  // Re-read local-mail coverage on each availability probe (overlay open / window focus / FDA grant)
+  // so the Mail row reflects any newly-synced mail. Read-only + best-effort; it re-renders on its own.
+  if (fdaGranted) loadMailCoverage(true);
   const anyReady = setActionsEnabled();
   if (!anyReady) {
     els.status.textContent = 'No readable sources yet — connect a source or pick an archive.';

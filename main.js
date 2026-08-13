@@ -96,7 +96,14 @@ const fmHelper = require('./lib/fmHelper');
 const modelProviders = require('./lib/modelProviders');
 const modelDownload = require('./lib/modelDownload');
 const assistantJob = require('./lib/assistantJob');
+const mailCandidates = require('./lib/mailCandidates');
+const mailCoverage = require('./lib/mailCoverage');
 const personSearch = require('./lib/personSearch');
+
+// Synced `settings` key for the Connections ▸ Mail opt-in. 'true' → the Apple Mail body miner runs
+// during Discover; anything else (default) → it contributes nothing. Persisted like every other
+// Assistant setting (assistant-get/set-settings) so it also syncs to the phone.
+const MAIL_ENABLED_SETTING = 'assistant_mail_enabled';
 const messages = require('./lib/messages');
 const messagesSend = require('./lib/messagesSend');
 const { startAppServer } = require('./lib/appServer');
@@ -1700,6 +1707,14 @@ app.whenReady().then(async () => {
   // to userData so a relaunch can offer the last results (it emits a snapshot the renderer reads).
   assistant = assistantJob.createAssistantJob({
     listContacts: () => appdb.listContactsForSearch(),
+    // Apple Mail body miner (Connections ▸ Mail). Gated on the user's opt-in toggle (synced
+    // `settings`, default OFF) so email is only mined once they explicitly connect it — unlike the
+    // always-on iMessage/WhatsApp producers. When off, it contributes no candidates.
+    scanMail: (o) => (
+      appdb.getSetting(MAIL_ENABLED_SETTING) === 'true'
+        ? mailCandidates.scanCandidates(o)
+        : []
+    ),
     // Per-match rejections the reviewer marked "not related" (desktop-local, never synced). Loaded
     // once per run/rehydrate so a rejected finding is dropped from the view, on rehydrate, and on any
     // future scan — permanently, across relaunches.
@@ -2084,6 +2099,47 @@ ipcMain.handle('request-source', async (_event, id) => {
 // main. Always resolves { available, reason, detail, enableSteps }; every failure mode (missing
 // helper, spawn error, timeout, bad output) maps to a distinct available:false reason (never throws).
 ipcMain.handle('check-apple-intelligence', async () => fmHelper.checkAvailability());
+
+// ── Connections ▸ Mail (Apple Mail body mining, Option A) ───────────────────────────────────────
+// Compute the honest local-mail coverage figure for the Mail connection card: how many messages'
+// bodies are downloaded locally vs. how many Mail knows about (Envelope Index), plus the failure
+// state (no store / needs FDA / no All Mail / mostly partial). Gated on FDA — without it we can't
+// read the Envelope Index, so report the FDA state rather than a misleading zero. Never throws.
+ipcMain.handle('mail-coverage', async () => {
+  const fda = probeFullDiskAccess();
+  if (!fda.granted) {
+    return {
+      available: false,
+      state: 'needs-fda',
+      enabled: appdb.getSetting(MAIL_ENABLED_SETTING) === 'true',
+      totalKnown: 0,
+      fullyCached: 0,
+      partial: 0,
+      percent: null,
+      accounts: [],
+      caveat: 'This counts mail already synced to this Mac by Apple Mail — which can be fewer than everything on Gmail.',
+    };
+  }
+  let report;
+  try {
+    report = mailCoverage.computeCoverage();
+  } catch (err) {
+    report = { available: false, state: 'unreadable', error: describeError(err), totalKnown: 0, fullyCached: 0, partial: 0, percent: null, accounts: [] };
+  }
+  return { ...report, enabled: appdb.getSetting(MAIL_ENABLED_SETTING) === 'true' };
+});
+
+// Read the Mail connection's enabled flag (for the toggle's initial state).
+ipcMain.handle('mail-connection-get', async () => ({
+  enabled: appdb.getSetting(MAIL_ENABLED_SETTING) === 'true',
+}));
+
+// Persist the Mail connection toggle. Stored in the synced `settings` table like other Assistant
+// settings, so the opt-in is remembered across relaunches and syncs to the phone.
+ipcMain.handle('mail-connection-set', async (_event, enabled) => {
+  appdb.setSetting(MAIL_ENABLED_SETTING, enabled ? 'true' : 'false');
+  return { ok: true, enabled: Boolean(enabled) };
+});
 
 // Read a set of Assistant settings from the synced `settings` table by key. Returns { key: value|null }
 // for each requested key. Backs the chrome Assistant view's selector state (model provider / review
@@ -3454,6 +3510,39 @@ ipcMain.handle('open-export-url', async (_event, platform) => {
     return true;
   } catch {
     return false;
+  }
+});
+
+// Open an arbitrary EXTERNAL URL in the default browser (Connections ▸ Mail's Gmail-settings
+// deep-links). Allowlisted to http/https/mailto so the renderer can't route it into a local scheme;
+// always via shell.openExternal (never the Electron window). → { ok } / { ok:false }.
+ipcMain.handle('open-external', async (_event, url) => {
+  const raw = String(url || '');
+  if (!/^(https?|mailto):/i.test(raw)) return { ok: false };
+  try {
+    await shell.openExternal(raw);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+// Bring Apple Mail to the front (Connections ▸ Mail's "Open Mail" guidance step, so it can finish
+// syncing). Tries the known bundle locations, then a mailto: fallback. → { ok } / { ok:false }.
+ipcMain.handle('open-mail-app', async () => {
+  for (const p of ['/System/Applications/Mail.app', '/Applications/Mail.app']) {
+    try {
+      const err = await shell.openPath(p);
+      if (!err) return { ok: true };
+    } catch {
+      /* try the next location */
+    }
+  }
+  try {
+    await shell.openExternal('mailto:');
+    return { ok: true };
+  } catch {
+    return { ok: false };
   }
 });
 
