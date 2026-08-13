@@ -881,6 +881,9 @@
     <!-- Pure left-rail active-tab decision (optimistic-on-click vs. lagging route). Loaded BEFORE
          renderer.js so it can read window.DunbarNavHighlight at eval time. -->
     <script src="navHighlight.js"></script>
+    <!-- Pure "ignore a spurious just-after-open dismiss signal" guard for the Assistant fronted-overlay
+         watcher. Loaded BEFORE renderer.js so it can read window.DunbarAssistantFront at eval time. -->
+    <script src="assistantFront.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

@@ -5968,6 +5968,12 @@ renderSectionFromCache();
   // Fallback timer that completes the lower (endAssistantFront) after the immediate hide, so the webview
   // never stays stuck fronted-but-invisible if the route-leave poll misses the teardown.
   let assistantFrontDismissTimer = null;
+  // Timestamp (ms) when the ACTIVE primed front was actually REVEALED (priming class dropped). Used to
+  // ignore a SIGNAL-based dismiss (`overlay-dismissing` ipc / polled `__dunbarOverlayDismissing`) that
+  // arrives within a short grace of the reveal — a stale/echoed signal from a just-dismissed prior
+  // overlay, or a spurious beforeRemove during the open reconcile, would otherwise flash-then-vanish the
+  // drawer we just opened. Reset on teardown. See renderer/assistantFront.js for the pure decision.
+  let assistantFrontRevealedAt = 0;
   // The app <webview>'s last-reported route (group-stripped), cached so closeAssistant can re-light
   // the correct app tab immediately without waiting for the next 700ms poll.
   let currentPath = '';
@@ -6290,6 +6296,7 @@ renderSectionFromCache();
     assistantFrontMatch = null;
     assistantFrontPrimed = false;
     assistantFrontDismissing = false;
+    assistantFrontRevealedAt = 0;
     if (viewApp) viewApp.classList.remove('assistant-fronted', 'assistant-front-priming');
   }
   // Hide-then-lower teardown for a primed /person-overlay front, driven by the app's EARLY dismiss
@@ -6305,8 +6312,26 @@ renderSectionFromCache();
   // Only acts for an active, primed front and is idempotent (first signal wins). Inert for /request-info
   // (never primed) so that flow is completely unchanged. A hard fallback also lowers via the deferred
   // timer even if this is somehow re-entered, so the webview never stays stuck invisible.
-  function beginPrimedFrontDismiss() {
+  //
+  // `reason` distinguishes a SIGNAL-based dismiss ('signal': the guest's `overlay-dismissing` ipc or its
+  // polled `__dunbarOverlayDismissing` flag) from a ROUTE-LEAVE ('route-left'). A SIGNAL that lands within
+  // a short grace of the reveal is IGNORED as spurious (a stale/echoed signal from a just-dismissed prior
+  // overlay, or a beforeRemove fired while expo-router reconciles the freshly pushed screen) — otherwise
+  // it flash-then-vanishes the drawer we just opened. A genuine user dismiss always lands well after the
+  // drawer animates in, so its immediate anti-flash hide is unchanged. Route-leave is never gated: a real
+  // navigation away is honored at once so a genuinely-gone drawer never stays stuck fronted.
+  function beginPrimedFrontDismiss(reason) {
     if (!assistantFrontActive || !assistantFrontPrimed || assistantFrontDismissing) return;
+    if (
+      reason === 'signal' &&
+      window.DunbarAssistantFront &&
+      window.DunbarAssistantFront.shouldSuppressPrimedFrontDismiss({
+        revealedAt: assistantFrontRevealedAt,
+        now: Date.now(),
+      })
+    ) {
+      return;
+    }
     assistantFrontDismissing = true;
     // A late reveal must not un-hide us mid-dismiss.
     if (assistantFrontRevealTimer) {
@@ -6358,6 +6383,9 @@ renderSectionFromCache();
           assistantFrontRevealTimer = null;
         }
         if (assistantFrontActive && viewApp) viewApp.classList.remove('assistant-front-priming');
+        // Mark the reveal so a spurious dismiss signal in the next few hundred ms is ignored (a genuine
+        // user dismiss always lands well after the drawer has animated in). See beginPrimedFrontDismiss.
+        assistantFrontRevealedAt = Date.now();
       };
       const budgetLeft = Math.max(0, FRONT_REVEAL_TIMEOUT_MS - (Date.now() - matchedAt));
       assistantFrontRevealTimer = setTimeout(reveal, budgetLeft);
@@ -6408,7 +6436,7 @@ renderSectionFromCache();
           // Primed dismiss (polled fallback): the app flagged the drawer as dismissing before the
           // route change lands — hide-then-lower now so no Circles frame flashes over the Assistant.
           if (prime && assistantFrontSeenOpen && dismissing) {
-            beginPrimedFrontDismiss();
+            beginPrimedFrontDismiss('signal');
             return;
           }
           const onRoute = typeof path === 'string' && typeof assistantFrontMatch === 'function' && assistantFrontMatch(path);
@@ -6455,7 +6483,7 @@ renderSectionFromCache();
           // (idempotent) rather than a plain lower, to cover the case where both the ipc-message and the
           // dismissing flag were missed.
           if (assistantFrontSeenOpen) {
-            if (prime) beginPrimedFrontDismiss();
+            if (prime) beginPrimedFrontDismiss('route-left');
             else endAssistantFront();
           }
         })
@@ -6613,10 +6641,19 @@ renderSectionFromCache();
     // fires 'overlay-dismissing' from React Navigation's beforeRemove, BEFORE the back navigation
     // repaints Circles inside the still-fronted webview — react synchronously by hiding the webview
     // (opacity:0) then lowering, so no Circles frame flashes over the Assistant. This is the fast path;
-    // the fronting watcher's polled __dunbarOverlayDismissing flag is the fallback.
+    // the fronting watcher's polled __dunbarOverlayDismissing flag is the fallback. Gated on
+    // `assistantFrontSeenOpen` (like the polled path) so an early/stale 'overlay-dismissing' — echoed
+    // from a just-dismissed prior overlay or fired while the freshly pushed screen reconciles — can't
+    // tear down a front that hasn't even revealed yet; the grace inside beginPrimedFrontDismiss handles
+    // a stale signal that lands just AFTER the reveal.
     wv.addEventListener('ipc-message', (e) => {
-      if (e.channel === 'dunbar-guest' && Array.isArray(e.args) && e.args[0] === 'overlay-dismissing') {
-        beginPrimedFrontDismiss();
+      if (
+        e.channel === 'dunbar-guest' &&
+        Array.isArray(e.args) &&
+        e.args[0] === 'overlay-dismissing' &&
+        assistantFrontSeenOpen
+      ) {
+        beginPrimedFrontDismiss('signal');
       }
     });
     const frame = document.getElementById('app-frame') || viewApp;
