@@ -13,6 +13,7 @@ const {
   RECENTLY_UPDATED_RECENCY_DAYS,
   RECENTLY_UPDATED_MAX,
   isRecentlyUpdated,
+  dismissalSignature,
   selectRecentlyUpdated,
   displayName,
   recentlyUpdatedSummary,
@@ -94,6 +95,54 @@ test('selectRecentlyUpdated defaults to RECENTLY_UPDATED_MAX and never mutates i
 
   assert.equal(out.length, RECENTLY_UPDATED_MAX);
   assert.deepEqual(people.map((p) => p.personId), before);
+});
+
+test('dismissalSignature keys the person AND the exact update stamp', () => {
+  assert.equal(dismissalSignature({ personId: 'jon', infoUpdatedAt: NOW }), `jon:${NOW}`);
+  // Same person, a later update → a DIFFERENT signature (so a newer update is not pre-dismissed).
+  assert.notEqual(
+    dismissalSignature({ personId: 'jon', infoUpdatedAt: NOW }),
+    dismissalSignature({ personId: 'jon', infoUpdatedAt: NOW + DAY_MS }),
+  );
+  // Missing fields degrade deterministically rather than throwing.
+  assert.equal(dismissalSignature(null), ':0');
+  assert.equal(dismissalSignature({ personId: 'jon' }), 'jon:0');
+});
+
+test('selectRecentlyUpdated hides rows whose signature has been dismissed', () => {
+  const people = [
+    { personId: 'jon', name: 'Jon', infoUpdatedAt: NOW - DAY_MS },
+    { personId: 'ada', name: 'Ada', infoUpdatedAt: NOW - 2 * DAY_MS },
+  ];
+  const dismissed = new Set([dismissalSignature(people[0])]);
+
+  const out = selectRecentlyUpdated(people, NOW, undefined, undefined, (p) =>
+    dismissed.has(dismissalSignature(p)),
+  ).map((p) => p.personId);
+
+  assert.deepEqual(out, ['ada']);
+});
+
+test('selectRecentlyUpdated re-surfaces a friend after a NEWER update (dismissal is per-update)', () => {
+  const oldEntry = { personId: 'jon', name: 'Jon', infoUpdatedAt: NOW - 3 * DAY_MS };
+  // The user dismissed Jon's earlier update…
+  const dismissed = new Set([dismissalSignature(oldEntry)]);
+  const isDismissed = (p) => dismissed.has(dismissalSignature(p));
+
+  assert.deepEqual(
+    selectRecentlyUpdated([oldEntry], NOW, undefined, undefined, isDismissed),
+    [],
+  );
+
+  // …but a NEW friend-update re-stamps info_updated_at → a new signature → the row returns.
+  const newEntry = { personId: 'jon', name: 'Jon', infoUpdatedAt: NOW - DAY_MS };
+  const out = selectRecentlyUpdated([newEntry], NOW, undefined, undefined, isDismissed).map((p) => p.personId);
+  assert.deepEqual(out, ['jon']);
+});
+
+test('selectRecentlyUpdated without a dismiss predicate is unchanged (backward compatible)', () => {
+  const people = [{ personId: 'a', infoUpdatedAt: NOW - DAY_MS }];
+  assert.deepEqual(selectRecentlyUpdated(people, NOW).map((p) => p.personId), ['a']);
 });
 
 test('displayName falls back to a neutral label, never a raw/empty value', () => {

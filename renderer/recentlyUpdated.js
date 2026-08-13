@@ -47,18 +47,36 @@
   }
 
   /**
+   * PURE: a stable per-item dismissal key for a recently-updated row — the person PLUS the exact
+   * update stamp (`personId:infoUpdatedAt`). Keying on the stamp (not just the person) is what makes
+   * dismissal PER-UPDATE: acknowledging Jon's current update remembers THIS stamp, but a LATER
+   * friend-update re-stamps `info_request_answered_at` to a new value → a new signature → the row
+   * re-surfaces. A missing personId/stamp degrades to a deterministic (if weaker) key rather than
+   * throwing, so a dismiss click is always recorded.
+   */
+  function dismissalSignature(entry) {
+    const personId = String((entry && entry.personId) || '').trim();
+    const at = Number(entry && entry.infoUpdatedAt) || 0;
+    return `${personId}:${at}`;
+  }
+
+  /**
    * PURE: the "recently updated" rows to render — every person whose `infoUpdatedAt` is within the
    * window, sorted most-recent first and capped. Never mutates the input. Rows without a finite
-   * `infoUpdatedAt` are dropped by the recency check.
+   * `infoUpdatedAt` are dropped by the recency check. When `isDismissed` is supplied, rows the user
+   * has already acknowledged (its signature) are filtered out BEFORE the cap, so a dismissed row never
+   * takes a visible slot and the count copy reflects only what's shown.
    * @param {Array<{ personId?: string, name?: string, infoUpdatedAt?: number, photoUri?: string }>} people
    * @param {number} now
    * @param {number} [maxAgeDays]
    * @param {number} [cap]
+   * @param {(entry: object) => boolean} [isDismissed]  predicate: has this row been dismissed?
    */
-  function selectRecentlyUpdated(people, now, maxAgeDays, cap) {
+  function selectRecentlyUpdated(people, now, maxAgeDays, cap, isDismissed) {
     const limit = Number.isFinite(cap) ? cap : RECENTLY_UPDATED_MAX;
+    const dismissed = typeof isDismissed === 'function' ? isDismissed : () => false;
     const list = (Array.isArray(people) ? people : []).filter((p) =>
-      p && isRecentlyUpdated(p.infoUpdatedAt, now, maxAgeDays),
+      p && isRecentlyUpdated(p.infoUpdatedAt, now, maxAgeDays) && !dismissed(p),
     );
     list.sort((a, b) => (Number(b.infoUpdatedAt) || 0) - (Number(a.infoUpdatedAt) || 0));
     return limit >= 0 ? list.slice(0, limit) : list;
@@ -120,6 +138,7 @@
     RECENTLY_UPDATED_RECENCY_DAYS,
     RECENTLY_UPDATED_MAX,
     isRecentlyUpdated,
+    dismissalSignature,
     selectRecentlyUpdated,
     displayName,
     recentlyUpdatedSummary,

@@ -2966,6 +2966,28 @@ body {
   margin-top: 1px;
 }
 
+/* Per-row dismiss ✕ on a "Recently updated" row. Sits at the row's trailing edge (the body flexes to
+   fill, pushing this to the right) and mirrors the toast ✕ (transparent icon-btn, 24px) so it reads as
+   the same "acknowledge/close" affordance rather than a second card surface. */
+.assistant-recently-updated-dismiss {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  margin-top: 1px;
+  background: transparent;
+  border-color: transparent;
+}
+
+.assistant-recently-updated-dismiss:hover {
+  border-color: var(--c-border-strong);
+}
+
+.assistant-recently-updated-dismiss:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
 .assistant-textback-body {
   display: flex;
   flex-direction: column;

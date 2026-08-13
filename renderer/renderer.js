@@ -5022,6 +5022,43 @@ function toggleUpdatedFriends() {
 // applyInfoRequestAnswer stamps `info_updated_at`) that never routes through the chrome accept flow. The
 // pure recency window + cap + ordering live in window.DunbarRecentlyUpdated (renderer/recentlyUpdated.js).
 
+// Per-item dismissals persist in the STABLE Electron chrome origin's localStorage (durable here, unlike
+// the ephemeral app <webview>) — the SAME store + pattern the "Suggested updates" per-value dismissals
+// (TEXTBACK_DISMISSED_KEY) use. The signature keys the person PLUS the exact update stamp
+// (dismissalSignature = `personId:infoUpdatedAt`), so dismissing Jon's current update remembers ONLY
+// this stamp: a LATER friend-update re-stamps info_request_answered_at → a new signature → the row
+// re-surfaces. This is per-update acknowledgement, not a whole-section watermark, so newer updates are
+// never hidden by an older dismissal.
+const RECENTLY_UPDATED_DISMISSED_KEY = 'dunbar.recentlyUpdatedDismissed';
+
+/** The set of acknowledged (dismissed) recently-updated signatures so a handled row never resurfaces. */
+function loadRecentlyUpdatedDismissed() {
+  try {
+    const raw = window.localStorage.getItem(RECENTLY_UPDATED_DISMISSED_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Persist the acknowledged signature set (best-effort). */
+function saveRecentlyUpdatedDismissed(set) {
+  try {
+    window.localStorage.setItem(RECENTLY_UPDATED_DISMISSED_KEY, JSON.stringify([...set]));
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Remember one recently-updated row as acknowledged (its person+stamp signature) so it stays dismissed
+ *  across reloads until a NEWER update for that friend re-stamps info_updated_at → a new signature. */
+function rememberRecentlyUpdatedDismissed(entry) {
+  const set = loadRecentlyUpdatedDismissed();
+  set.add(window.DunbarRecentlyUpdated.dismissalSignature(entry));
+  saveRecentlyUpdatedDismissed(set);
+}
+
 /** Build ONE recently-updated row: avatar + "<Name> updated their details." + a relative time. Reuses
  *  the review row shell (.assistant-textback-item family) so it reads as one family with the lists above.
  *  Clicking (or Enter/Space) opens that friend's card in the app view (openPersonCardFromReview). */
@@ -5067,7 +5104,30 @@ function buildRecentlyUpdatedItem(entry, now) {
     body.append(meta);
   }
   item.append(body);
+
+  // Dismiss ✕: acknowledge THIS update (person + stamp) so the row won't resurface on reload/re-render.
+  // A later friend-update for the same person re-stamps info_updated_at → a new signature → it returns.
+  // Mirrors the toast ✕ affordance (icon-btn, transparent), and stops propagation so it never doubles as
+  // the row's "open card" click.
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'icon-btn assistant-recently-updated-dismiss';
+  dismiss.setAttribute('aria-label', `Dismiss: ${RU.recentlyUpdatedLine(entry)}`);
+  dismiss.textContent = '✕';
+  dismiss.addEventListener('click', (e) => {
+    e.stopPropagation();
+    dismissRecentlyUpdated(entry, item);
+  });
+  item.append(dismiss);
   return item;
+}
+
+/** Acknowledge one recently-updated row: persist its signature, drop it optimistically for instant
+ *  feedback, then reconcile the section (summary count + hide-when-empty) via a repaint. */
+function dismissRecentlyUpdated(entry, itemEl) {
+  rememberRecentlyUpdatedDismissed(entry);
+  if (itemEl && typeof itemEl.remove === 'function') itemEl.remove();
+  renderRecentlyUpdated();
 }
 
 /** Read the app DB mirror, apply the pure recency window + cap, and paint the "Recently updated" section
@@ -5088,7 +5148,10 @@ async function renderRecentlyUpdated() {
     people = [];
   }
   const now = Date.now();
-  const entries = RU.selectRecentlyUpdated(people, now);
+  const dismissed = loadRecentlyUpdatedDismissed();
+  const entries = RU.selectRecentlyUpdated(people, now, undefined, undefined, (p) =>
+    dismissed.has(RU.dismissalSignature(p)),
+  );
   if (!entries.length) {
     section.hidden = true;
     listEl.replaceChildren();
