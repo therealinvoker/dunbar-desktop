@@ -15,7 +15,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { autoApplyProposals } = require('../lib/autoApplyInfoAnswers');
+const { autoApplyProposals, isAutoApplicableAddress } = require('../lib/autoApplyInfoAnswers');
 const { buildInfoAnswerProposals } = require('../lib/infoReplySweep');
 const { fieldHandledSignature } = require('../lib/infoHandledSignature');
 const { isDunbarOutreach } = require('../lib/dunbarOutreach');
@@ -313,14 +313,12 @@ test('gates: the bare "2" reply — the case these gates were built for — is n
   assert.strictEqual(h.acks.length, 0, 'and nobody told their information was updated');
 });
 
-test('gates: CHARACTERIZATION — conversational prose clears the address gate and IS auto-applied', async () => {
-  // NOT an endorsement: this pins what the gates actually do today so the limit is visible here and not
-  // only in a report. `isPlausibleAddress` asks for ≥4 characters and ≥2 letters — enough to reject the
-  // bare "2" it was written for, but "sure thing" passes, and with the review step gone that value is
-  // now WRITTEN as someone's mailing address and a thank-you is sent claiming so.
-  //
-  // Left as-is on purpose: the gates were specified as unchanged, and tightening this one would also
-  // change the manual review path. Flagged for the product decision — see the release report.
+test('auto-guard: conversational prose is NOT auto-applied, and nobody is thanked for it', async () => {
+  // The gap that made this guard necessary. "sure thing" clears `isPlausibleAddress` (≥4 chars, ≥2
+  // letters — sized for the bare "2"), so it becomes a legitimate proposal. Under review that was
+  // harmless; unattended it would be written as someone's mailing address and the friend told we saved
+  // it. The auto-path guard refuses it, and — crucially — the answer is not thrown away: it falls back
+  // to the review surface where a human can still accept it.
   const { replies, requests } = sweepInputs('sure thing');
   const proposals = await buildInfoAnswerProposals({
     replies,
@@ -332,17 +330,103 @@ test('gates: CHARACTERIZATION — conversational prose clears the address gate a
       Object.keys(p.answers).map((f) => [f, fieldHandledSignature(p.token, f, p.answers[f])]),
     );
   }
-
-  assert.strictEqual(proposals.length, 1, 'the gates admit it (this is the gap)');
+  assert.strictEqual(proposals.length, 1, 'the upstream gates still admit it — unchanged, by design');
 
   const h = harness();
-  const { applied } = await h.run(proposals);
+  const { remaining, applied } = await h.run(proposals);
+
+  assert.strictEqual(applied, 0, 'nothing written');
+  assert.strictEqual(h.applies.length, 0);
+  assert.strictEqual(h.acks.length, 0, 'and no thank-you claiming we saved it');
+  assert.strictEqual(remaining.length, 1, 'still offered to the user as a suggestion');
+  assert.deepStrictEqual(Object.keys(remaining[0].answers), ['mailing_address']);
+  assert.strictEqual(h.ledger.size, 0, 'and nothing was claimed, so a better answer can still land');
+});
+
+test('auto-guard: "sounds good" is refused too', async () => {
+  const h = harness();
+
+  const { applied } = await h.run([proposal({ answers: { mailing_address: 'sounds good' } })]);
+
+  assert.strictEqual(applied, 0);
+  assert.strictEqual(h.acks.length, 0);
+});
+
+test('auto-guard: ACCEPTS a city/region/country answer with no street number', async () => {
+  // The case worth protecting against an over-eager guard: a perfectly good address that carries no
+  // digits at all.
+  const h = harness();
+
+  const { applied, remaining } = await h.run([proposal({ answers: { mailing_address: 'Vancouver, BC, Canada' } })]);
+
+  assert.strictEqual(applied, 1);
+  assert.strictEqual(h.applies[0].answers.mailing_address, 'Vancouver, BC, Canada');
+  assert.strictEqual(h.acks.length, 1, 'and the friend is thanked');
+  assert.deepStrictEqual(remaining, []);
+});
+
+test('auto-guard: ACCEPTS a full street address with a postal code', async () => {
+  const h = harness();
+  const address = "8999B Trudy's Lndg, Whistler, BC, V8E 0G6";
+
+  const { applied } = await h.run([proposal({ answers: { mailing_address: address } })]);
+
+  assert.strictEqual(applied, 1);
+  assert.strictEqual(h.applies[0].answers.mailing_address, address);
+  assert.strictEqual(h.acks.length, 1);
+});
+
+test('auto-guard: applies the GOOD field and defers only the doubtful one', async () => {
+  // A friend answers both asks, but the address extraction is prose. The birthday is real, so it is
+  // written and thanked for; the address alone goes to review. The thank-you names only what landed.
+  const h = harness();
+
+  const { remaining, applied } = await h.run([
+    proposal({ answers: { mailing_address: 'sure thing', birthday: { month: 4, day: 12 } } }),
+  ]);
+
+  assert.strictEqual(applied, 1);
+  assert.deepStrictEqual(Object.keys(h.applies[0].answers), ['birthday'], 'only the birthday was written');
+  assert.deepStrictEqual(h.acks[0].fields, ['birthday'], 'and only the birthday was acknowledged');
+  assert.strictEqual(remaining.length, 1);
+  assert.deepStrictEqual(
+    Object.keys(remaining[0].answers),
+    ['mailing_address'],
+    'review is offered the deferred field ONLY — not the one already written',
+  );
+});
+
+test('auto-guard: does not touch birthdays', async () => {
+  // Their own validator already requires a real month/day, so prose cannot reach this point as one.
+  const h = harness();
+
+  const { applied } = await h.run([proposal({ answers: { birthday: { month: 12, day: 25, year: 1984 } } })]);
 
   assert.strictEqual(applied, 1);
   assert.strictEqual(h.acks.length, 1);
-  // The saving grace, and why this is recoverable rather than a data-loss bug: it is undoable.
-  const row = h.ledger.get(fieldHandledSignature('tok-live', 'mailing_address', 'sure thing'));
-  assert.ok(row, 'recorded in the ledger, so the user can take it back from "Recently updated"');
+});
+
+test('auto-guard: does not touch email or phone', async () => {
+  // Both are format-validated upstream; the guard is about free-text addresses only.
+  const h = harness();
+
+  const { applied } = await h.run([
+    proposal({ answers: { email: 'sam@example.com' } }),
+    proposal({ token: 'tok-2', answers: { phone: '+15551234567' } }),
+  ]);
+
+  assert.strictEqual(applied, 2);
+});
+
+test('auto-guard: a deferred answer is left CLAIMABLE, so a corrected reply can still auto-apply', async () => {
+  const h = harness();
+  await h.run([proposal({ answers: { mailing_address: 'sure thing' } })]);
+
+  // The friend follows up with the real thing.
+  const { applied } = await h.run([proposal({ answers: { mailing_address: '123 Main St, Springfield IL 62704' } })]);
+
+  assert.strictEqual(applied, 1);
+  assert.strictEqual(h.acks.length, 1);
 });
 
 test('gates: a malformed birthday is never written and never acknowledged', async () => {
@@ -410,6 +494,26 @@ test('gates: a GROUNDED answer does flow all the way through to a write and a th
   assert.strictEqual(applied, 1);
   assert.strictEqual(h.acks.length, 1);
   assert.match(h.applies[0].answers.mailing_address, /123 Main St/);
+});
+
+test('auto-guard: the accept/reject boundary, case by case', () => {
+  // The guard in isolation, so a future change to it fails here with an obvious message rather than
+  // somewhere downstream. Accepts on a digit, on three comma-separated parts, or on two whose last is
+  // place-shaped; refuses everything else.
+  for (const good of [
+    '123 Main St, Springfield IL 62704',
+    "8999B Trudy's Lndg, Whistler, BC, V8E 0G6",
+    'Vancouver, BC, Canada',
+    'Vancouver, BC',
+    'Paris, France',
+    'V8E 0G6',
+    'NW1 6XE',
+  ]) {
+    assert.strictEqual(isAutoApplicableAddress(good), true, `should accept: ${good}`);
+  }
+  for (const bad of ['sure thing', 'sounds good', 'yes, sure', 'Sure, thanks', 'ok', '', null, undefined]) {
+    assert.strictEqual(isAutoApplicableAddress(bad), false, `should reject: ${JSON.stringify(bad)}`);
+  }
 });
 
 test('loop safety: our own outbound messages are still never mistaken for a reply', async () => {

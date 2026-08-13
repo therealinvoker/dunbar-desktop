@@ -14,7 +14,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { ACK_SIGNATURE, firstNameForGreeting, buildInfoAckMessage } = require('../lib/infoAckMessage');
+const { ACK_SIGNATURE, ACK_SIGN_OFF, firstNameForGreeting, buildInfoAckMessage } = require('../lib/infoAckMessage');
 const { isDunbarOutreach } = require('../lib/dunbarOutreach');
 const { isEligibleReply, matchReplyToRequest } = require('../lib/infoReplyMatch');
 
@@ -42,7 +42,37 @@ test('an acknowledgement IS produced once a field was applied', () => {
     ownerName: 'Ryan Holmes',
     appliedFields: ['mailing_address'],
   });
-  assert.strictEqual(msg, "◎ Thank you Brian. I've updated your information with Ryan. Have a great day.");
+  assert.strictEqual(
+    msg,
+    "◎ Thank you Brian. I've updated your information with Ryan. Have a great day!\n\n— Dunbar · thedunbar.app",
+  );
+});
+
+// ── The sign-off ───────────────────────────────────────────────────────────────────────────────────
+
+test('signs off on its own line, after a blank line', () => {
+  const msg = buildInfoAckMessage({ name: 'Brian', ownerName: 'Ryan', appliedFields: ['birthday'] });
+  const lines = msg.split('\n');
+
+  assert.strictEqual(lines.length, 3, 'message, blank line, sign-off');
+  assert.strictEqual(lines[1], '', 'the blank line separates the note from the signature');
+  assert.strictEqual(lines[2], '— Dunbar · thedunbar.app');
+  assert.strictEqual(lines[2], ACK_SIGN_OFF, 'and it is the exported constant, not a second copy');
+});
+
+test('the domain is a BARE url — this is plain text in Messages', () => {
+  // Any markup would be shown literally to the friend, and the point of the line is that they can read
+  // where the message came from without tapping anything.
+  const msg = buildInfoAckMessage({ name: 'Brian', ownerName: 'Ryan', appliedFields: ['birthday'] });
+
+  assert.ok(msg.includes('thedunbar.app'), 'the domain is present and readable');
+  assert.ok(!/<a\b|\[.*\]\(.*\)|href=/i.test(msg), 'and never wrapped in markup');
+});
+
+test('a message with NOTHING applied has no sign-off either — it does not exist at all', () => {
+  // Guards the obvious way the signature could reintroduce the lie: an empty note that is now non-empty
+  // because it carries a signature.
+  assert.strictEqual(buildInfoAckMessage({ name: 'Brian', ownerName: 'Ryan', appliedFields: [] }), null);
 });
 
 // ── Style: matches the existing outbound voice ─────────────────────────────────────────────────────
@@ -111,7 +141,10 @@ test('first name: a MISSING name yields no name, and the copy stays grammatical'
   assert.strictEqual(firstNameForGreeting('   '), '');
 
   const msg = buildInfoAckMessage({ name: '', ownerName: 'Ryan', appliedFields: ['birthday'] });
-  assert.strictEqual(msg, "◎ Thank you. I've updated your information with Ryan. Have a great day.");
+  assert.strictEqual(
+    msg,
+    "◎ Thank you. I've updated your information with Ryan. Have a great day!\n\n— Dunbar · thedunbar.app",
+  );
 });
 
 test('first name: a name that is really a PHONE NUMBER is never used as a greeting', () => {
@@ -136,7 +169,10 @@ test('first name: a lone initial is not used as a greeting', () => {
 
 test('an unknown OWNER name drops that clause instead of leaving a gap', () => {
   const msg = buildInfoAckMessage({ name: 'Brian', ownerName: '', appliedFields: ['birthday'] });
-  assert.strictEqual(msg, "◎ Thank you Brian. I've updated your information. Have a great day.");
+  assert.strictEqual(
+    msg,
+    "◎ Thank you Brian. I've updated your information. Have a great day!\n\n— Dunbar · thedunbar.app",
+  );
 });
 
 // ── Loop safety: Dunbar must never acknowledge its own acknowledgement ────────────────────────────
