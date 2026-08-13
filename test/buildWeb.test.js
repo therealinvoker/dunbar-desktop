@@ -47,3 +47,34 @@ test('extractBakedSecret: null when the key is not in the bundle at all', async 
   const { extractBakedSecret } = await guard();
   assert.equal(extractBakedSecret('no secret baked here'), null);
 });
+
+// ── The Diagnostics opt-out guard ────────────────────────────────────────────────────────────────
+// Desktop crash reporting (lib/errorReport/) is ON by default and its ONLY off switch is the app's
+// Settings ▸ Privacy ▸ Diagnostics row, which ships inside this prebuilt bundle. An export taken from
+// an app checkout older than that work yields the one state that must never ship: transmitting with
+// no reachable opt-out. `dist/` is git-ignored, so this guard is the only thing that would notice.
+
+test('bundleHasDiagnosticsOptOut: true when the opt-out setting key is baked in', async () => {
+  const { bundleHasDiagnosticsOptOut } = await guard();
+  assert.equal(bundleHasDiagnosticsOptOut('x=setSetting(\\"diagnostics_opt_out\\",v);y'), true);
+});
+
+test('bundleHasDiagnosticsOptOut: false for an export that predates the diagnostics toggle', async () => {
+  const { bundleHasDiagnosticsOptOut } = await guard();
+  // A real stale bundle: it still has its Privacy section and Export row, just no Diagnostics.
+  const stale = 'Eyebrow("Privacy");row("Export my data");row("Backup & sync");';
+  assert.equal(bundleHasDiagnosticsOptOut(stale), false);
+});
+
+test('bundleHasDiagnosticsOptOut: false for non-string input rather than throwing the build', async () => {
+  const { bundleHasDiagnosticsOptOut } = await guard();
+  assert.equal(bundleHasDiagnosticsOptOut(undefined), false);
+  assert.equal(bundleHasDiagnosticsOptOut(null), false);
+});
+
+test('the opt-out key the guard checks is the one main actually reads', async () => {
+  const { DIAGNOSTICS_OPT_OUT_SETTING } = await guard();
+  const { DIAGNOSTICS_OPT_OUT_SETTING: fromReporter } = require('../lib/errorReport');
+  // A drift here would make the guard pass while the consent gate reads a different row.
+  assert.equal(DIAGNOSTICS_OPT_OUT_SETTING, fromReporter);
+});

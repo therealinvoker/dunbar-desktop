@@ -216,6 +216,81 @@ test('the event scrubs an interpolated name, email, phone, home dir and circle i
   assertNoSecrets(event, 'dirty error');
 });
 
+test('the event carries the macOS RELEASE version and nothing narrower', () => {
+  const event = buildEvent({ error: new Error('boom'), osVersion: '15.6', electronVersion: '43.2.0' });
+  assert.deepEqual(event.contexts.os, { name: 'macOS', version: '15.6' });
+  // A hostname ("Jane's MacBook Pro"), model or build string would narrow towards one machine.
+  const serialized = JSON.stringify(event);
+  assert.ok(!serialized.includes('MacBook'));
+  assert.ok(!('server_name' in event));
+});
+
+test('the os context omits version rather than inventing one when unavailable', () => {
+  const event = buildEvent({ error: new Error('boom') });
+  assert.deepEqual(event.contexts.os, { name: 'macOS' });
+});
+
+// ── The payload this surface actually risks ──────────────────────────────────
+// The desktop reads Messages, Mail and Contacts, so its error strings and its stack frames are the
+// two places a real person can end up on the wire. This asserts against the SERIALIZED ENVELOPE —
+// the actual bytes — rather than against a scrubber return value, because that is what leaves the Mac.
+
+test('a Mail/Messages fault transmits no name, address, phone, message text or macOS username', (t) => {
+  const err = new Error(
+    'mail body extraction failed for Jane Smith <jane.smith@example.com> +1 415-555-0123: "dinner on Thursday with Bob"',
+  );
+  err.name = 'MailReadError';
+  err.stack = [
+    'MailReadError: mail body extraction failed for Jane Smith <jane.smith@example.com>',
+    '    at readMailBodies (/Users/jane.smith/Workspace/Dunbar/dunbar-desktop/lib/mailTouchpoints.js:88:11)',
+    '    at openChatDb (/Users/jane.smith/Library/Messages/chat.db:1:1)',
+    '    at readMailbox (/Users/jane.smith/Library/Mail/V10/INBOX.mbox/Data/1/Messages/12345.emlx:1:1)',
+    // The frame that once shipped a contact's name to Sentry intact.
+    '    at attach (/Users/jane.smith/Library/Mail/V10/INBOX.mbox/Attachments/Jane Smith CV.pdf:1:1)',
+    '    at runDesktopConverge (/Users/jane.smith/Workspace/Dunbar/dunbar-desktop/main.js:476:9)',
+  ].join('\n');
+
+  const { reporter, calls } = makeReporter({
+    deps: { getRedactionNames: () => ['Jane Smith', 'Bob Okonkwo'] },
+  });
+  // The vocabulary is module state in scrub.js. Clear it HERE rather than at the top of whichever
+  // test happens to run next, so this file's order stops being load-bearing.
+  t.after(() => require('../lib/errorReport/scrub').clearRedactionVocabulary());
+  reporter.report(err, { origin: 'uncaughtException', handled: false });
+  assert.equal(calls.length, 1);
+  const body = calls[0].init.body;
+
+  for (const secret of [
+    'Jane',
+    'Smith',
+    'jane.smith', // ← the macOS account name, in every main-process frame
+    'jane.smith@example.com',
+    '415-555-0123',
+    '4155550123',
+    'dinner on Thursday',
+    'Bob',
+    'Okonkwo',
+  ]) {
+    assert.ok(
+      !body.toLowerCase().includes(secret.toLowerCase()),
+      `transmitted body leaked "${secret}"`,
+    );
+  }
+
+  // What must SURVIVE, or the report is useless: the error type, our own file paths, and the lines.
+  const event = JSON.parse(body.trimEnd().split('\n')[2]);
+  const frames = event.exception.values[0].stacktrace.frames;
+  const filenames = frames.map((f) => f.filename).join(' ');
+  assert.equal(event.exception.values[0].type, 'MailReadError');
+  assert.ok(filenames.includes('/Users/[user]/'), 'the home dir must be a placeholder, not removed');
+  assert.ok(filenames.includes('lib/mailTouchpoints.js'), 'our own filenames must survive');
+  assert.ok(filenames.includes('chat.db'), 'the Messages DB path shape is a legitimate finding');
+  assert.ok(
+    frames.some((f) => f.lineno === 88 && f.in_app === true),
+    'line numbers and in_app must survive',
+  );
+});
+
 test('a thrown object is reported by shape, never walked', () => {
   const event = buildEvent({
     error: { id: 'p1', name: 'Jane Smith', email: 'jane.smith@example.com' },
@@ -311,7 +386,8 @@ test('a runaway loop of distinct errors is capped', () => {
   assert.equal(calls.length, MAX_EVENTS_PER_RUN);
 });
 
-test('the name vocabulary is primed on the first report and applied to the message', () => {
+test('the name vocabulary is primed on the first report and applied to the message', (t) => {
+  t.after(() => require('../lib/errorReport/scrub').clearRedactionVocabulary());
   const calls = [];
   let vocabularyReads = 0;
   const reporter = createErrorReporter({
@@ -339,8 +415,6 @@ test('the name vocabulary is primed on the first report and applied to the messa
 });
 
 test('a vocabulary source that throws leaves the mechanical rules working', () => {
-  // The scrubber's vocabulary is module state, and the test above filled it.
-  require('../lib/errorReport/scrub').clearRedactionVocabulary();
   const calls = [];
   const reporter = createErrorReporter({
     dsn: DSN,

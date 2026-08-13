@@ -17,6 +17,12 @@
 //   2. it passes the secret explicitly on the child env (belt-and-suspenders over Expo's own loading);
 //   3. it VERIFIES the freshly-exported bundle actually contains a non-empty mintApiSecret, failing the
 //      build otherwise — so a desktop build can never again ship a dead-link-minting bundle.
+//
+// It guards a SECOND embedded-bundle contract for the same reason: the only off switch for the
+// desktop's crash reporting (`lib/errorReport/`, ON by default) is the app's own Settings ▸ Privacy ▸
+// Diagnostics row, which ships INSIDE this bundle. A stale export therefore transmits with no way for
+// the user to stop it, and `dist/` is git-ignored so nothing else would notice. See
+// `bundleHasDiagnosticsOptOut` and docs/error-reporting.md.
 
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -54,6 +60,30 @@ export function extractBakedSecret(js) {
   return m ? m[1] : null;
 }
 
+/**
+ * The setting key behind the Diagnostics opt-out. Must match `DIAGNOSTICS_OPT_OUT_SETTING` in
+ * `lib/errorReport/index.js` and in dunbar-app's `src/lib/diagnostics/consent.ts`.
+ */
+export const DIAGNOSTICS_OPT_OUT_SETTING = 'diagnostics_opt_out';
+
+/**
+ * PURE: whether an exported bundle contains the Diagnostics OPT-OUT control.
+ *
+ * WHY THIS IS A BUILD GATE and not a nice-to-have: the desktop's only off switch for crash reporting
+ * is the app's own `DiagnosticsCard`, which lives in this bundle — `lib/errorReport/` deliberately
+ * adds no toggle of its own. Reporting is ON by default. So a bundle exported from an app checkout
+ * that predates the diagnostics work produces the one combination that must never ship: transmitting
+ * by default with NO WAY for the user to stop it, while the public privacy page tells them where to
+ * find a switch that isn't there. That is exactly the state this repo was in before this guard
+ * (`dist/` is git-ignored, so a stale export is invisible to git).
+ *
+ * Checked by the setting KEY rather than the visible label, because the key is the contract main
+ * reads and a label is copy that may be reworded.
+ */
+export function bundleHasDiagnosticsOptOut(js) {
+  return typeof js === 'string' && js.includes(DIAGNOSTICS_OPT_OUT_SETTING);
+}
+
 function fail(message) {
   console.error(`[build-web] ERROR: ${message}`);
   process.exit(1);
@@ -89,6 +119,20 @@ function assertSecretBaked(entryJsPath) {
   console.log(`[build-web] OK: bundle contains a non-empty mintApiSecret (${baked.length} chars).`);
 }
 
+function assertDiagnosticsOptOutPresent(entryJsPath) {
+  if (bundleHasDiagnosticsOptOut(fs.readFileSync(entryJsPath, 'utf8'))) {
+    console.log('[build-web] OK: bundle contains the Diagnostics opt-out (Settings ▸ Privacy).');
+    return;
+  }
+  fail(
+    `the exported bundle has no Diagnostics opt-out ("${DIAGNOSTICS_OPT_OUT_SETTING}" absent from ` +
+      `${path.basename(entryJsPath)}). Desktop crash reporting is ON by default and its ONLY off ` +
+      `switch is the app's Settings ▸ Privacy ▸ Diagnostics row, so this bundle would transmit with ` +
+      `no way for the user to stop it. The dunbar-app checkout being exported is probably older than ` +
+      `its diagnostics work — update ${path.relative(process.cwd(), APP_DIR)} and re-run.`,
+  );
+}
+
 function main() {
   let envText;
   try {
@@ -117,7 +161,9 @@ function main() {
   if (result.error) fail(`failed to launch expo export: ${result.error.message}`);
   if (result.status !== 0) fail(`expo export exited with code ${result.status}.`);
 
-  assertSecretBaked(findEntryJs());
+  const entryJs = findEntryJs();
+  assertSecretBaked(entryJs);
+  assertDiagnosticsOptOutPresent(entryJs);
   process.exit(0);
 }
 

@@ -150,6 +150,127 @@ test('scrubFrameLocation replaces the Mac home directory', () => {
   );
 });
 
+// ── The paths THIS app actually opens ────────────────────────────────────────────
+// The desktop reads `~/Library/Mail` and `~/Library/Messages/chat.db`, and every main-process frame
+// in a dev run is rooted at `/Users/<macOS account name>/`. That account name is very often the
+// owner's real name, which makes it the likeliest personal datum on this surface — likelier than any
+// contact record, because it is present in EVERY report whether or not the fault touched a person.
+
+test('scrubText destroys the macOS username in an Apple Mail path', () => {
+  const out = scrubText(
+    'failed to read /Users/jane.smith/Library/Mail/V10/ABC/INBOX.mbox/Data/1/Messages/12345.emlx',
+  );
+  assert.ok(!out.includes('jane.smith'), `leaked the account name: ${out}`);
+  assert.ok(out.includes('[user]'));
+  assertClean(out, 'mail path');
+});
+
+test('scrubText destroys the macOS username in a chat.db path but keeps the filename', () => {
+  const out = scrubText('SqliteError: database is locked: /Users/jane.smith/Library/Messages/chat.db');
+  assert.ok(!out.includes('jane.smith'), `leaked the account name: ${out}`);
+  assert.ok(out.includes('[user]'));
+  // "which database was locked" is the whole finding, so the filename has to survive.
+  assert.ok(out.includes('chat.db'));
+  assert.ok(out.includes('SqliteError'));
+});
+
+test('scrubText redacts a quoted ENOENT path wholesale, name and account alike', () => {
+  const out = scrubText(
+    "ENOENT: no such file or directory, open '/Users/jane.smith/Library/Mail/V10/Attachments/Jane Smith CV.pdf'",
+  );
+  assert.ok(out.includes('ENOENT'));
+  assert.ok(out.includes('[redacted]'));
+  assertClean(out, 'ENOENT path');
+});
+
+test('scrubText redacts a contact name embedded in an UNQUOTED attachment path', () => {
+  // The dangerous half of the same failure: not quoted, so the quoting rule cannot save it.
+  const out = scrubText(
+    'attachment mining failed on /Users/jane.smith/Library/Mail/V10/Attachments/Jane Smith CV.pdf',
+  );
+  assertClean(out, 'unquoted attachment path');
+});
+
+test('scrubFrameLocation strips the macOS username from Mail and Messages frames', () => {
+  for (const raw of [
+    '/Users/jane.smith/Library/Mail/V10/INBOX.mbox/Data/1/Messages/12345.emlx',
+    '/Users/jane.smith/Library/Messages/chat.db',
+    '/Users/jane.smith/Library/Application Support/Dunbar/dunbar.db',
+  ]) {
+    const out = scrubFrameLocation(raw);
+    assert.ok(!out.includes('jane.smith'), `frame location leaked the account name: ${out}`);
+    assert.ok(out.startsWith('/Users/[user]/'));
+  }
+});
+
+test('scrubStack strips the macOS username from every frame of a real main-process stack', () => {
+  const stack = [
+    'MailReadError: no body for Jane Smith (jane.smith@example.com)',
+    '    at readMailBodies (/Users/jane.smith/Workspace/Dunbar/dunbar-desktop/lib/mailTouchpoints.js:88:11)',
+    '    at openChatDb (/Users/jane.smith/Library/Messages/chat.db:1:1)',
+    '    at runDesktopConverge (/Users/jane.smith/Workspace/Dunbar/dunbar-desktop/main.js:476:9)',
+    '    at Module._compile (node:internal/modules/cjs/loader:1234:14)',
+  ].join('\n');
+  const out = scrubStack(stack);
+  assert.ok(!out.includes('jane.smith'), `stack leaked the account name:\n${out}`);
+  assertClean(out, 'main-process stack');
+  // The diagnosable half must survive: our filenames, the line numbers, node internals.
+  assert.ok(out.includes('lib/mailTouchpoints.js:88:11'));
+  assert.ok(out.includes('node:internal/modules/cjs/loader:1234:14'));
+  assert.equal(out.split('\n').length, 4, 'the message line is dropped, the four frames kept');
+});
+
+// ── The attachment-filename leak ─────────────────────────────────────────────────
+// REGRESSION PIN. A report whose stack carried
+// `/Users/<me>/Library/Mail/V10/INBOX.mbox/Attachments/Jane Smith CV.pdf` was DELIVERED to Sentry
+// with "Jane Smith" intact: the home-dir rule fired, but locations skip the capitalization rules and
+// nothing else looked at the last segment. An attachment is named by a person; a script is not.
+
+test('scrubFrameLocation drops the filename of a Mail attachment named after a contact', () => {
+  const out = scrubFrameLocation(
+    '/Users/jane.smith/Library/Mail/V10/INBOX.mbox/Attachments/Jane Smith CV.pdf',
+  );
+  assertClean(out, 'attachment frame');
+  // The directory shape is the diagnostic value and carries no name — keep it.
+  assert.equal(out, '/Users/[user]/Library/Mail/V10/INBOX.mbox/Attachments/[file]');
+});
+
+test('scrubFrameLocation drops non-script filenames generally, not just known ones', () => {
+  for (const [raw, expected] of [
+    ['/Users/x/Library/Mail/V10/Attachments/Offer Letter.pdf', '/Users/[user]/Library/Mail/V10/Attachments/[file]'],
+    ['/Users/x/Library/Mail/V10/INBOX.mbox/Data/1/Messages/12345.emlx', '/Users/[user]/Library/Mail/V10/INBOX.mbox/Data/1/Messages/[file]'],
+    ['/Users/x/Downloads/Priya Raman.vcf', '/Users/[user]/Downloads/[file]'],
+  ]) {
+    assert.equal(scrubFrameLocation(raw), expected);
+  }
+});
+
+test('scrubFrameLocation keeps script frames and product database names whole', () => {
+  // Inert in normal operation: a real V8 frame points at a script, and that must stay readable.
+  for (const raw of [
+    '/Users/x/Workspace/Dunbar/dunbar-desktop/lib/mailTouchpoints.js',
+    '/Users/x/Workspace/Dunbar/dunbar-desktop/main.js',
+    '/Applications/Dunbar.app/Contents/Resources/app.asar/lib/assistantJob.mjs',
+    '/Users/x/Library/Messages/chat.db',
+    '/Users/x/Library/Application Support/Dunbar/dunbar.db',
+  ]) {
+    const out = scrubFrameLocation(raw);
+    assert.ok(!out.includes('[file]'), `must stay readable: ${raw} -> ${out}`);
+  }
+  assert.equal(scrubFrameLocation('node:internal/modules/cjs/loader'), 'node:internal/modules/cjs/loader');
+  // An anonymous frame has no separator at all and must not be mistaken for a path.
+  assert.equal(scrubFrameLocation('Object.<anonymous>'), 'Object.<anonymous>');
+});
+
+test('scrubFrameLocation applies the name vocabulary to a path, not just to prose', () => {
+  clearRedactionVocabulary();
+  setRedactionVocabulary(['Okonkwo']);
+  // A directory named after a contact: not the last segment, so the basename rule cannot help.
+  const out = scrubFrameLocation('/Users/x/Documents/Okonkwo/notes/index.js');
+  assert.ok(!out.includes('Okonkwo'), `vocabulary must reach frame paths: ${out}`);
+  clearRedactionVocabulary();
+});
+
 test('scrubFrameLocation keeps our own filenames intact', () => {
   const out = scrubFrameLocation('/Applications/Dunbar.app/Contents/Resources/app.asar/lib/assistantJob.js');
   assert.ok(out.includes('assistantJob.js'));

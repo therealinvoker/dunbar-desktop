@@ -189,6 +189,9 @@ const errorReporter = createErrorReporter({
   getSetting: (key) => appdb.getSetting(key),
   appVersion: app.getVersion(),
   electronVersion: process.versions.electron,
+  // The macOS RELEASE version ('15.6'), not the build — enough to answer "only on 26?", shared by
+  // millions of Macs, and what the public privacy page says a report carries.
+  osVersion: process.getSystemVersion(),
   isPackaged: app.isPackaged,
   // The SAME anonymous id the app mints for its PostHog events, read out of the synced settings
   // table rather than invented here — one anonymous install id, never an account identity.
@@ -515,7 +518,10 @@ ipcMain.on('diagnostics-renderer-error', (_event, payload) => {
       origin: typeof source.origin === 'string' ? source.origin : 'renderer',
       handled: false,
     });
-    dlog('[diagnostics] renderer error reported');
+    // "received", not "reported": this line is the receipt for the IPC hop. Whether anything is
+    // transmitted is decided inside report() by the DSN, the consent row and the budget, and it
+    // logs its own '[diagnostics] reported <id>' line when it actually sends one.
+    dlog('[diagnostics] renderer error received');
   } catch {
     // Reporting a crash must never be able to crash the process it reports to.
   }

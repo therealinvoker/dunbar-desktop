@@ -23,7 +23,7 @@ that is not written out there cannot appear, regardless of what the thrown value
 | --- | --- |
 | Error type (`TypeError`) and a **scrubbed** message | Message text, contact names, notes |
 | Stack frames: our filenames, line/column, function names | Local variables, source context |
-| App version, Electron version, packaged/dev, platform | Email addresses, phone numbers |
+| App version, Electron version, macOS **release** version, packaged/dev | Email addresses, phone numbers |
 | An anonymous install id (the existing `anon_id`) | Any account identity, any IP |
 | `origin` tag (`uncaughtException`, `renderer.error`, …) | Breadcrumbs, console output, requests |
 
@@ -60,9 +60,18 @@ and the dependency count stays at zero.
 
 ## The opt-out
 
-**Settings ▸ Privacy ▸ Diagnostics**, on by default. The desktop does not implement its own toggle:
+**Settings ▸ Privacy ▸ Diagnostics**, on by default (the section header renders as `PRIVACY`; the
+row is the last one in it, under "Export my data"). The desktop does not implement its own toggle:
 the left-nav Settings tab routes the embedded `<webview>` to the app's `/(tabs)/settings` route, so
 the control a desktop user sees is `DiagnosticsCard` in `dunbar-app/src/app/(tabs)/settings.tsx`.
+
+> **The toggle therefore lives in the PREBUILT bundle, not in this repo.** The desktop serves a
+> prebuilt Expo Web export from `../dunbar-app/dist/` (git-ignored), so a checkout whose export
+> predates the app's diagnostics commit renders a Settings screen with **no Diagnostics row at all** —
+> reporting would be on by default with no reachable off switch. `npm run build:web` fixes it, and
+> `prestart`/`predist:mac` run it for you; `npm run start:log` does **not**. `scripts/build-web.mjs`
+> now fails the build if the freshly-exported bundle does not contain the opt-out control, so this
+> cannot ship silently. If you ever see diagnostics with no toggle, the bundle is stale.
 
 It persists as the `diagnostics_opt_out` row in the `settings` table. Three things about that row:
 
@@ -96,10 +105,15 @@ currently inert inside the desktop shell. See "Deferred", below.
 
 ## Turning it on
 
+Reports land in the **`dunbar-desktop`** project in org **`loi-27`** (separate from `dunbar-mobile`,
+so the two surfaces do not share an issue stream). It is an **EU-region** project, so its ingest host
+is `…ingest.de.sentry.io` — `parseDsn` handles that with no special casing, but a DSN copied from the
+mobile project will file desktop crashes in the wrong place.
+
 Set `SENTRY_DSN` before launching:
 
 ```bash
-SENTRY_DSN='https://<publicKey>@o<org>.ingest.sentry.io/<projectId>' npm start
+SENTRY_DSN='https://<publicKey>@o<org>.ingest.de.sentry.io/<projectId>' npm start
 ```
 
 For a packaged build, put it in `.env.diagnostics` next to `main.js` (git-ignored, loaded by
