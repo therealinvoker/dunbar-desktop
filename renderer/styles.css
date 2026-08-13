@@ -3070,6 +3070,38 @@ body {
   outline-offset: 2px;
 }
 
+/* "Undo" on a row whose update Dunbar applied on its own. A quiet TEXT button, not an icon: it reverts
+   stored values, so it needs a word rather than a glyph the user has to guess at. Deliberately lighter
+   than a primary button — it belongs to the row, not to the panel. */
+.assistant-recently-updated-undo {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-top: 1px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-muted);
+  background: transparent;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.assistant-recently-updated-undo:hover:not(:disabled) {
+  color: var(--c-ink);
+  border-color: var(--c-border-strong);
+}
+
+.assistant-recently-updated-undo:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.assistant-recently-updated-undo:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
 .assistant-textback-body {
   display: flex;
   flex-direction: column;

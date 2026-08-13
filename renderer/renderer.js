@@ -2460,7 +2460,7 @@ async function refreshAvailability() {
   const signature = JSON.stringify({ fda: fdaGranted, sources: availabilityById });
   if (signature !== lastSourceRenderSignature) {
     lastSourceRenderSignature = signature;
-    renderSources();
+  renderSources();
   }
   // Re-read local-mail coverage on each availability probe (overlay open / window focus / FDA grant)
   // so the Mail row reflects any newly-synced mail. Read-only + best-effort; it re-renders on its own.
@@ -3225,8 +3225,8 @@ function renderAssistantJob(snap) {
   // the list for the duration (busy card → melt → chrome refresh in acceptAssistantFinding), so leave
   // every mounted card exactly where it is instead of rebuilding the section around it.
   if (!contactApply) {
-    if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = !showReview;
-    if (showReview) renderAssistantReview(snap, { live: !ready });
+  if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = !showReview;
+  if (showReview) renderAssistantReview(snap, { live: !ready });
   }
 
   // Error is its OWN calm end state (not a blank results card): show a message + "Start over" and
@@ -5559,6 +5559,23 @@ function buildRecentlyUpdatedItem(entry, now) {
   }
   item.append(body);
 
+  // UNDO: present only when this update was applied AUTOMATICALLY (main sends `undo` with the ledger
+  // signatures) and hasn't been reverted yet. Distinct from ✕ on purpose — dismiss hides a row, this puts
+  // the stored values back. Sits BEFORE the ✕ so the destructive-but-recoverable action reads first.
+  const undoEntries = Array.isArray(entry && entry.undo) ? entry.undo : [];
+  if (undoEntries.length) {
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.className = 'assistant-recently-updated-undo';
+    undo.textContent = 'Undo';
+    undo.setAttribute('aria-label', `Undo the update to ${label}’s details`);
+    undo.addEventListener('click', (e) => {
+      e.stopPropagation();
+      undoRecentlyUpdated(entry, item, undo);
+    });
+    item.append(undo);
+  }
+
   // Dismiss ✕: acknowledge THIS update (person + stamp) so the row won't resurface on reload/re-render.
   // A later friend-update for the same person re-stamps info_updated_at → a new signature → it returns.
   // Mirrors the toast ✕ affordance (icon-btn, transparent), and stops propagation so it never doubles as
@@ -5574,6 +5591,35 @@ function buildRecentlyUpdatedItem(entry, now) {
   });
   item.append(dismiss);
   return item;
+}
+
+/** Revert an AUTO-applied update: put the stored fields back, then treat the row as handled (dismissed)
+ *  so it leaves the list. The button is disabled for the duration so a double-click can't fire twice —
+ *  main is idempotent per signature regardless, but the UI shouldn't invite it. On failure the row stays
+ *  put with the button re-enabled, rather than claiming a revert that didn't happen. */
+async function undoRecentlyUpdated(entry, itemEl, buttonEl) {
+  if (!window.dunbar || typeof window.dunbar.undoAutoApplied !== 'function') return;
+  const signatures = (Array.isArray(entry && entry.undo) ? entry.undo : []).map((u) => u && u.signature).filter(Boolean);
+  if (!signatures.length) return;
+  if (buttonEl) {
+    buttonEl.disabled = true;
+    buttonEl.textContent = 'Undoing…';
+  }
+  let ok = false;
+  try {
+    const res = await window.dunbar.undoAutoApplied({ personId: (entry && entry.personId) || '', signatures });
+    ok = Boolean(res && res.ok);
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    if (buttonEl) {
+      buttonEl.disabled = false;
+      buttonEl.textContent = 'Undo';
+    }
+    return;
+  }
+  dismissRecentlyUpdated(entry, itemEl);
 }
 
 /** Acknowledge one recently-updated row: persist its signature, drop it optimistically for instant

@@ -141,6 +141,7 @@ const { filterProposalsForReview } = require('./lib/infoProposalFilter');
 const autoInfoRequest = require('./lib/autoInfoRequest');
 const infoAckMessage = require('./lib/infoAckMessage');
 const autoRequestScheduler = require('./lib/autoRequestScheduler');
+const autoApplyInfoAnswers = require('./lib/autoApplyInfoAnswers');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const { APP_STORE_URL } = require('./lib/appStore');
@@ -2758,15 +2759,57 @@ async function runInfoTextbackSweep(opts = {}) {
     // raw, unfiltered proposals (which had surfaced no-ops and same-address-twice duplicates).
     const filtered = prepareReviewProposals(proposals, opts);
 
-    // Deliver the FILTERED proposals to the app-view review surface (toast → friend card). The IPC
-    // return carries the same filtered set for the chrome list, so the two surfaces can't disagree.
-    await pushInfoSuggestionsToApp(filtered);
-    dlog(`[textback] proposals pushed to app view: ${filtered.length} (of ${proposals.length} swept)`);
-    return { ok: true, proposals: filtered };
+    // AUTO-APPLY the answers a friend actually sent us, then let the acknowledgement follow from the
+    // apply. Anything that could not be applied stays behind for manual review, so a transport failure
+    // degrades to the old confirm-then-apply flow rather than losing the answer.
+    const remaining = await autoApplyInfoProposals(filtered);
+
+    // Deliver whatever is LEFT to the app-view review surface (toast → friend card). The IPC return
+    // carries the same set for the chrome list, so the two surfaces can't disagree.
+    await pushInfoSuggestionsToApp(remaining);
+    dlog(
+      `[textback] proposals pushed to app view: ${remaining.length}` +
+        ` (of ${proposals.length} swept, ${filtered.length - remaining.length} auto-applied)`,
+    );
+    return { ok: true, proposals: remaining };
   } catch (err) {
     // Genuine error logging — NOT gated behind DUNBAR_DEBUG (only fires on an actual exception).
     console.log(`[textback] sweep error: ${describeError(err)}`);
     return { ok: false, error: describeError(err), proposals: [] };
+  }
+}
+
+/**
+ * Drive `autoApplyInfoAnswers.autoApplyProposals` with this process's real seams, and return the
+ * proposals still needing a human. All of the reasoning lives in that module; this only supplies the
+ * ledger, the current stored values, and the write. Never throws.
+ * @param {Array<object>} proposals  the filtered proposals
+ * @returns {Promise<Array<object>>} the proposals NOT auto-applied (for the review surface)
+ */
+async function autoApplyInfoProposals(proposals) {
+  try {
+    // Read the stored values ONCE per pass rather than per proposal — it is a full people scan.
+    const currentByPerson = currentInfoFieldsByPerson();
+    const { remaining } = await autoApplyInfoAnswers.autoApplyProposals({
+      proposals,
+      currentFields: (personId) => currentByPerson.get(personId) || {},
+      fieldSignature: infoHandledSignature.fieldHandledSignature,
+      claim: (signature, meta) => appdb.claimAutoApplied(signature, meta),
+      release: (signature) => appdb.releaseAutoApplied(signature),
+      apply: (o) => applyInfoAnswerAndAcknowledge(o),
+      onDiag: (d) => {
+        if (d.event === 'applied') dlog(`[textback] auto-applied fields: [${(d.fields || []).join(', ')}]`);
+        else if (d.event === 'failed') dlog(`[textback] auto-apply failed (${d.error}) → left for manual review`);
+        else if (d.event === 'skipped' && d.reason === 'already-applied') {
+          dlog('[textback] auto-apply: already applied/undone for this request → skipping');
+        }
+      },
+    });
+    return remaining;
+  } catch (err) {
+    // A failure here must not lose the answers: fall back to the review surface with everything.
+    console.log(`[textback] auto-apply error: ${describeError(err)}`);
+    return Array.isArray(proposals) ? proposals : [];
   }
 }
 
@@ -2781,12 +2824,7 @@ ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
 /**
  * ONE background pass: send any automatic requests that are due, then sweep for replies to requests
  * already out. Both halves, in that order, so the full round trip (ask → they reply → the answer is
- * extracted and surfaced → the acknowledgement goes out on accept) advances on every pass rather than
- * only the outbound half.
- *
- * Note what this does NOT change: the reply sweep still SURFACES proposals for review rather than
- * applying them. Storing a friend's details — and therefore telling them we did — stays behind a human
- * accept, which is both the existing product behaviour and a safety property worth keeping.
+ * applied → the acknowledgement goes out) completes on its own rather than only the outbound half.
  *
  * Never throws: each half already contains its own failures, and the scheduler treats a throw as a
  * logged no-op rather than a reason to stop.
@@ -2889,22 +2927,7 @@ ipcMain.handle('info-textback-apply', async (_event, payload = {}) => {
     const personId = payload && typeof payload.personId === 'string' ? payload.personId : '';
     const answers = payload && payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
     const replyHandle = payload && typeof payload.replyHandle === 'string' ? payload.replyHandle : '';
-    if (token) {
-      const res = await mcpWriteBridge.forwardWrite('applyInfoAnswer', { token, answers });
-      if (res && res.ok) {
-        broadcastInfoUpdateApplied({ personId, fields: Object.keys(answers) });
-        // Only NOW — after the real repository seam confirmed the write — may we tell the friend their
-        // information was updated. Awaited so a send failure is logged in order, but its result never
-        // affects the apply's own answer to the renderer: the save DID succeed either way.
-        await maybeAcknowledgeInfoAnswer({
-          token,
-          personId,
-          appliedFields: Object.keys(answers),
-          replyHandle,
-        });
-      }
-      return res;
-    }
+    if (token) return applyInfoAnswerAndAcknowledge({ token, personId, answers, replyHandle });
     if (personId) {
       const res = await mcpWriteBridge.forwardWrite('applyInfoAnswerToPerson', { personId, answers });
       if (res && res.ok) broadcastInfoUpdateApplied({ personId, fields: Object.keys(answers) });
@@ -2919,6 +2942,34 @@ ipcMain.handle('info-textback-apply', async (_event, payload = {}) => {
     return { ok: false, error: describeError(err) };
   }
 });
+
+/**
+ * The TOKEN apply, plus everything that must follow a successful one: notify the "Recently updated"
+ * surface, then send the closing acknowledgement.
+ *
+ * The single seam for BOTH callers — the manual Accept (`info-textback-apply`) and the automatic apply in
+ * the sweep — so the thank-you cannot behave differently depending on which one wrote the field, and so
+ * there is exactly one place where "the write succeeded" is decided. Never throws.
+ *
+ * @param {{token:string, personId?:string, answers:object, replyHandle?:string}} o
+ * @returns {Promise<{ok:boolean, [k:string]:any}>} the apply result, unchanged
+ */
+async function applyInfoAnswerAndAcknowledge({ token, personId, answers, replyHandle } = {}) {
+  const res = await mcpWriteBridge.forwardWrite('applyInfoAnswer', { token, answers });
+  if (res && res.ok) {
+    broadcastInfoUpdateApplied({ personId, fields: Object.keys(answers || {}) });
+    // Only NOW — after the real repository seam confirmed the write — may we tell the friend their
+    // information was updated. Awaited so a send failure is logged in order, but its result never
+    // affects the apply's own answer to the caller: the save DID succeed either way.
+    await maybeAcknowledgeInfoAnswer({
+      token,
+      personId,
+      appliedFields: Object.keys(answers || {}),
+      replyHandle,
+    });
+  }
+  return res;
+}
 
 // ── Closing acknowledgement ("◎ Thank you Brian. I've updated your information with Ryan.") ───────
 // Sent after — and ONLY after — a friend's reply to an Assistant Request has actually been stored.
@@ -3227,7 +3278,47 @@ ipcMain.handle('get-contact-name', async (_event, personId) => ({ name: appdb.ge
 // (info_updated_at stamped by the app's applyInfoRequestAnswer), most-recently-updated first. The pure
 // renderer selector applies the recency window + cap; this is a thin, read-only mirror read →
 // { people:[{ personId, name, infoUpdatedAt, photoUri? }] }.
-ipcMain.handle('list-recently-updated', async () => ({ people: appdb.listRecentlyUpdatedPeople() }));
+// `undo` carries the still-revertable AUTO-applied writes for each person (one entry per field), so the
+// row can offer a real Undo rather than only a dismiss. A person who was updated by a human accept, or
+// whose auto-apply has already been undone, simply has no entry and gets the ✕ alone.
+ipcMain.handle('list-recently-updated', async () => {
+  const people = appdb.listRecentlyUpdatedPeople();
+  const undoByPerson = new Map();
+  for (const entry of appdb.listUndoableAutoApplied()) {
+    if (!undoByPerson.has(entry.personId)) undoByPerson.set(entry.personId, []);
+    undoByPerson.get(entry.personId).push({ signature: entry.signature, field: entry.field });
+  }
+  return {
+    people: people.map((p) => {
+      const undo = undoByPerson.get(p.personId);
+      return undo && undo.length ? { ...p, undo } : p;
+    }),
+  };
+});
+
+// UNDO one auto-applied update: revert every field written for that person under the given signatures.
+// Deliberately does NOT touch the request or the acknowledgement. The ack's outbox claim stays held, so
+// the friend is never thanked twice and never told we un-saved something; and nothing here creates a
+// request, so an undo cannot start a fresh round of messages. The ledger row is stamped undone, which
+// also stops the next sweep re-applying the value the user just took back.
+ipcMain.handle('info-undo-auto-applied', async (_event, payload = {}) => {
+  const signatures = Array.isArray(payload && payload.signatures) ? payload.signatures : [];
+  if (!signatures.length) return { ok: false, error: 'no signatures' };
+  const reverted = [];
+  const failed = [];
+  for (const signature of signatures) {
+    const res = appdb.revertAutoApplied(signature);
+    if (res && res.ok) reverted.push(res.field);
+    else failed.push({ signature, reason: (res && res.reason) || 'error' });
+  }
+  if (reverted.length) {
+    // Repaint the same surfaces the apply notified, so the friend card and the updated-friends list
+    // reflect the reverted values without a relaunch.
+    broadcastInfoUpdateApplied({ personId: (payload && payload.personId) || '', fields: reverted });
+    dlog(`[textback] undo: reverted ${reverted.length} auto-applied field(s)`);
+  }
+  return { ok: reverted.length > 0, reverted, failed };
+});
 
 // Type-ahead behind the Assistant review row's friend picker: rank this device's VISIBLE people
 // against `query` and return ONLY the capped, ordered slice → { people:[{ personId, name, photoUri }] }.

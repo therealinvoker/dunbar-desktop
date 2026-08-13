@@ -202,10 +202,18 @@ contextBridge.exposeInMainWorld('dunbar', {
   /**
    * Assistant "Recently updated": the friends whose info was updated by a completed friend-update
    * (info_updated_at, stamped by the app's applyInfoRequestAnswer), most-recently-updated first →
-   * { people:[{ personId, name, infoUpdatedAt, photoUri? }] }. The renderer applies the pure recency
-   * window + cap (renderer/recentlyUpdated.js). Read-only; never rejects.
+   * { people:[{ personId, name, infoUpdatedAt, photoUri?, undo? }] }. The renderer applies the pure
+   * recency window + cap (renderer/recentlyUpdated.js). `undo` is present only when that update was
+   * applied AUTOMATICALLY and is still revertable: [{ signature, field }]. Read-only; never rejects.
    */
   listRecentlyUpdated: () => ipcRenderer.invoke('list-recently-updated'),
+
+  /**
+   * Take back an AUTO-applied update: revert every field written under `signatures` to the value it had
+   * before (or empty, if it had none) → { ok, reverted:[field], failed:[] }. Reverts the stored fields
+   * ONLY — it never re-sends a request and never sends a second acknowledgement.
+   */
+  undoAutoApplied: (payload) => ipcRenderer.invoke('info-undo-auto-applied', payload),
 
   /** Assistant (WS-E): cancel an in-flight scan/extraction → { cancelled }. */
   assistantCancelDiscover: () => ipcRenderer.invoke('assistant-cancel-discover'),
