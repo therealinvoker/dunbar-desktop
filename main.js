@@ -140,6 +140,7 @@ const infoHandledSignature = require('./lib/infoHandledSignature');
 const { filterProposalsForReview } = require('./lib/infoProposalFilter');
 const autoInfoRequest = require('./lib/autoInfoRequest');
 const infoAckMessage = require('./lib/infoAckMessage');
+const autoRequestScheduler = require('./lib/autoRequestScheduler');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
 const { APP_STORE_URL } = require('./lib/appStore');
@@ -323,6 +324,13 @@ function notifySyncCompletion(message, options) {
 }
 
 /**
+ * How many inbound hydrations are currently replacing the database. Non-zero means the canonical handle
+ * is being (or is about to be) swapped, so the background Assistant scheduler must not start a pass —
+ * see `hydratePhoneDbBytes` and `autoAssistantScheduler`.
+ */
+let hydrationDepth = 0;
+
+/**
  * Backup → hydrate → success toast for a received phone DB, shared by the converge PULL
  * ({@link runDesktopConverge}) and the durable PUSH ({@link runDesktopPush}). Computes before/after
  * counts + the circle-assignment signature, saves the pre-hydrate backup, swaps the DB under the write
@@ -348,7 +356,19 @@ async function hydratePhoneDbBytes(bytes, logLabel) {
   phoneBackup.savePhoneSnapshot({ dir: phoneBackupDir(), bytes });
   // Serialize the handle swap against any in-flight MCP write (shared mutex) so the sync can't swap
   // the DB mid-write.
-  const counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
+  //
+  // `hydrationDepth` additionally holds the background scheduler OFF for the whole replacement window.
+  // The write mutex alone isn't enough for that: a scheduled pass does provider probes and network
+  // sends outside any mutex, so it could have read its candidate list from the handle that is about to
+  // be discarded. A depth COUNTER rather than a boolean because converge and push can overlap in
+  // principle, and the flag must not be cleared by whichever finishes first.
+  hydrationDepth += 1;
+  let counts;
+  try {
+    counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
+  } finally {
+    hydrationDepth -= 1;
+  }
   // A sync can replace `theme_pref`, so re-match the chrome to whatever the merged DB now carries.
   applyChromeThemeFromDb();
   // Re-read the circle-assignment checksum on the freshly hydrated DB. A difference with no row-count
@@ -381,6 +401,19 @@ async function hydratePhoneDbBytes(bytes, logLabel) {
     notifySyncCompletion(success, { toastDelivered });
   } else {
     console.log(`[sync] ${logLabel} completed with no changes outside a pairing — staying silent`);
+  }
+  // PRIMARY TRIGGER for the automatic Assistant pass: a sync just brought people to this Mac, which is
+  // exactly the "I added someone on my phone while I was out, then got home" case. Fires only on a
+  // people INCREASE — the phone calls home on every foreground and a zero-delta reconcile has nothing
+  // new to act on; the backstop timer covers the rare sync that adds and removes in equal measure.
+  //
+  // NOT awaited: the `/sync-push` handler answers the phone with this function's result, and the phone
+  // must not wait on a provider probe and a send batch. `hydrationDepth` is already back to zero here,
+  // so the scheduler's own guard lets the pass through.
+  if (autoAssistantScheduler && counts.people > before.people) {
+    autoAssistantScheduler
+      .notifySyncHydrated({ newPeople: counts.people - before.people })
+      .catch((err) => console.warn(`[auto-sched] post-sync pass failed: ${describeError(err)}`));
   }
   return counts;
 }
@@ -1841,6 +1874,20 @@ app.whenReady().then(async () => {
     console.warn(`[assistant] rehydrate failed: ${describeError(err)}`);
   }
 
+  // Background trigger for the automatic request→reply→acknowledge round trip, so it no longer depends
+  // on the user opening the Assistant panel. The scheduler only decides WHEN; every gate (model
+  // available, user preference, activation watermark, settle delay, burst suppression, daily cap) is
+  // re-evaluated inside the pass, so this cannot widen the feature's reach.
+  //
+  // `isPaused` is the mid-hydration interlock: a sync replacing the database must not have a pass
+  // reading candidates out from under it (see hydrationDepth).
+  autoAssistantScheduler = autoRequestScheduler.createAutoRequestScheduler({
+    runPass: runAutoAssistantPass,
+    isPaused: () => hydrationDepth > 0,
+    log: (msg) => dlog(msg),
+  });
+  autoAssistantScheduler.start();
+
   // Diagnostics for the embedded app <webview>: surface its console + load failures in the terminal,
   // and (defensively) pin its preload/prefs regardless of the attributes the renderer sets.
   app.on('web-contents-created', (_event, contents) => {
@@ -2056,6 +2103,12 @@ app.on('before-quit', () => {
   if (desktopNudges) {
     desktopNudges.dispose();
     desktopNudges = null;
+  }
+  // Stop the background Assistant cadence so no pass is armed past quit. An in-flight pass is left to
+  // settle on its own — its outbox claims are already persisted, so nothing is re-sent on next launch.
+  if (autoAssistantScheduler) {
+    try { autoAssistantScheduler.stop(); } catch { /* best-effort */ }
+    autoAssistantScheduler = null;
   }
   // Tear down the self-update poll's timers, chat.db-wal watcher, and focus/power listeners.
   if (selfUpdatePoll) {
@@ -2442,6 +2495,21 @@ const ASSISTANT_TEXTBACK_ENABLED_KEY = 'assistant_textback_enabled';
 /** Fields an AUTOMATIC request asks for. Kept narrow deliberately — see requestAutoInfoForNewContacts. */
 const AUTO_REQUEST_FIELDS = ['mailing_address', 'birthday'];
 
+/** True while an automatic-request pass is running — see the latch in requestAutoInfoForNewContacts. */
+let autoRequestPassInFlight = false;
+
+/**
+ * Latch so a MISSING app-side mint hook is reported once per launch instead of on every pass.
+ *
+ * An embedded bundle older than the one that installs `__dunbarCreateInfoRequest` cannot create a
+ * request, and the backstop timer means we would otherwise log the same refusal every 30 minutes
+ * forever. The pass still fails closed each time — this only quiets the log.
+ */
+let warnedMissingMintHook = false;
+
+/** The background trigger for the automatic Assistant pass. Created on app ready; null before that. */
+let autoAssistantScheduler = null;
+
 /**
  * Resolve whether the AUTOMATED outbound paths (the automatic info request AND its closing
  * acknowledgement) are active right now: the user's preference (default ON) AND an available
@@ -2580,14 +2648,15 @@ function prepareReviewProposals(proposals, opts) {
   });
 }
 
-ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
+/**
+ * The reply-sweep pass itself, callable WITHOUT a renderer round trip so the background scheduler can
+ * run the same code path the `info-textback-sweep` IPC does. Extracted verbatim from that handler — the
+ * gates, the extractor wiring, and the app-view push are unchanged; only the entry point is new.
+ * Never throws.
+ */
+async function runInfoTextbackSweep(opts = {}) {
   const trigger = opts && typeof opts.trigger === 'string' && opts.trigger ? opts.trigger : 'unknown';
   dlog(`[textback] sweep invoked (trigger=${trigger})`);
-  // Automatic requests for newly-arrived friends ride THIS cadence rather than a timer of their own —
-  // the same "existing Discover-run / view-open cadence" the review sweep uses. Deliberately ahead of
-  // the sweep's own gates: it is self-gating, needs no FDA (it sends rather than reads chat.db), and
-  // must still run on a pass that has no pending requests to match.
-  await requestAutoInfoForNewContacts();
   try {
     if (!probeFullDiskAccess().granted) {
       dlog('[textback] gate: FDA not granted for this binary → abort (grant Full Disk Access to Electron)');
@@ -2699,7 +2768,35 @@ ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
     console.log(`[textback] sweep error: ${describeError(err)}`);
     return { ok: false, error: describeError(err), proposals: [] };
   }
+}
+
+// USER-INITIATED sweep (Assistant view open / after a Discover run). Runs the automatic-request pass on
+// the same cadence it always has — a user opening the Assistant is as good a moment as any — and then
+// the reply sweep. The background scheduler funnels through the SAME two calls (runAutoAssistantPass).
+ipcMain.handle('info-textback-sweep', async (_event, opts = {}) => {
+  await requestAutoInfoForNewContacts();
+  return runInfoTextbackSweep(opts);
 });
+
+/**
+ * ONE background pass: send any automatic requests that are due, then sweep for replies to requests
+ * already out. Both halves, in that order, so the full round trip (ask → they reply → the answer is
+ * extracted and surfaced → the acknowledgement goes out on accept) advances on every pass rather than
+ * only the outbound half.
+ *
+ * Note what this does NOT change: the reply sweep still SURFACES proposals for review rather than
+ * applying them. Storing a friend's details — and therefore telling them we did — stays behind a human
+ * accept, which is both the existing product behaviour and a safety property worth keeping.
+ *
+ * Never throws: each half already contains its own failures, and the scheduler treats a throw as a
+ * logged no-op rather than a reason to stop.
+ */
+async function runAutoAssistantPass(reason) {
+  dlog(`[auto-sched] pass START (${reason})`);
+  await requestAutoInfoForNewContacts();
+  await runInfoTextbackSweep({ trigger: `auto:${reason}` });
+  dlog(`[auto-sched] pass END (${reason})`);
+}
 
 // vCARD SWEEP ("Share My Info"): scan chat.db for shared contact-card attachments a FRIEND sent, parse
 // them, and push the CHANGED fields into the SAME app-view review surface as text-back (toast → friend
@@ -2934,6 +3031,15 @@ async function maybeAcknowledgeInfoAnswer({ token, personId, appliedFields, repl
  * @returns {Promise<{sent:number, reason?:string}>}
  */
 async function requestAutoInfoForNewContacts() {
+  // SECOND single-flight latch, inside the pass rather than in the scheduler. The scheduler guards its
+  // own passes against each other, but a user-initiated sweep can land in the middle of a scheduled one
+  // — this makes overlap impossible whatever the caller. The outbox claim would already stop a double
+  // SEND; this stops the wasted provider probe and the confusing interleaved logs too.
+  if (autoRequestPassInFlight) {
+    dlog('[auto-request] a pass is already running → skipping this one');
+    return { sent: 0, reason: 'in-flight' };
+  }
+  autoRequestPassInFlight = true;
   try {
     const gate = await resolveAutoOutboundActive();
     if (!gate.active) {
@@ -2994,9 +3100,25 @@ async function requestAutoInfoForNewContacts() {
         res = { ok: false, error: describeError(err) };
       }
       if (!res || res.ok !== true) {
+        // FAIL CLOSED, and hand the claim back so the person is still reachable once the cause clears.
         appdb.releaseAutoOutbox('request', target.personId);
-        dlog(`[auto-request] send failed (${(res && res.error) || 'unknown'}) → claim released, nothing sent`);
-        // A failing bridge fails for every target this pass; stop rather than retrying in a loop.
+        const why = (res && res.error) || 'unknown';
+        // An embedded bundle without the app-side mint hook fails this way on EVERY pass, and the
+        // backstop timer would turn that into a log entry every 30 minutes for the life of the install.
+        // Report it once, loudly enough to be actionable, then stay quiet.
+        if (/unavailable|not a function|out of date|undefined/i.test(why)) {
+          if (!warnedMissingMintHook) {
+            warnedMissingMintHook = true;
+            console.warn(
+              '[auto-request] the embedded app bundle does not provide __dunbarCreateInfoRequest — ' +
+                'automatic requests stay OFF until the bundle is rebuilt. Nothing was sent.',
+            );
+          }
+        } else {
+          dlog(`[auto-request] send failed (${why}) → claim released, nothing sent`);
+        }
+        // Whatever the cause, it fails identically for every target this pass — stop rather than
+        // retrying in a loop. The next scheduled pass tries again from a clean state.
         break;
       }
       sent += 1;
@@ -3006,6 +3128,8 @@ async function requestAutoInfoForNewContacts() {
   } catch (err) {
     console.warn(`[auto-request] pass skipped: ${describeError(err)}`);
     return { sent: 0, reason: 'error' };
+  } finally {
+    autoRequestPassInFlight = false;
   }
 }
 
