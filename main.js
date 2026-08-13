@@ -317,8 +317,19 @@ async function hydratePhoneDbBytes(bytes, logLabel) {
   // extension point for future circle-merge reporting (see git history) — empty for now.
   const details = [];
   const success = syncNotify.buildSyncSuccessMessage(before, counts, details, { circlesChanged });
-  const toastDelivered = pushSyncToast({ counts, before, summary: success.body, message: success });
-  notifySyncCompletion(success, { toastDelivered });
+  // ONLY ANNOUNCE a completed sync when it's worth the user's attention: it CHANGED something (a row
+  // count moved, or people were reassigned between circles), OR the user is actively pairing (so even a
+  // zero-delta re-pair still confirms the pair worked). A routine background reconcile — the phone
+  // calls home on every foreground — that changed nothing stays SILENT: no toast, no native banner.
+  // This is what stops the "Already up to date · N people" noise firing on every phone foreground.
+  // Failures are NEVER gated here — the callers' catch blocks always surface them.
+  const changed = syncNotify.hasSyncDelta(before, counts) || circlesChanged;
+  if (changed || isPairingSessionActive()) {
+    const toastDelivered = pushSyncToast({ counts, before, summary: success.body, message: success });
+    notifySyncCompletion(success, { toastDelivered });
+  } else {
+    console.log(`[sync] ${logLabel} completed with no changes outside a pairing — staying silent`);
+  }
   return counts;
 }
 
@@ -590,6 +601,22 @@ let selfUpdatePoll = null;
 // The currently-live single-use handoff server, if any. Kept so a second "Sync" tears down the
 // first (never leak a port/server) and so we can close it on quit.
 let activeServer = null;
+// When the user last EXPLICITLY opened the dedicated "Pair devices" overlay (the user-initiated QR
+// display, `sync-devices-serve`). It marks an ACTIVE PAIRING so a received phone DB during the window
+// below announces its completion (a toast + native banner confirming the pair worked) — while a routine
+// background reconcile outside the window stays SILENT. The always-on Connect-sources rail QR is
+// deliberately NOT counted: it's rendered eagerly at boot (see `initRailPairingQr`), so it is not a
+// reliable "the user is pairing right now" signal. 0 = no pairing overlay opened this session.
+let lastPairDevicesOverlayAt = 0;
+// How long after opening the Pair-devices overlay a received phone DB is still treated as part of that
+// pairing (covers scan → pull → merge → converge/push, which the phone completes within seconds).
+// Generous on purpose; a routine background sync outside this window announces nothing when it changed
+// nothing (see `hydratePhoneDbBytes`).
+const PAIRING_SESSION_WINDOW_MS = 5 * 60_000;
+/** Whether a user-initiated pairing (dedicated overlay) is recent enough to still own a received sync. */
+function isPairingSessionActive(now = Date.now()) {
+  return lastPairDevicesOverlayAt !== 0 && now - lastPairDevicesOverlayAt < PAIRING_SESSION_WINDOW_MS;
+}
 // The single-use LAN server that mirrors THIS Mac's whole DB to a phone ("Mirror to my phone").
 let fullDbMirrorServer = null;
 // The live Bonjour/mDNS advertisement paired with `fullDbMirrorServer`, so the phone can discover this
@@ -4059,6 +4086,10 @@ ipcMain.handle('mirror-full-db-to-phone', async () => {
 // backup) fires for every scan against the still-live token. The reusable server also advertises over
 // mDNS (started inside `ensureReusableSyncServer`) so a paired phone's call-home can rediscover it.
 ipcMain.handle('sync-devices-serve', async () => {
+  // The user explicitly opened the Pair-devices overlay — an ACTIVE PAIRING. Mark it so a phone DB
+  // received in the next few minutes announces its completion (confirming the pair), while routine
+  // background reconciles outside this window stay silent. See `isPairingSessionActive`.
+  lastPairDevicesOverlayAt = Date.now();
   const started = await ensureReusableSyncServer();
   return reusableSyncQrPayload(started);
 });

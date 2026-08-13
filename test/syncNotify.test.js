@@ -40,6 +40,33 @@ test('describeSyncDelta reports one phrase per CHANGED count and omits the rest'
   assert.deepStrictEqual(unchanged, []);
 });
 
+test('hasSyncDelta is the boolean "did any count move" gate main.js uses to stay silent', () => {
+  // Something moved → worth announcing.
+  assert.strictEqual(
+    syncNotify.hasSyncDelta(
+      { people: 4214, circles: 8, touchpoints: 5142 },
+      { people: 4215, circles: 8, touchpoints: 5142 },
+    ),
+    true,
+  );
+  // A touchpoint-only move still counts.
+  assert.strictEqual(
+    syncNotify.hasSyncDelta(
+      { people: 4213, circles: 8, touchpoints: 240 },
+      { people: 4213, circles: 8, touchpoints: 241 },
+    ),
+    true,
+  );
+  // Nothing moved → the routine-background no-op that must stay silent.
+  assert.strictEqual(
+    syncNotify.hasSyncDelta(
+      { people: 4213, circles: 8, touchpoints: 240 },
+      { people: 4213, circles: 8, touchpoints: 240 },
+    ),
+    false,
+  );
+});
+
 test('buildSyncSuccess reports what the sync CHANGED, singular and plural', () => {
   const one = syncNotify.buildSyncSuccess(
     { people: 4214, circles: 8, touchpoints: 5142 },
