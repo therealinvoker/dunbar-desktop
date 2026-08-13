@@ -1,5 +1,5 @@
 {
-  "version": "1.4.17",
+  "version": "1.4.18",
   "date": "2026-08-13",
   "platforms": [
     "desktop"
@@ -7,52 +7,17 @@
   "highlights": [
     {
       "type": "new",
-      "text": "Mail is now a Connection — link your Mac's mail accounts and see at a glance how much of your history Dunbar can read, with the account list and a shortcut to Internet Accounts",
+      "text": "When a friend replies to an Assistant Request, Dunbar now saves what they sent and thanks them for you — no \"Accept\" step. Anything saved this way appears in \"Recently updated\" with an Undo, in case it doesn't look right",
       "platform": "desktop"
     },
     {
       "type": "new",
-      "text": "Dunbar can read the messages in Apple Mail to suggest people and details for you to review, all on your Mac",
-      "platform": "desktop"
-    },
-    {
-      "type": "new",
-      "text": "Your email can now fill in when you were last in touch with someone — preview exactly what would change before anything is applied",
-      "platform": "desktop"
-    },
-    {
-      "type": "new",
-      "text": "When a friend replies to an Assistant Request and you save what they sent, Dunbar thanks them for you — once, and only when something was actually saved",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "Opening a review from the Assistant banner now takes you straight to that friend",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "The Assistant no longer offers to save no-reply and other junk addresses as someone's email",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "You can dismiss a row in \"Recently updated\" you don't want to see",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "A friend's card no longer flashes and disappears when you open it from the Assistant, and closing a panel opened on top of another now returns you to the one underneath",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "Routine background syncs no longer interrupt you with a \"sync complete\" banner",
+      "text": "Messages the Assistant sends now sign off with a link to Dunbar, so your friends can see where the note came from",
       "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.4.17",
-  "notesText": "New\n• Mail is now a Connection — link your Mac's mail accounts and see at a glance how much of your history Dunbar can read, with the account list and a shortcut to Internet Accounts\n• Dunbar can read the messages in Apple Mail to suggest people and details for you to review, all on your Mac\n• Your email can now fill in when you were last in touch with someone — preview exactly what would change before anything is applied\n• When a friend replies to an Assistant Request and you save what they sent, Dunbar thanks them for you — once, and only when something was actually saved\n\nFixed\n• Opening a review from the Assistant banner now takes you straight to that friend\n• The Assistant no longer offers to save no-reply and other junk addresses as someone's email\n\n…and more. See what's new at https://thedunbar.app/releases#1.4.17",
+  "url": "https://thedunbar.app/releases#1.4.18",
+  "notesText": "New\n• When a friend replies to an Assistant Request, Dunbar now saves what they sent and thanks them for you — no \"Accept\" step. Anything saved this way appears in \"Recently updated\" with an Undo, in case it doesn't look right\n• Messages the Assistant sends now sign off with a link to Dunbar, so your friends can see where the note came from",
   "source": "curated",
-  "generatedAt": "2026-08-13T19:24:49.361Z"
+  "generatedAt": "2026-08-13T20:21:35.031Z"
 }
