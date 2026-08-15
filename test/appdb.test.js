@@ -1125,6 +1125,78 @@ test('appdb: recordDerivedTouchpoint inserts idempotently + advances the real co
   assert.strictEqual(anchorAfterOlder, 5000);
 });
 
+test('appdb: a TOUCHPOINT never stamps info_updated_at — texting someone is not an info change', async () => {
+  // The "Updated" bug, at its source. This UPDATE also sets last_contact_at, so stamping info_updated_at
+  // here put a blue "Updated" pill directly above "today" on every friend the self-update poll saw us
+  // message — announcing a change to their details that never happened.
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+  appdb.handle({
+    op: 'run',
+    sql:
+      'INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,' +
+      "contact_anchor_real,anchor_phase_zero) VALUES ('p1','Ada','A','inner','weekly','',1000,1000,0,0)",
+  });
+
+  const res = appdb.recordDerivedTouchpoint({ id: 'tp_1', personId: 'p1', occurredAt: 5000, channel: 'imessage' });
+  const person = appdb.handle({
+    op: 'all',
+    sql: 'SELECT last_contact_at, info_updated_at FROM people WHERE id = ?',
+    params: ['p1'],
+  }).rows[0];
+
+  assert.strictEqual(res.anchored, true, 'the contact anchor still advances — that part was right');
+  assert.strictEqual(person.last_contact_at, 5000);
+  assert.strictEqual(person.info_updated_at, null, 'but nothing informational changed, so no stamp');
+});
+
+test('appdb: a touchpoint leaves an EXISTING info_updated_at stamp exactly where it was', async () => {
+  // A friend who really did send their address last week, then texts today. The anchor moves; the
+  // genuine info stamp must neither advance (a fresh false "Updated") nor be cleared (losing a real one).
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+  appdb.handle({
+    op: 'run',
+    sql:
+      'INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,' +
+      "info_updated_at) VALUES ('p1','Ada','A','inner','weekly','',1000,1000,4242)",
+  });
+
+  appdb.recordDerivedTouchpoint({ id: 'tp_1', personId: 'p1', occurredAt: 9000, channel: 'imessage' });
+  const person = appdb.handle({
+    op: 'all',
+    sql: 'SELECT last_contact_at, info_updated_at FROM people WHERE id = ?',
+    params: ['p1'],
+  }).rows[0];
+
+  assert.strictEqual(person.last_contact_at, 9000, 'anchor advanced');
+  assert.strictEqual(person.info_updated_at, 4242, 'real info stamp untouched');
+});
+
+test('appdb: upsertImportedTouchpoint re-dates last contact WITHOUT stamping info_updated_at', async () => {
+  // The same defect on the imported/email-derived anchor path: learning when we last spoke is not
+  // learning anything new ABOUT them.
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+  appdb.handle({
+    op: 'run',
+    sql:
+      'INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at) ' +
+      "VALUES ('p1','Ada','A','inner','weekly','',1000,1000)",
+  });
+
+  const res = appdb.upsertImportedTouchpoint({ personId: 'p1', occurredAt: 7000 });
+  const person = appdb.handle({
+    op: 'all',
+    sql: 'SELECT last_contact_at, info_updated_at FROM people WHERE id = ?',
+    params: ['p1'],
+  }).rows[0];
+
+  assert.strictEqual(res.anchored, true);
+  assert.strictEqual(person.last_contact_at, 7000);
+  assert.strictEqual(person.info_updated_at, null, 'no false "Updated" from an import');
+});
+
 test('appdb: contact_fingerprints is desktop-local (present in schema, absent from the sync envelope)', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);
