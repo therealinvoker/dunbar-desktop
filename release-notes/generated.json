@@ -1,23 +1,26 @@
 {
-  "version": "1.4.18",
-  "date": "2026-08-13",
+  "version": "1.4.19",
+  "date": "2026-08-15",
   "platforms": [
+    "iphone",
     "desktop"
   ],
   "highlights": [
     {
       "type": "new",
-      "text": "When a friend replies to an Assistant Request, Dunbar now saves what they sent and thanks them for you — no \"Accept\" step. Anything saved this way appears in \"Recently updated\" with an Undo, in case it doesn't look right",
-      "platform": "desktop"
+      "text": "Search now finds people by their tags and address"
     },
     {
       "type": "new",
-      "text": "Messages the Assistant sends now sign off with a link to Dunbar, so your friends can see where the note came from",
-      "platform": "desktop"
+      "text": "Recent touchpoints on a friend's card are grouped by day — tap to open the conversation"
+    },
+    {
+      "type": "fixed",
+      "text": "The \"Updated\" tag now shows only when someone's details actually change, not for every message — and it also appears when the Assistant learns a relationship or a birthday"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.4.18",
-  "notesText": "New\n• When a friend replies to an Assistant Request, Dunbar now saves what they sent and thanks them for you — no \"Accept\" step. Anything saved this way appears in \"Recently updated\" with an Undo, in case it doesn't look right\n• Messages the Assistant sends now sign off with a link to Dunbar, so your friends can see where the note came from",
+  "url": "https://thedunbar.app/releases#1.4.19",
+  "notesText": "New\n• Search now finds people by their tags and address\n• Recent touchpoints on a friend's card are grouped by day — tap to open the conversation\n\nFixed\n• The \"Updated\" tag now shows only when someone's details actually change, not for every message — and it also appears when the Assistant learns a relationship or a birthday",
   "source": "curated",
-  "generatedAt": "2026-08-13T20:21:35.031Z"
+  "generatedAt": "2026-08-15T21:49:19.301Z"
 }
