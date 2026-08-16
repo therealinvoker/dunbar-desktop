@@ -2866,7 +2866,12 @@ ipcMain.handle('info-vcard-sweep', async (_event, opts = {}) => {
       people,
       onDiag: (d) => {
         if (d.event === 'skip') dlog(`[vcard] skip (cards=${d.cards} people=${d.people})`);
-        else if (d.event === 'resolved') dlog(`[vcard] cards matched to a known sender: ${d.matchedSenders}/${d.cards}`);
+        else if (d.event === 'resolved') {
+          dlog(
+            `[vcard] cards attributed to a known person: ${d.matchedSenders}/${d.cards}` +
+              ` (${d.unattributed} dropped as unattributable — a shared card whose subject isn't a known friend)`,
+          );
+        }
         else if (d.event === 'proposals') dlog(`[vcard] proposals with changed fields: ${d.count}`);
       },
     });
