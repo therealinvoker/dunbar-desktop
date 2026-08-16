@@ -86,10 +86,10 @@ body {
   padding-top: 44px;
   /* Translucent surface so the window's frosted vibrancy reads through the left nav (light + dark),
      while text/icons stay legible. Falls back to the solid surface token if color-mix is unavailable.
-     This frosted material belongs to the RAIL alone. The top drag strip (.app-titlebar) deliberately
-     paints nothing: it lies on the main canvas rather than beside it, so tinting it read as a grey bar
-     across the app instead of an extension of this rail. The border separators below keep text/icons
-     legible and each surface visually distinct. */
+     This frosted material belongs to the RAIL alone. The top drag strip (.app-titlebar) instead paints
+     the canvas colour flat: it lies on the main canvas rather than beside it, so this frost read as a
+     grey bar across the app instead of an extension of this rail. The border separators below keep
+     text/icons legible and each surface visually distinct. */
   background: var(--c-surface);
   background: color-mix(in srgb, var(--c-surface) 25%, transparent);
   /* Frost the window content behind the translucent rail so it composites as a soft blurred material
@@ -462,15 +462,29 @@ body {
    the webview simply starts below it. Sits to the RIGHT of the 188px sidebar, so it never covers
    the macOS traffic-light buttons.
 
-   INVISIBLE ON PURPOSE. This band has no background of its own: it is a hit-target, not a surface.
-   It once carried the rail's frosted material (25% surface + blur) on the theory that the top bar and
-   the left rail should read as one continuous chrome — but the rail is 188px of chrome beside the
-   content, whereas this strip lies directly ON the main canvas. Tinting it there didn't extend the
-   rail; it drew a grey bar across the top of the app, which is exactly what it looked like. Painting
-   nothing lets the window's macOS vibrancy (main.js: vibrancy 'under-window' + transparent
-   backgroundColor) show through unchanged, so the top of the canvas is a clean continuation of the
-   app and the strip is felt rather than seen. The Assistant page and the overlay page share this rule
-   and already assumed this treatment. */
+   INVISIBLE ON PURPOSE, and the way to be invisible here is to MATCH THE CANVAS — not to paint
+   nothing. Two earlier attempts got this wrong in opposite directions, so the reasoning is worth
+   keeping:
+
+     1. The rail's frosted material (25% surface + an 18px backdrop blur), on the theory that top bar
+        and rail should read as one continuous chrome. But the rail is an overlay that samples the app
+        board behind it, while this strip has only transparent ancestors over the macOS vibrancy — so
+        blurring an already-blurred material washed it out to a milky grey bar.
+     2. Nothing at all, revealing the raw window vibrancy. That removed the milkiness but not the band:
+        the canvas below is OPAQUE, so raw vibrancy beside it is simply a different tone.
+
+   What the canvas actually paints is knowable, not guesswork. The app's web navigator paints
+   `colors.bg` opaquely on every normal route (dunbar-app _layout.tsx: the Stack `contentStyle` and the
+   nav theme background, transparent only on the drawer-only overlay routes). `--c-bg` is that SAME
+   value: renderer/theme.generated.css is generated from dunbar-app/src/constants/theme.ts, mapping the
+   theme's `bg` straight onto `--c-bg` in both schemes. So this strip and the webview beneath it paint
+   one identical colour from one source, in light and dark, and the seam disappears.
+
+   Use --c-bg, NOT --c-surface: surface is the raised-card colour (#171B22 dark) and sits visibly
+   lighter than the canvas (#0E1116). And keep it OPAQUE — the canvas is opaque, so any translucency
+   here would let vibrancy tint the strip and bring the band back in a subtler form. (Older comments
+   nearby describe the guest painting itself at ~90% "windowFrostBg"; that mechanism no longer exists
+   in the app — the canvas is fully opaque.) */
 .app-titlebar {
   flex: 0 0 auto;
   /* Proper title-bar height (not the thinner --space-xl) so the grab band is a reliable drag target
@@ -478,11 +492,10 @@ body {
      — a <webview>'s content can't move the host window, so this band is the only drag handle over
      the main canvas. Height is what makes it grabbable and must stay even though nothing is drawn. */
   height: var(--space-xxl);
-  /* Stated rather than merely omitted: this element's invisibility is a requirement, not an oversight,
-     and an inherited or future background here would put the grey bar straight back. No
-     `backdrop-filter` either — blurring a backdrop that is ALREADY the macOS vibrancy material is what
-     washed this strip out to milky grey in the first place. */
-  background: transparent;
+  /* The app canvas's own background, so the strip reads as the top of the app rather than as chrome
+     laid over it. No `backdrop-filter`: there is nothing to frost through an opaque fill, and blurring
+     the vibrancy is what produced the original grey bar. */
+  background: var(--c-bg);
   /* The whole point of the element: drag the frameless (titleBarStyle: hiddenInset) window from the
      top of the canvas. Do not remove — without it the main canvas has no drag handle at all, since
      the app <webview> cannot move the host window. */

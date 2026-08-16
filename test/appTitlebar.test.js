@@ -6,11 +6,12 @@
 // app <webview>, which cannot be made a drag region without killing its clicks/scroll and whose own
 // `-webkit-app-region` doesn't reach the host window. So the strip must stay draggable.
 //
-// It must also stay INVISIBLE. It once carried the left rail's frosted material (25% surface + an
-// 18px backdrop blur) on the theory that rail and top bar should read as one continuous chrome. But the
-// rail is an overlay that samples the app board behind it, while this strip lies on transparent
-// ancestors over the macOS vibrancy — so the same declarations produced a washed-out milky band across
-// the top of the app, reported as "a grey bar over the main canvas".
+// It must also stay INVISIBLE, which here means matching the canvas rather than painting nothing. Two
+// attempts failed first: the rail's frosted material (25% surface + an 18px backdrop blur) washed out
+// to a milky band, because the rail samples the app board behind it while this strip has only
+// transparent ancestors over the macOS vibrancy; and then full transparency, which swapped the milky
+// band for a raw-vibrancy one, because the canvas below is opaque. The strip now paints the canvas
+// colour itself.
 //
 // Those two requirements pull in opposite directions (delete the element and the grey goes with the
 // drag), which is exactly why they're pinned here. Static text checks against the markup + CSS, run
@@ -47,26 +48,38 @@ test('the title-bar strip stays draggable — it is the ONLY drag handle over th
   assert.doesNotMatch(decls, /-webkit-app-region:\s*no-drag/, '.app-titlebar must not opt OUT of dragging');
 });
 
-test('the title-bar strip paints NOTHING — no grey band over the canvas', () => {
+test('the title-bar strip paints the CANVAS colour, so it reads as the top of the app', () => {
   const decls = titlebarDeclarations();
 
-  // Every `background`/`background-color` present must be the transparent one. Written as "no
-  // non-transparent background" rather than "background: transparent is present" so that adding a
-  // second, opaque background declaration below it still fails.
+  // Matching the canvas is the whole fix, and the canvas is opaque `--c-bg` (dunbar-app paints
+  // `colors.bg` on every normal route; theme.generated.css maps that same `bg` onto --c-bg). Anything
+  // else here is a band in a different tone — which is exactly how the first two attempts failed.
   const backgrounds = decls.match(/background(-color)?:\s*[^;]+/g) ?? [];
-  for (const decl of backgrounds) {
-    assert.match(decl, /:\s*transparent\s*$/, `.app-titlebar must not paint a background (found "${decl.trim()}")`);
-  }
+  assert.strictEqual(backgrounds.length, 1, '.app-titlebar should declare exactly one background');
+  assert.match(
+    backgrounds[0],
+    /:\s*var\(--c-bg\)\s*$/,
+    `.app-titlebar must paint the canvas colour var(--c-bg) (found "${backgrounds[0].trim()}")`,
+  );
+});
+
+test('the strip never goes back to the rail material that caused the grey bar', () => {
+  const decls = titlebarDeclarations();
 
   assert.doesNotMatch(
     decls,
     /color-mix/,
-    '.app-titlebar must not tint itself with the surface token — that mix is the rail material, and it read as a grey bar here',
+    'no color-mix here: the 25% rail mix is what read as a grey bar, and any translucency lets vibrancy tint the strip away from the opaque canvas',
+  );
+  assert.doesNotMatch(
+    decls,
+    /--c-surface/,
+    'surface is the raised-card colour and sits lighter than the canvas — matching it would shift the band, not remove it',
   );
   assert.doesNotMatch(
     decls,
     /backdrop-filter/,
-    'no backdrop blur: the backdrop is already the macOS vibrancy material, and blurring it again is what washed the strip to milky grey',
+    'no backdrop blur: nothing to frost through an opaque fill, and blurring the vibrancy is what washed the strip to milky grey',
   );
 });
 
