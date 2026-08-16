@@ -6,13 +6,28 @@
   ],
   "highlights": [
     {
+      "type": "new",
+      "text": "Link previews in conversations now show their image",
+      "platform": "desktop"
+    },
+    {
+      "type": "new",
+      "text": "\"Recently updated\" now tells you which detail changed",
+      "platform": "desktop"
+    },
+    {
       "type": "fixed",
-      "text": "Tidied the top of the window — the faint grey bar across the top is gone, and you can still drag the window from there",
+      "text": "Cleaned up a faint grey bar at the top of the window",
+      "platform": "desktop"
+    },
+    {
+      "type": "fixed",
+      "text": "Contact cards shared in Messages now show properly — and if someone shares another person's card, Dunbar updates the right person and says who shared it",
       "platform": "desktop"
     }
   ],
   "url": "https://thedunbar.app/releases#1.4.20",
-  "notesText": "Fixed\n• Tidied the top of the window — the faint grey bar across the top is gone, and you can still drag the window from there",
+  "notesText": "New\n• Link previews in conversations now show their image\n• \"Recently updated\" now tells you which detail changed\n\nFixed\n• Cleaned up a faint grey bar at the top of the window\n• Contact cards shared in Messages now show properly — and if someone shares another person's card, Dunbar updates the right person and says who shared it",
   "source": "curated",
-  "generatedAt": "2026-08-16T14:05:45.437Z"
+  "generatedAt": "2026-08-16T19:08:30.321Z"
 }
