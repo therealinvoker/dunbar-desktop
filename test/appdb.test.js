@@ -1474,3 +1474,72 @@ test('appdb: a STILL-shared circle mapping is left intact and its circles.update
   assert.deepStrictEqual(mapping, [{ value: 'shared_live_id' }], 'a still-shared mapping is preserved');
   assert.strictEqual(unchanged, STALE, 'a still-shared circle updated_at is not bumped');
 });
+
+test('appdb: listRecentlyUpdatedPeople names WHICH details the friend answered', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  // one    — answered a birthday                             → fields: ['birthday']
+  // multi  — answered an address and a birthday              → both, in canonical order
+  // named  — answered ONLY the web form's identity name      → no fields (nothing was asked for)
+  // stale  — answered before answers were recorded (no row)  → no fields, falls back to "details"
+  // broken — an unparseable payload                          → no fields rather than a guess
+  appdb.handle({
+    op: 'run',
+    sql:
+      'INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,info_updated_at,info_request_answered_at,hidden) VALUES ' +
+      "('one','Rob','R','inner','weekly','',0,0,5000,5000,0)," +
+      "('multi','Mia','M','inner','weekly','',0,0,4000,4000,0)," +
+      "('named','Nils','N','inner','weekly','',0,0,3000,3000,0)," +
+      "('stale','Sasha','S','inner','weekly','',0,0,2000,2000,0)," +
+      "('broken','Bo','B','inner','weekly','',0,0,1000,1000,0)",
+  });
+  appdb.handle({
+    op: 'run',
+    sql:
+      'INSERT INTO info_requests (id,person_id,token,fields_json,medium,status,sent_at,expires_at,received_at,answer_json) VALUES ' +
+      `('r1','one','t1','["birthday"]','text','received',1,9,5000,'{"birthday":{"month":12,"day":30}}'),` +
+      `('r2','multi','t2','["mailing_address","birthday"]','text','received',1,9,4000,'{"birthday":{"month":4,"day":17},"mailing_address":"1 New Rd, Reno NV"}'),` +
+      `('r3','named','t3','["birthday"]','text','received',1,9,3000,'{"name":"Nils Berg"}'),` +
+      `('r5','broken','t5','["birthday"]','text','received',1,9,1000,'not json at all')`,
+  });
+
+  const byId = Object.fromEntries(appdb.listRecentlyUpdatedPeople().map((r) => [r.personId, r]));
+
+  assert.deepStrictEqual(byId.one.fields, ['birthday'], 'the one detail they gave');
+  assert.deepStrictEqual(
+    byId.multi.fields,
+    ['mailing_address', 'birthday'],
+    'canonical INFO_FIELDS order, not the order the JSON happened to use',
+  );
+  // The web form collects a name to confirm the link is theirs. Naming it would tell almost every
+  // answerer they "updated their name" when they only confirmed it.
+  assert.ok(!('fields' in byId.named), 'an identity-only answer names nothing');
+  assert.ok(!('fields' in byId.stale), 'a row with no recorded answer keeps the old anonymous wording');
+  assert.ok(!('fields' in byId.broken), 'an unreadable payload names nothing rather than guessing');
+});
+
+test('appdb: listRecentlyUpdatedPeople reads the LATEST answer, and one row per person', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+
+  appdb.handle({
+    op: 'run',
+    sql:
+      'INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,info_updated_at,info_request_answered_at,hidden) VALUES ' +
+      "('p','Pia','P','inner','weekly','',0,0,9000,9000,0)",
+  });
+  // Answered twice over time: an address last year, a birthday today. The row describes the LATEST.
+  appdb.handle({
+    op: 'run',
+    sql:
+      'INSERT INTO info_requests (id,person_id,token,fields_json,medium,status,sent_at,expires_at,received_at,answer_json) VALUES ' +
+      `('old','p','ta','["mailing_address"]','text','received',1,9,1000,'{"mailing_address":"1 Old Rd"}'),` +
+      `('new','p','tb','["birthday"]','text','received',1,9,9000,'{"birthday":{"month":1,"day":2}}')`,
+  });
+
+  const rows = appdb.listRecentlyUpdatedPeople();
+
+  assert.strictEqual(rows.length, 1, 'several answered requests still make ONE row');
+  assert.deepStrictEqual(rows[0].fields, ['birthday']);
+});

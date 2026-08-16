@@ -128,9 +128,23 @@
     }
   }
 
-  /** One line for a recently-updated row: "Sam updated their details." (no field values are shown). */
-  function recentlyUpdatedLine(entry) {
-    return `${displayName(entry)} updated their details`;
+  /**
+   * One line for a recently-updated row: "Sam updated their birthday" — the detail that changed, never
+   * its value.
+   *
+   * The field phrase is passed IN rather than derived here, because the nouns ("address", "phone
+   * number") are the review surface's vocabulary and belong in one place; this module stays free of that
+   * dependency and the two lists are guaranteed to word the same update identically.
+   *
+   * Falls back to the anonymous "their details" when no phrase is supplied — which covers rows answered
+   * before the field was recorded, so nothing that used to render stops rendering.
+   *
+   * @param {object} entry
+   * @param {string} [fieldsPhrase]  e.g. "birthday" or "address and birthday"
+   */
+  function recentlyUpdatedLine(entry, fieldsPhrase) {
+    const phrase = String(fieldsPhrase || '').trim();
+    return `${displayName(entry)} updated their ${phrase || 'details'}`;
   }
 
   return {

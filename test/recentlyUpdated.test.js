@@ -169,3 +169,19 @@ test('recentlyUpdatedLine never leaks field values', () => {
   assert.equal(recentlyUpdatedLine({ name: 'Sam' }), 'Sam updated their details');
   assert.equal(recentlyUpdatedLine({}), 'A friend updated their details');
 });
+
+test('recentlyUpdatedLine names the detail that changed, still never its value', () => {
+  assert.equal(recentlyUpdatedLine({ name: 'Rob' }, 'birthday'), 'Rob updated their birthday');
+  assert.equal(
+    recentlyUpdatedLine({ name: 'Mia' }, 'address and birthday'),
+    'Mia updated their address and birthday',
+  );
+  // The value itself is never part of the line — only which detail moved.
+  assert.doesNotMatch(recentlyUpdatedLine({ name: 'Rob' }, 'birthday'), /\d/);
+});
+
+test('recentlyUpdatedLine falls back for rows answered before the detail was recorded', () => {
+  assert.equal(recentlyUpdatedLine({ name: 'Sam' }, ''), 'Sam updated their details');
+  assert.equal(recentlyUpdatedLine({ name: 'Sam' }, '   '), 'Sam updated their details');
+  assert.equal(recentlyUpdatedLine({ name: 'Sam' }, undefined), 'Sam updated their details');
+});

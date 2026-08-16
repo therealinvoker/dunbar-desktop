@@ -5533,8 +5533,12 @@ function buildRecentlyUpdatedItem(entry, now) {
   item.className = 'assistant-textback-item assistant-recently-updated-item';
   const label = RU.displayName(entry);
   const personId = (entry && entry.personId) || null;
+  // WHICH details the friend answered, worded by the review surface so this row and the "updated
+  // friends" row above it describe the same update in the same words. Empty for rows answered before
+  // the field was recorded, which is what keeps the old anonymous wording available as a fallback.
+  const phrase = window.DunbarInfoReview.fieldsPhrase(entry);
   item.setAttribute('role', 'group');
-  item.setAttribute('aria-label', RU.recentlyUpdatedLine(entry));
+  item.setAttribute('aria-label', RU.recentlyUpdatedLine(entry, phrase));
   item.append(buildContactAvatar({ personId, photoUri: entry && entry.photoUri }, label));
 
   const body = document.createElement('div');
@@ -5558,7 +5562,7 @@ function buildRecentlyUpdatedItem(entry, now) {
   const name = document.createElement('span');
   name.className = 'assistant-textback-name';
   name.textContent = label;
-  primary.append(name, document.createTextNode(' updated their details.'));
+  primary.append(name, document.createTextNode(phrase ? ` updated their ${phrase}.` : ' updated their details.'));
   body.append(primary);
 
   const when = RU.formatUpdatedWhen(entry && entry.infoUpdatedAt, now);
