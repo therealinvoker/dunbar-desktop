@@ -5171,9 +5171,14 @@ function buildInfoTextbackItem(proposal) {
   item.className = 'assistant-textback-item';
   const label = textbackDisplayName(proposal);
   const personId = (proposal && proposal.personId) || null;
+  // Whoever forwarded the card, when that isn't the person it's about ('' for an ordinary self-share).
+  // The spoken labels below have to make the same distinction the visible sentence does, or a screen
+  // reader hears the misattribution the sighted row no longer shows.
+  const sharer = window.DunbarInfoReview.sharerOf(proposal);
+  const fromWhom = sharer && sharer !== label ? `${sharer}, for ${label}` : label;
   // Group the row's controls under an accessible name so assistive tech announces whose answer this is.
   item.setAttribute('role', 'group');
-  item.setAttribute('aria-label', `Suggested update from ${label}`);
+  item.setAttribute('aria-label', `Suggested update from ${fromWhom}`);
 
   // Reuse the Discover card avatar builder ({ personId } → photo data: URI, else initials chip).
   item.append(buildContactAvatar({ personId }, label));
@@ -5187,7 +5192,7 @@ function buildInfoTextbackItem(proposal) {
     body.classList.add('assistant-textback-body--clickable');
     body.setAttribute('role', 'button');
     body.setAttribute('tabindex', '0');
-    body.setAttribute('aria-label', `Review ${textbackFieldsPhrase(proposal)} from ${label} on their card`);
+    body.setAttribute('aria-label', `Review ${textbackFieldsPhrase(proposal)} from ${fromWhom} on their card`);
     body.addEventListener('click', () => openPersonCardFromReview(personId));
     body.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -5197,12 +5202,15 @@ function buildInfoTextbackItem(proposal) {
     });
   }
 
+  // "<Name> shared their address — review it.", or, for a card someone forwarded on another's behalf,
+  // "<Sharer> shared <Subject>'s address — review it." The bolded lead is whoever did the sharing.
+  const sentence = window.DunbarInfoReview.sharedUpdateSentence(proposal);
   const primary = document.createElement('p');
   primary.className = 'assistant-textback-primary';
   const name = document.createElement('span');
   name.className = 'assistant-textback-name';
-  name.textContent = label;
-  primary.append(name, document.createTextNode(` shared their ${textbackFieldsPhrase(proposal)} — review it.`));
+  name.textContent = sentence.lead;
+  primary.append(name, document.createTextNode(sentence.rest));
   body.append(primary);
 
   // ONLY the extracted value(s) — one labelled line per field. The raw reply text is never shown.
@@ -5222,13 +5230,16 @@ function buildInfoTextbackItem(proposal) {
   const actions = document.createElement('div');
   actions.className = 'assistant-textback-actions';
   const accept = button('Accept', 'primary', () => acceptInfoTextback(proposal, item));
-  accept.setAttribute('aria-label', `Accept the ${textbackFieldsPhrase(proposal)} ${label} shared`);
+  accept.setAttribute(
+    'aria-label',
+    `Accept the ${textbackFieldsPhrase(proposal)} ${sharer && sharer !== label ? `${sharer} shared for ${label}` : `${label} shared`}`,
+  );
   actions.append(accept);
   const dismiss = document.createElement('button');
   dismiss.type = 'button';
   dismiss.className = 'assistant-textback-dismiss';
   dismiss.textContent = 'Dismiss';
-  dismiss.setAttribute('aria-label', `Dismiss the suggested update from ${label}`);
+  dismiss.setAttribute('aria-label', `Dismiss the suggested update from ${fromWhom}`);
   dismiss.addEventListener('click', () => dismissInfoTextback(proposal, item));
   actions.append(dismiss);
   item.append(actions);

@@ -17,6 +17,9 @@ const {
   pendingReviewProposals,
   proposalsKey,
   reviewToastCopy,
+  possessive,
+  sharerOf,
+  sharedUpdateSentence,
   reviewToastTargetPersonId,
   computeReviewToast,
   updatedFriendLine,
@@ -280,4 +283,95 @@ test('computeReviewToast suppresses a manually-dismissed set but re-shows a grow
   ];
   const afterNew = computeReviewToast(grown, { suppressedKey: firstKey });
   assert.equal(afterNew.show, true, 'a new proposal re-shows the toast');
+});
+
+// --- naming the SHARER, not just the subject -------------------------------------------------------
+// A shared contact card is often about someone other than the person who sent it. Ryan forwarded his
+// brother Ethan's card and the row read "Ethan Reid shared their email — review it.", which says Ethan
+// sent his own details. The write already targets Ethan (correctly); only the sentence was wrong.
+
+/** A token-less vCard proposal for ETHAN, forwarded by RYAN. */
+function thirdPartyShare(over = {}) {
+  return {
+    personId: 'ethan',
+    name: 'Ethan Reid',
+    fields: ['email'],
+    answers: { email: 'ethanangus09@gmail.com' },
+    sharedBy: { personId: 'ryan', name: 'Ryan Reid' },
+    reply: { text: 'Ryan Reid shared a contact card for Ethan Reid' },
+    ...over,
+  };
+}
+
+test('a THIRD-PARTY share names both the sharer and the subject', () => {
+  const { lead, rest } = sharedUpdateSentence(thirdPartyShare());
+  assert.strictEqual(lead, 'Ryan Reid', 'the bolded lead is who did the sharing');
+  assert.strictEqual(rest, ' shared Ethan Reid’s email — review it.');
+});
+
+test('a SELF-SHARE keeps the "their" wording exactly as before', () => {
+  const { lead, rest } = sharedUpdateSentence(proposal({ name: 'Sam', fields: ['email'] }));
+  assert.strictEqual(lead, 'Sam');
+  assert.strictEqual(rest, ' shared their email — review it.');
+});
+
+test('multi-field wording reads correctly in both cases', () => {
+  const fields = ['email', 'phone'];
+  const answers = { email: 'e@x.com', phone: '+16043071535' };
+
+  const third = sharedUpdateSentence(thirdPartyShare({ fields, answers }));
+  assert.strictEqual(third.lead, 'Ryan Reid');
+  assert.strictEqual(third.rest, ' shared Ethan Reid’s email and phone number — review it.');
+
+  const self = sharedUpdateSentence(proposal({ name: 'Sam', fields, answers }));
+  assert.strictEqual(self.lead, 'Sam');
+  assert.strictEqual(self.rest, ' shared their email and phone number — review it.');
+});
+
+test('three fields keep the existing serial-comma joining', () => {
+  const sentence = sharedUpdateSentence(
+    thirdPartyShare({
+      fields: ['email', 'phone', 'birthday'],
+      answers: { email: 'e@x.com', phone: '+1604', birthday: { month: 3, day: 14 } },
+    }),
+  );
+  assert.strictEqual(sentence.rest, ' shared Ethan Reid’s email, phone number and birthday — review it.');
+});
+
+test('a sharer who somehow IS the subject falls back to the self-share wording', () => {
+  // Defensive: the sweep only sets sharedBy when they differ, but the sentence must not read
+  // "Sam shared Sam's email".
+  const odd = proposal({ name: 'Sam', fields: ['email'], sharedBy: { personId: 'p1', name: 'Sam' } });
+  assert.strictEqual(sharedUpdateSentence(odd).rest, ' shared their email — review it.');
+});
+
+test('a nameless sharer falls back rather than saying "undefined shared"', () => {
+  const anon = thirdPartyShare({ sharedBy: { personId: 'ryan', name: '' } });
+  assert.strictEqual(sharedUpdateSentence(anon).lead, 'Ethan Reid');
+  assert.strictEqual(sharedUpdateSentence(anon).rest, ' shared their email — review it.');
+});
+
+test('possessive: a trailing s takes the bare apostrophe', () => {
+  assert.strictEqual(possessive('Ethan Reid'), 'Ethan Reid’s');
+  assert.strictEqual(possessive('Marcus'), 'Marcus’');
+  assert.strictEqual(possessive('chris'), 'chris’');
+  assert.strictEqual(possessive(''), '');
+});
+
+test('sharerOf reports the forwarder only when there is one', () => {
+  assert.strictEqual(sharerOf(thirdPartyShare()), 'Ryan Reid');
+  assert.strictEqual(sharerOf(proposal({ name: 'Sam' })), '', 'a text-back answer is always a self-share');
+  assert.strictEqual(sharerOf(null), '');
+});
+
+test('the toast says the update is FOR the subject and names who shared it', () => {
+  const copy = reviewToastCopy([thirdPartyShare()]);
+  assert.strictEqual(copy.title, 'Updated info for Ethan Reid');
+  assert.strictEqual(copy.body, 'Ryan Reid shared Ethan Reid’s email. Tap to review.');
+});
+
+test('the self-share toast copy is untouched', () => {
+  const copy = reviewToastCopy([proposal({ name: 'Sam' })]);
+  assert.strictEqual(copy.title, 'Address update from Sam');
+  assert.strictEqual(copy.body, 'Tap to review and save it to Dunbar.');
 });

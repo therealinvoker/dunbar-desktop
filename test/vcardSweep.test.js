@@ -347,3 +347,54 @@ test('a card from a STRANGER is still ignored even when it identifies a friend',
 
   assert.deepStrictEqual(buildVcardProposals({ cards, people: [ryan()] }), []);
 });
+
+test('a third-party proposal carries WHO shared it, so the row can name them', () => {
+  const ethan = person({
+    personId: 'ethan',
+    name: 'Ethan Reid',
+    values: ['+16043071535'],
+    current: { email: '', phone: '+16043071535', mailingAddress: '', birthday: null },
+  });
+  const cards = [{ handle: '+16045551111', timestampMs: 1_000, vcard: ETHAN_CARD }];
+
+  const [proposal] = buildVcardProposals({ cards, people: [ryan(), ethan] });
+
+  assert.strictEqual(proposal.personId, 'ethan', 'the write still targets the subject');
+  assert.deepStrictEqual(proposal.sharedBy, { personId: 'ryan', name: 'Ryan Reid' });
+  assert.strictEqual(proposal.reply.text, 'Ryan Reid shared a contact card for Ethan Reid');
+});
+
+test('a self-share carries no sharer, so its copy stays as it was', () => {
+  const cards = [
+    {
+      handle: '+16045551111',
+      timestampMs: 1_000,
+      vcard: vcard(['FN:Ryan Reid', 'TEL:+16045551111', 'EMAIL:ryan.new@reid.com']),
+    },
+  ];
+
+  const [proposal] = buildVcardProposals({ cards, people: [ryan()] });
+
+  assert.ok(!('sharedBy' in proposal), 'nothing to disambiguate when you share your own card');
+  assert.strictEqual(proposal.reply.text, 'Shared a contact card for Ryan Reid');
+});
+
+test('the newest card still wins once the sharer rides along with it', () => {
+  const ethan = person({
+    personId: 'ethan',
+    name: 'Ethan Reid',
+    values: ['+16043071535'],
+    current: { email: '', phone: '+16043071535', mailingAddress: '', birthday: null },
+  });
+  const older = vcard(['FN:Ethan Reid', 'TEL:+16043071535', 'EMAIL:old@gmail.com']);
+  const newer = vcard(['FN:Ethan Reid', 'TEL:+16043071535', 'EMAIL:new@gmail.com']);
+  const cards = [
+    { handle: '+16045551111', timestampMs: 1_000, vcard: older },
+    { handle: '+16045551111', timestampMs: 2_000, vcard: newer },
+  ];
+
+  const [proposal] = buildVcardProposals({ cards, people: [ryan(), ethan] });
+
+  assert.strictEqual(proposal.answers.email, 'new@gmail.com');
+  assert.deepStrictEqual(proposal.sharedBy, { personId: 'ryan', name: 'Ryan Reid' });
+});

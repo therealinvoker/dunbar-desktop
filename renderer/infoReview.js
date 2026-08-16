@@ -90,6 +90,50 @@
     return handle || 'A friend';
   }
 
+  /**
+   * The possessive form of a name ("Ethan Reid" → "Ethan Reid's"). A name already ending in an s takes
+   * the bare apostrophe ("Marcus'"), which reads as intended rather than as a typo.
+   */
+  function possessive(name) {
+    const who = String(name || '').trim();
+    if (!who) return '';
+    return /s$/i.test(who) ? `${who}’` : `${who}’s`;
+  }
+
+  /**
+   * WHO shared this, when that isn't the person it's about: `{ personId, name }` for a third-party
+   * share, else null. Set by the vCard sweep and absent everywhere else, so a text-back proposal (an
+   * answer a friend sent about themselves) always reads as a self-share.
+   */
+  function sharerOf(proposal) {
+    const sharer = proposal && proposal.sharedBy;
+    const name = String((sharer && sharer.name) || '').trim();
+    return name || '';
+  }
+
+  /**
+   * The review sentence, split so the caller can style the leading name: `{ lead, rest }`, reading
+   * "<lead><rest>".
+   *
+   * Two shapes, because a shared contact card is not always about the person who sent it:
+   *   * SELF-SHARE — "Ethan Reid shared their email — review it."
+   *   * THIRD-PARTY — "Ryan Reid shared Ethan Reid's email — review it."
+   *
+   * The second exists because the first was being shown for both. When Ryan forwarded his brother's
+   * card, the row named the SUBJECT and said "their", so it read as though Ethan had sent his own
+   * details. Naming both people is the only way the sentence stays true, and it matches what the row
+   * already shows: the avatar is the subject's, because the subject's record is what gets written.
+   */
+  function sharedUpdateSentence(proposal) {
+    const subject = displayName(proposal);
+    const sharer = sharerOf(proposal);
+    const phrase = fieldsPhrase(proposal);
+    if (sharer && sharer !== subject) {
+      return { lead: sharer, rest: ` shared ${possessive(subject)} ${phrase} — review it.` };
+    }
+    return { lead: subject, rest: ` shared their ${phrase} — review it.` };
+  }
+
   /** Capitalize the first letter of a noun for a title ("address" → "Address"). */
   function capitalize(s) {
     const str = String(s || '');
@@ -173,6 +217,15 @@
       // Union the field nouns across this friend's proposals (address from one token, birthday another).
       const nouns = [];
       for (const p of group) for (const noun of fieldNouns(p)) if (!nouns.includes(noun)) nouns.push(noun);
+      // A card someone else forwarded: name the sharer, and say the update is FOR the subject rather
+      // than FROM them, so the toast can't imply they sent it themselves.
+      const sharer = group.map(sharerOf).find((s) => s && s !== name) || '';
+      if (sharer) {
+        return {
+          title: `Updated info for ${name}`,
+          body: `${sharer} shared ${possessive(name)} ${joinList(nouns)}. Tap to review.`,
+        };
+      }
       if (nouns.length === 1) {
         return {
           title: `${capitalize(nouns[0])} update from ${name}`,
@@ -302,6 +355,9 @@
     fieldNouns,
     fieldsPhrase,
     displayName,
+    possessive,
+    sharerOf,
+    sharedUpdateSentence,
     capitalize,
     pendingReviewProposals,
     proposalsKey,
