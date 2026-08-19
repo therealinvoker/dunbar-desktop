@@ -320,6 +320,65 @@ test('setRedactionVocabulary drops short entries and caps the list', () => {
   clearRedactionVocabulary();
 });
 
+// ── Non-ASCII / accented / non-Latin names ───────────────────────────────────
+// Mirrors the app suite. The original rules were ASCII-only (`\b…\b` around each
+// vocabulary entry, `[A-Z]` with no `u` flag in the capitalization regexes), so an
+// accented, combining-mark or non-Latin name walked straight through. `José García`
+// used to leak the trailing `é`/`ía`; `Владимир` was untouched.
+//
+// A hand-built combining-mark fixture (`e` + COMBINING CIRCUMFLEX + COMBINING TILDE
+// = the `ễ` of `Nguyễn`) so the assertion exercises `\p{M}`, not a precomposed char.
+const NGUYEN_DECOMPOSED = 'Nguye\u0302\u0303n';
+const COMBINING_MARK_RE = /[\u0300-\u036f]/;
+
+test('scrubText redacts accented and non-Latin names via the capitalization heuristic', () => {
+  clearRedactionVocabulary();
+  assert.equal(scrubText('no touchpoint match for José'), 'no touchpoint match for [name]');
+  // The reported leak: both accented tokens must go, with no `é`/`ía` tail left.
+  const run = scrubText('invalid address for José García');
+  assert.equal(run, 'invalid address for [name]');
+  assert.ok(!/[éí]/.test(run), `leaked an accented tail: ${run}`);
+  assert.equal(scrubText('sync failed for François'), 'sync failed for [name]');
+  assert.equal(
+    scrubText('could not resolve circle owner Владимир in the local graph'),
+    'could not resolve circle owner [name] in the local graph',
+  );
+  const combining = scrubText(`no cadence for ${NGUYEN_DECOMPOSED}`);
+  assert.equal(combining, 'no cadence for [name]');
+  assert.ok(!COMBINING_MARK_RE.test(combining), `left a combining mark behind: ${combining}`);
+});
+
+test('setRedactionVocabulary redacts accented and non-Latin entries as whole words', () => {
+  // `山田` alone is two characters and is dropped by the existing length rule (out of
+  // scope), so a full CJK name is used; Arabic/Cyrillic clear the rule on their own.
+  setRedactionVocabulary(['José García', 'Владимир', '山田太郎', 'محمد', NGUYEN_DECOMPOSED]);
+  const out = scrubText('owner 山田太郎, resend to josé and владимир and محمد failed');
+  assert.ok(!out.includes('山田太郎'), `CJK vocab entry leaked: ${out}`);
+  assert.ok(!/jos[eé]/i.test(out), `accented vocab entry leaked: ${out}`);
+  assert.ok(!out.includes('владимир'));
+  assert.ok(!out.includes('محمد'));
+  assert.equal(scrubText(`resend to ${NGUYEN_DECOMPOSED} now`), 'resend to [name] now');
+  // Whole-word only: the entry inside a larger run of letters must be declined by the
+  // vocabulary boundary. The embeddings are lowercase/caseless on purpose — a
+  // capitalized embedding (`Josése`) would be redacted by the capitalization heuristic
+  // anyway, which would not prove the vocabulary boundary held.
+  const embedded = scrubText('build tag josése and marker 山田太郎さん stayed');
+  assert.ok(embedded.includes('josése'), `vocabulary over-matched inside a word: ${embedded}`);
+  assert.ok(embedded.includes('山田太郎さん'), `vocabulary over-matched inside a word: ${embedded}`);
+  clearRedactionVocabulary();
+});
+
+test('scrubText leaves ASCII behavior unchanged under the Unicode rules', () => {
+  clearRedactionVocabulary();
+  assert.equal(scrubText('Network request failed'), 'Network request failed');
+  assert.ok(scrubText('Apple Mail import failed').includes('Apple Mail'));
+  assert.ok(scrubText('open failed: ENOENT no such file').includes('ENOENT'));
+  // A letter followed by digits is a code/codec token, not a name — the single-word
+  // rule's trailing boundary must still decline it as ASCII `\b` did.
+  assert.ok(scrubText('codec H264 mismatch detected').includes('H264'));
+  assert.equal(scrubText('failed for Jane Smith'), 'failed for [name]');
+});
+
 test('scrubValue reports an object shape and never walks it', () => {
   const out = scrubValue({ id: 'p1', name: 'Jane Smith', email: 'jane.smith@example.com' });
   assert.equal(out, '(Object keys=3)');
