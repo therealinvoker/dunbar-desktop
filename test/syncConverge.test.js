@@ -32,7 +32,20 @@ function insertPerson(id, name) {
   });
 }
 
-test('desktop converge hydrates the phone union so a phone-added contact appears (N grows)', async () => {
+// Both tests here bind two real servers (a phone stub and a converge server) and drive an async chain
+// between them. Their releases are registered as they are acquired: `t.after` runs on the failure path
+// too, so a converge that never fires — or an assertion that trips first — fails red instead of leaving
+// the sockets bound and `node --test` unable to exit. `listening` is checked because these are also
+// closed inline on the happy path, and closing a closed server emits an unhandled 'error'.
+
+/** Register a raw http server's close so it happens whether the test passes or fails. */
+function closeAfter(t, server) {
+  t.after(() => {
+    if (server.listening) server.close();
+  });
+}
+
+test('desktop converge hydrates the phone union so a phone-added contact appears (N grows)', async (t) => {
   const file = tmpFile();
   await appdb.initAppDb(file);
 
@@ -63,6 +76,7 @@ test('desktop converge hydrates the phone union so a phone-added contact appears
     }
   });
   await new Promise((r) => phone.listen(0, '127.0.0.1', r));
+  closeAfter(t, phone);
   const phonePort = phone.address().port;
 
   // Desktop converge server: a faithful copy of main.js `sync-devices-serve` onConverge.
@@ -85,6 +99,7 @@ test('desktop converge hydrates the phone union so a phone-added contact appears
     token: 'desktop-token',
     host: '127.0.0.1',
   });
+  t.after(() => started.stop());
 
   // The phone (merger) calls the desktop's /sync-converge, handing back its own coords.
   await new Promise((resolve, reject) => {
@@ -111,7 +126,7 @@ test('desktop converge hydrates the phone union so a phone-added contact appears
   assert.equal(appdb.summarize().people, 3, 'the live desktop DB reflects the union');
 });
 
-test('desktop converge (pull-based) POSTs its merged shared_circle_contributions back to the phone it pulled from', async () => {
+test('desktop converge (pull-based) POSTs its merged shared_circle_contributions back to the phone it pulled from', async (t) => {
   // Regression for the SECOND, previously-unfixed transport: a pull (fetchFullDb → hydrate) merges
   // shared_circle_contributions row-level LWW on the desktop, but — unlike the durable /sync-push ack —
   // a GET has no response body to piggyback the merged rows on. main.js's runDesktopConverge closes this
@@ -182,6 +197,7 @@ test('desktop converge (pull-based) POSTs its merged shared_circle_contributions
     res.writeHead(404).end();
   });
   await new Promise((r) => phone.listen(0, '127.0.0.1', r));
+  closeAfter(t, phone);
   const phonePort = phone.address().port;
 
   // Desktop converge server: main.js's `sync-devices-serve` onConverge, EXTENDED with the return-leg
@@ -211,6 +227,7 @@ test('desktop converge (pull-based) POSTs its merged shared_circle_contributions
     token: 'desktop-token',
     host: '127.0.0.1',
   });
+  t.after(() => started.stop());
 
   // The phone (merger) calls the desktop's /sync-converge, handing back its own coords.
   await new Promise((resolve, reject) => {

@@ -46,7 +46,15 @@ async function startPhone(unionBytes, token) {
     }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { port: server.address().port, token, close: () => server.close() };
+  // `close` is idempotent because it is called inline on the happy path AND from the t.after registered
+  // at the call site; closing an already-closed server otherwise emits an unhandled 'error'.
+  return {
+    port: server.address().port,
+    token,
+    close: () => {
+      if (server.listening) server.close();
+    },
+  };
 }
 
 // Fire the phone's /sync-converge call at the desktop reusable server, handing back the phone's coords.
@@ -70,7 +78,11 @@ function settledWithin(promise, ms) {
   return Promise.race([promise.then(() => true), new Promise((r) => setTimeout(() => r(false), ms))]);
 }
 
-test('reusable sync-devices server converges MANY phone scans against one live token (multi-sync)', async () => {
+// This test binds three real servers (the reusable desktop one plus a stub per phone scan) and asserts
+// between them. Each release is registered as it is acquired, so a failed assertion mid-way fails red
+// instead of stranding a listening socket and leaving `node --test` unable to exit.
+
+test('reusable sync-devices server converges MANY phone scans against one live token (multi-sync)', async (t) => {
   const file = tmpFile();
   await appdb.initAppDb(file);
 
@@ -114,6 +126,7 @@ test('reusable sync-devices server converges MANY phone scans against one live t
     host: '127.0.0.1',
     reusable: true,
   });
+  t.after(() => started.stop());
 
   // The QR is a stable, non-destructive-union link baked with the persisted token.
   assert.match(started.deepLink, /mode=syncdevices/);
@@ -121,6 +134,7 @@ test('reusable sync-devices server converges MANY phone scans against one live t
 
   // ── First phone scan ────────────────────────────────────────────────────────────────
   const phone1 = await startPhone(union1, 'ptok1');
+  t.after(() => phone1.close());
   await requestConverge(started.port, phone1);
   await convergeDone;
   phone1.close();
@@ -131,6 +145,7 @@ test('reusable sync-devices server converges MANY phone scans against one live t
 
   // ── Second phone scan against the SAME still-live token/QR ────────────────────────────
   const phone2 = await startPhone(union2, 'ptok2');
+  t.after(() => phone2.close());
   await requestConverge(started.port, phone2);
   await convergeDone;
   phone2.close();

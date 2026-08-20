@@ -37,9 +37,19 @@ function closeServer(server) {
   return new Promise((resolve) => server.close(resolve));
 }
 
-test('startAppServer(dir) with no options binds and serves index.html', async () => {
+// A listening server keeps the event loop alive, so a close written AFTER the assertions is never
+// reached when one fails — and the suite hangs instead of reporting red. `t.after` runs either way.
+
+/** Start an app server with its close already registered. Same arguments as startAppServer. */
+async function startServer(t, dir, opts) {
+  const started = await startAppServer(dir, opts);
+  t.after(() => closeServer(started.server));
+  return started;
+}
+
+test('startAppServer(dir) with no options binds and serves index.html', async (t) => {
   const root = tempRoot();
-  const { server, port, url } = await startAppServer(root);
+  const { port, url } = await startServer(t, root);
 
   assert.ok(Number.isInteger(port) && port > 0, 'resolves a real bound port');
   assert.strictEqual(url, `http://127.0.0.1:${port}/`);
@@ -47,11 +57,9 @@ test('startAppServer(dir) with no options binds and serves index.html', async ()
 
   assert.strictEqual(res.status, 200);
   assert.match(res.body, /hello/);
-
-  await closeServer(server);
 });
 
-test('startAppServer(dir, { preferredPort }) binds exactly the preferred port when free', async () => {
+test('startAppServer(dir, { preferredPort }) binds exactly the preferred port when free', async (t) => {
   const root = tempRoot();
   // Grab a currently-free port, release it, then ask the app server to reuse it.
   const probe = http.createServer();
@@ -59,28 +67,23 @@ test('startAppServer(dir, { preferredPort }) binds exactly the preferred port wh
   const freePort = probe.address().port;
   await closeServer(probe);
 
-  const { server, port } = await startAppServer(root, { preferredPort: freePort });
+  const { port } = await startServer(t, root, { preferredPort: freePort });
 
   assert.strictEqual(port, freePort, 'binds the exact preferred port');
   const res = await get(port, '/');
   assert.strictEqual(res.status, 200);
-
-  await closeServer(server);
 });
 
-test('startAppServer falls back to a working port when the preferred port is taken', async () => {
+test('startAppServer falls back to a working port when the preferred port is taken', async (t) => {
   const root = tempRoot();
   // Occupy a port with a first server, then request that same port again.
-  const first = await startAppServer(root);
+  const first = await startServer(t, root);
   const taken = first.port;
 
-  const second = await startAppServer(root, { preferredPort: taken });
+  const second = await startServer(t, root, { preferredPort: taken });
 
   assert.notStrictEqual(second.port, taken, 'did not bind the occupied port');
   assert.ok(Number.isInteger(second.port) && second.port > 0, 'fell back to a real port (no reject)');
   const res = await get(second.port, '/');
   assert.strictEqual(res.status, 200, 'the fallback server actually serves');
-
-  await closeServer(second.server);
-  await closeServer(first.server);
 });

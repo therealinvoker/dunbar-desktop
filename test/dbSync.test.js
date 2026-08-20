@@ -440,7 +440,7 @@ test('requestPeerConverge resolves false (never throws) when the peer is unreach
   assert.equal(ok, false);
 });
 
-test('bidirectional convergence round-trip: merger asks peer to converge; peer receives its coords', async () => {
+test('bidirectional convergence round-trip: merger asks peer to converge; peer receives its coords', async (t) => {
   // The PEER (e.g. the phone / the QR-shower) runs a sync-devices server with the closed-loop callback.
   let received = null;
   const peer = await dbServe.startFullDbServer({
@@ -452,6 +452,9 @@ test('bidirectional convergence round-trip: merger asks peer to converge; peer r
     token: 'peerTok',
     host: '127.0.0.1',
   });
+  // This server tears ITSELF down on converge, but only if the converge actually happens — which is the
+  // very thing under test. Registered here so the failure path closes it too, rather than hanging.
+  t.after(() => peer.stop());
 
   // The MERGER (having applied the union) asks the peer to converge, handing back its own coords.
   const ok = await dbSync.requestPeerConverge(

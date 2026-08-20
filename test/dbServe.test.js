@@ -153,7 +153,7 @@ test('detectLanIPv4Candidates skips utun/docker/link-local and orders private en
   assert.equal(best, '192.168.1.20');
 });
 
-test('detectLanIPv4Candidates returns [] and detectLanIPv4 null when only virtual/loopback exist', () => {
+test('detectLanIPv4Candidates returns [] and detectLanIPv4 null when only virtual/loopback exist', (t) => {
   const result = withNetworkInterfaces(
     {
       lo0: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
@@ -167,8 +167,26 @@ test('detectLanIPv4Candidates returns [] and detectLanIPv4 null when only virtua
   assert.equal(result.best, null);
 });
 
-test('startFullDbServer embeds the injected candidate hosts in the deep link, host first', async () => {
-  const srv = await startFullDbServer({
+// ── TEARDOWN IS REGISTERED UP FRONT ──────────────────────────────────────────
+// Every server here is a real listening socket, which keeps the event loop alive until it is closed. If
+// the close is written AFTER the assertions, a failed assertion never reaches it — and the suite stops
+// reporting a red test and starts HANGING until someone kills it, which reads like an environment
+// problem rather than a regression. That cost a debugging session when a stale expectation in this file
+// left a server bound and `node --test` never exited. `t.after` runs on failure too, so route every
+// acquisition through these and the failure mode is a red test again.
+
+/** Start a full-DB server whose teardown is already registered. Same options as startFullDbServer. */
+async function startServer(t, opts) {
+  const srv = await startFullDbServer(opts);
+  t.after(async () => {
+    srv.stop();
+    await srv.done;
+  });
+  return srv;
+}
+
+test('startFullDbServer embeds the injected candidate hosts in the deep link, host first', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":1,"people":[]}',
     token: 'secret',
@@ -181,14 +199,11 @@ test('startFullDbServer embeds the injected candidate hosts in the deep link, ho
   assert.equal(q.get('host'), '192.168.1.20');
   assert.equal(q.get('hosts'), '192.168.1.20,10.0.0.5');
   assert.deepEqual(srv.hosts, ['192.168.1.20', '10.0.0.5']);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('serves the DB bytes for GET /db.sqlite with the matching token, then tears down', async () => {
+test('serves the DB bytes for GET /db.sqlite with the matching token, then tears down', async (t) => {
   const payload = Buffer.from('SQLite format 3\u0000rest-of-db');
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => payload,
     token: 'secret',
     host: '127.0.0.1',
@@ -206,8 +221,8 @@ test('serves the DB bytes for GET /db.sqlite with the matching token, then tears
   await assert.rejects(get(srv.port, '/db.sqlite?token=secret'));
 });
 
-test('rejects a wrong token (403), wrong path (404), and wrong method (404) without serving bytes', async () => {
-  const srv = await startFullDbServer({
+test('rejects a wrong token (403), wrong path (404), and wrong method (404) without serving bytes', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     token: 'secret',
     host: '127.0.0.1',
@@ -233,9 +248,9 @@ test('buildSyncDevicesDeepLink reuses the import contract with mode=syncdevices'
   assert.equal(q.get('token'), 'tok');
 });
 
-test('serves the JSON snapshot for GET /sync-snapshot.json and the link is mode=syncdevices', async () => {
+test('serves the JSON snapshot for GET /sync-snapshot.json and the link is mode=syncdevices', async (t) => {
   const json = JSON.stringify({ v: 1, people: [{ id: 'p1', name: 'Ada' }] });
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => json,
     token: 'secret',
@@ -254,8 +269,8 @@ test('serves the JSON snapshot for GET /sync-snapshot.json and the link is mode=
   assert.equal(await srv.done, 'fetched');
 });
 
-test('does NOT serve /sync-snapshot.json when no getSnapshotJson is provided (404)', async () => {
-  const srv = await startFullDbServer({
+test('does NOT serve /sync-snapshot.json when no getSnapshotJson is provided (404)', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     token: 'secret',
     host: '127.0.0.1',
@@ -264,13 +279,10 @@ test('does NOT serve /sync-snapshot.json when no getSnapshotJson is provided (40
   const res = await get(srv.port, '/sync-snapshot.json?token=secret');
 
   assert.equal(res.status, 404);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('rejects a wrong token on /sync-snapshot.json (403)', async () => {
-  const srv = await startFullDbServer({
+test('rejects a wrong token on /sync-snapshot.json (403)', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":1,"people":[]}',
     token: 'secret',
@@ -281,14 +293,11 @@ test('rejects a wrong token on /sync-snapshot.json (403)', async () => {
 
   assert.equal(res.status, 403);
   assert.equal(res.body.length, 0);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('serves the UNCHANGED-SYNC PROBE body for GET /sync-digest.json', async () => {
+test('serves the UNCHANGED-SYNC PROBE body for GET /sync-digest.json', async (t) => {
   const body = JSON.stringify({ dv: 1, v: 4, digest: 'cafe-babe-10' });
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":4,"people":[]}',
     getDigestJson: () => body,
@@ -300,14 +309,11 @@ test('serves the UNCHANGED-SYNC PROBE body for GET /sync-digest.json', async () 
 
   assert.equal(res.status, 200);
   assert.equal(res.body.toString('utf8'), body);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('404s /sync-digest.json when the desktop has no probe capability — the phone falls back to a full fetch', async () => {
+test('404s /sync-digest.json when the desktop has no probe capability — the phone falls back to a full fetch', async (t) => {
   // This is precisely what an OLDER desktop looks like to a NEW phone: the route simply isn't there.
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":4,"people":[]}',
     token: 'secret',
@@ -317,13 +323,10 @@ test('404s /sync-digest.json when the desktop has no probe capability — the ph
   const res = await get(srv.port, `${SYNC_DIGEST_PATH}?token=secret`);
 
   assert.equal(res.status, 404);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('rejects a wrong token on /sync-digest.json (403)', async () => {
-  const srv = await startFullDbServer({
+test('rejects a wrong token on /sync-digest.json (403)', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getDigestJson: () => JSON.stringify({ dv: 1, v: 4, digest: 'x-y-1' }),
     token: 'secret',
@@ -333,16 +336,13 @@ test('rejects a wrong token on /sync-digest.json (403)', async () => {
   const res = await get(srv.port, `${SYNC_DIGEST_PATH}?token=nope`);
 
   assert.equal(res.status, 403);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('a digest probe does NOT consume a single-use session — the snapshot is still servable after it', async () => {
+test('a digest probe does NOT consume a single-use session — the snapshot is still servable after it', async (t) => {
   // A probe is metadata, not a transfer. If it tore the session down, a phone that probed and then decided
   // it needed the body would find a dead port — turning an optimisation into a broken sync.
   const snapshot = '{"v":4,"people":[{"id":"p1"}]}';
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => snapshot,
     getDigestJson: () => JSON.stringify({ dv: 1, v: 4, digest: 'a-b-1' }),
@@ -362,8 +362,8 @@ test('a digest probe does NOT consume a single-use session — the snapshot is s
   assert.equal(await srv.done, 'fetched');
 });
 
-test('a throwing getDigestJson answers 500 rather than killing the server', async () => {
-  const srv = await startFullDbServer({
+test('a throwing getDigestJson answers 500 rather than killing the server', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":4,"people":[]}',
     getDigestJson: () => {
@@ -378,14 +378,12 @@ test('a throwing getDigestJson answers 500 rather than killing the server', asyn
 
   assert.equal(res.status, 500);
   assert.equal(snapshotStillWorks.status, 200);
-
-  await srv.done;
 });
 
-test('a digest probe never flips the deep link mode or disturbs the bound port', async () => {
+test('a digest probe never flips the deep link mode or disturbs the bound port', async (t) => {
   // The paired phone reaches the desktop on a STABLE persisted port advertised over mDNS; adding a route
   // must not perturb either.
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":4,"people":[]}',
     getDigestJson: () => JSON.stringify({ dv: 1, v: 4, digest: 'a-b-1' }),
@@ -401,9 +399,6 @@ test('a digest probe never flips the deep link mode or disturbs the bound port',
 
   assert.equal(mode, 'syncdevices');
   assert.equal(srv.port, portBefore);
-
-  srv.stop();
-  await srv.done;
 });
 
 test('parseConvergeParams extracts merger coords, and rejects an incomplete trigger', () => {
@@ -414,9 +409,9 @@ test('parseConvergeParams extracts merger coords, and rejects an incomplete trig
   assert.equal(parseConvergeParams(missing), null);
 });
 
-test('sync-devices mode: snapshot serve stays alive, then /sync-converge fires onConverge and tears down', async () => {
+test('sync-devices mode: snapshot serve stays alive, then /sync-converge fires onConverge and tears down', async (t) => {
   let converged = null;
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":1,"people":[]}',
     onConverge: (m) => {
@@ -441,13 +436,13 @@ test('sync-devices mode: snapshot serve stays alive, then /sync-converge fires o
   assert.equal(await srv.done, 'converged');
 });
 
-test('sync-devices mode: serving the snapshot EXTENDS the timeout so a slow conflict resolution still converges (return-hop regression)', async () => {
+test('sync-devices mode: serving the snapshot EXTENDS the timeout so a slow conflict resolution still converges (return-hop regression)', async (t) => {
   // Regression for "a conflict-resolved sync never reaches the desktop": the timer was armed ONCE at
   // listen() and never re-armed, so if the phone's user spent longer than the (here tiny) timeout on
   // the circle-conflict screens before calling /sync-converge, the server had already timed out and
   // the return hop hit a dead port. A no-conflict sync converged within the window, so it worked.
   let converged = null;
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":1,"people":[]}',
     onConverge: (m) => {
@@ -477,9 +472,9 @@ test('sync-devices mode: serving the snapshot EXTENDS the timeout so a slow conf
   assert.equal(await srv.done, 'converged');
 });
 
-test('/sync-converge with missing coords returns 400 and does not fire onConverge', async () => {
+test('/sync-converge with missing coords returns 400 and does not fire onConverge', async (t) => {
   let fired = false;
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":1,"people":[]}',
     onConverge: () => {
@@ -493,13 +488,10 @@ test('/sync-converge with missing coords returns 400 and does not fire onConverg
 
   assert.equal(res.status, 400);
   assert.equal(fired, false);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('/sync-converge is 404 without an onConverge handler (plain serve)', async () => {
-  const srv = await startFullDbServer({
+test('/sync-converge is 404 without an onConverge handler (plain serve)', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":1,"people":[]}',
     token: 'secret',
@@ -522,9 +514,9 @@ function settledWithin(promise, ms) {
   ]);
 }
 
-test('reusable mode: /db.sqlite keeps serving the same token across repeated fetches (never single-use)', async () => {
+test('reusable mode: /db.sqlite keeps serving the same token across repeated fetches (never single-use)', async (t) => {
   const payload = Buffer.from('SQLite format 3\u0000rest-of-db');
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => payload,
     token: 'stable-session-token',
     host: '127.0.0.1',
@@ -548,9 +540,9 @@ test('reusable mode: /db.sqlite keeps serving the same token across repeated fet
   assert.equal(await srv.done, 'stopped');
 });
 
-test('reusable mode: onConverge can fire more than once and the server stays live between converges', async () => {
+test('reusable mode: onConverge can fire more than once and the server stays live between converges', async (t) => {
   const mergers = [];
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":1,"people":[]}',
     onConverge: (m) => mergers.push(m),
@@ -583,13 +575,10 @@ test('reusable mode: onConverge can fire more than once and the server stays liv
   assert.equal(await srv.done, 'stopped');
 });
 
-test('deepLink is null when no LAN address is available', async () => {
-  const srv = await startFullDbServer({ getBytes: () => Buffer.from('x'), host: null });
+test('deepLink is null when no LAN address is available', async (t) => {
+  const srv = await startServer(t, { getBytes: () => Buffer.from('x'), host: null });
 
   assert.equal(srv.deepLink, null);
-
-  srv.stop();
-  await srv.done;
 });
 
 // ── STABLE PORT (persisted across desktop restarts) ──────────────────────────
@@ -610,10 +599,10 @@ function grabFreePort() {
   });
 }
 
-test('startFullDbServer({ port }) binds EXACTLY the preferred port when it is free', async () => {
+test('startFullDbServer({ port }) binds EXACTLY the preferred port when it is free', async (t) => {
   const preferred = await grabFreePort();
 
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     token: 'secret',
     host: '127.0.0.1',
@@ -642,11 +631,11 @@ async function withCapturedWarnings(fn) {
   }
 }
 
-test('startFullDbServer({ port }) WARNS loudly when the preferred port is taken and the port moves', async () => {
+test('startFullDbServer({ port }) WARNS loudly when the preferred port is taken and the port moves', async (t) => {
   // A silent port move is what breaks every existing pairing: the phone stored the OLD port, so its
   // fast path hits a dead socket with nothing in the desktop log to explain it. The fallback must be
   // impossible to miss, and must name BOTH the port that was lost and the one now in use.
-  const first = await startFullDbServer({
+  const first = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     token: 'secret',
     host: '127.0.0.1',
@@ -663,6 +652,12 @@ test('startFullDbServer({ port }) WARNS loudly when the preferred port is taken 
       reusable: true,
     }),
   );
+  // Started inside the console-capturing wrapper, so it can't go through startServer — register it here.
+  // Previously this one was never closed AT ALL, and it held a port for the rest of the run.
+  t.after(async () => {
+    second.stop();
+    await second.done;
+  });
 
   const moved = warnings.find((w) => w.includes('PORT MOVED'));
   assert.ok(moved, `expected a PORT MOVED warning, got: ${JSON.stringify(warnings)}`);
@@ -671,14 +666,9 @@ test('startFullDbServer({ port }) WARNS loudly when the preferred port is taken 
   assert.match(moved, /EADDRINUSE/);
   // The operational consequence has to be spelled out, not left for the reader to infer.
   assert.match(moved, /pairing/i);
-
-  first.stop();
-  await first.done;
-  second.stop();
-  await second.done;
 });
 
-test('startFullDbServer({ port }) stays quiet when the preferred port is available (no false alarm)', async () => {
+test('startFullDbServer({ port }) stays quiet when the preferred port is available (no false alarm)', async (t) => {
   const preferred = await grabFreePort();
 
   const { result: srv, warnings } = await withCapturedWarnings(() =>
@@ -690,6 +680,11 @@ test('startFullDbServer({ port }) stays quiet when the preferred port is availab
       reusable: true,
     }),
   );
+  // Started inside the console-capturing wrapper, so it can't go through startServer — register it here.
+  t.after(async () => {
+    srv.stop();
+    await srv.done;
+  });
 
   assert.equal(srv.port, preferred);
   assert.deepEqual(
@@ -697,15 +692,12 @@ test('startFullDbServer({ port }) stays quiet when the preferred port is availab
     [],
     'a successful bind of the persisted port must not warn',
   );
-
-  srv.stop();
-  await srv.done;
 });
 
-test('startFullDbServer({ port }) falls back to an ephemeral port when the preferred one is in use (never rejects)', async () => {
+test('startFullDbServer({ port }) falls back to an ephemeral port when the preferred one is in use (never rejects)', async (t) => {
   // First reusable server holds a port; a second start that PREFERS the same port must not reject —
   // it quietly falls back to an OS-assigned free port so serve-at-boot always comes up.
-  const first = await startFullDbServer({
+  const first = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     token: 'secret',
     host: '127.0.0.1',
@@ -713,7 +705,7 @@ test('startFullDbServer({ port }) falls back to an ephemeral port when the prefe
   });
   const taken = first.port;
 
-  const second = await startFullDbServer({
+  const second = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     token: 'secret',
     host: '127.0.0.1',
@@ -723,24 +715,16 @@ test('startFullDbServer({ port }) falls back to an ephemeral port when the prefe
 
   assert.notEqual(second.port, taken, 'did not bind the occupied port');
   assert.ok(Number.isInteger(second.port) && second.port > 0, 'fell back to a real ephemeral port (no reject)');
-
-  first.stop();
-  await first.done;
-  second.stop();
-  await second.done;
 });
 
-test('startFullDbServer without a port keeps the legacy ephemeral behaviour', async () => {
-  const srv = await startFullDbServer({
+test('startFullDbServer without a port keeps the legacy ephemeral behaviour', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     token: 'secret',
     host: '127.0.0.1',
   });
 
   assert.ok(Number.isInteger(srv.port) && srv.port > 0, 'binds an OS-assigned port when none is preferred');
-
-  srv.stop();
-  await srv.done;
 });
 
 // ── DURABLE RETURN-LEG: POST /sync-push (phone PUSHES its union outbound) ─────
@@ -748,9 +732,9 @@ test('startFullDbServer without a port keeps the legacy ephemeral behaviour', as
 // connection the suspended phone can't answer — the observed `fetchFullDb … ETIMEDOUT ×3`), the phone
 // POSTs its whole DB here and we hydrate it via the SAME path a pulled converge uses.
 
-test('POST /sync-push with the matching token hands the body to onPush and returns 200 {ok:true}', async () => {
+test('POST /sync-push with the matching token hands the body to onPush and returns 200 {ok:true}', async (t) => {
   const received = [];
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":1,"people":[]}',
     onPush: async (bytes) => {
@@ -775,7 +759,7 @@ test('POST /sync-push with the matching token hands the body to onPush and retur
   assert.equal(await srv.done, 'stopped');
 });
 
-test('POST /sync-push carries onPush\'s post-merge contribution rows back in the ack (durable return leg)', async () => {
+test('POST /sync-push carries onPush\'s post-merge contribution rows back in the ack (durable return leg)', async (t) => {
   // The desktop's post-merge `shared_circle_contributions` set (see appdb.readSharedCircleContributions-
   // Wire) rides the /sync-push ACK — the return leg that lets the desktop's larger merged set (rows from
   // other contributors the pushing phone never had) reach the phone.
@@ -783,7 +767,7 @@ test('POST /sync-push carries onPush\'s post-merge contribution rows back in the
     { id: 'vcs:me:friendA', shared_circle_id: 'vcs', contributor_id: 'me', name: 'Friend A', updated_at: 100, deleted: 0 },
     { id: 'vcs:other:friendC', shared_circle_id: 'vcs', contributor_id: 'other', name: 'Friend C', updated_at: 200, deleted: 0 },
   ];
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     onPush: async () => ({ ok: true, contributions: mergedRows }),
     token: 'stable-session-token',
@@ -795,13 +779,10 @@ test('POST /sync-push carries onPush\'s post-merge contribution rows back in the
 
   assert.equal(res.status, 200);
   assert.deepEqual(JSON.parse(res.body.toString('utf8')), { ok: true, contributions: mergedRows });
-
-  srv.stop();
-  await srv.done;
 });
 
-test('POST /sync-push omits the contributions field when onPush reports none (back-compat ack shape)', async () => {
-  const srv = await startFullDbServer({
+test('POST /sync-push omits the contributions field when onPush reports none (back-compat ack shape)', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     onPush: async () => ({ ok: true, contributions: [] }),
     token: 'secret',
@@ -813,14 +794,11 @@ test('POST /sync-push omits the contributions field when onPush reports none (ba
 
   assert.equal(res.status, 200);
   assert.deepEqual(JSON.parse(res.body.toString('utf8')), { ok: true });
-
-  srv.stop();
-  await srv.done;
 });
 
-test('POST /sync-push rejects a wrong token (403) and never calls onPush', async () => {
+test('POST /sync-push rejects a wrong token (403) and never calls onPush', async (t) => {
   let called = false;
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     onPush: async () => {
       called = true;
@@ -834,13 +812,10 @@ test('POST /sync-push rejects a wrong token (403) and never calls onPush', async
 
   assert.equal(res.status, 403);
   assert.equal(called, false);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('POST /sync-push is 404 without an onPush handler (older desktop → phone cleanly falls back to pull)', async () => {
-  const srv = await startFullDbServer({
+test('POST /sync-push is 404 without an onPush handler (older desktop → phone cleanly falls back to pull)', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getSnapshotJson: () => '{"v":1,"people":[]}',
     token: 'secret',
@@ -851,13 +826,10 @@ test('POST /sync-push is 404 without an onPush handler (older desktop → phone 
   const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=secret`, Buffer.from('SQLite format 3\u0000x'));
 
   assert.equal(res.status, 404); // the phone reads this as "no push route" and falls back to /sync-converge
-
-  srv.stop();
-  await srv.done;
 });
 
-test('GET /sync-push is 404 even with an onPush handler (push is POST-only)', async () => {
-  const srv = await startFullDbServer({
+test('GET /sync-push is 404 even with an onPush handler (push is POST-only)', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     onPush: async () => {},
     token: 'secret',
@@ -868,14 +840,11 @@ test('GET /sync-push is 404 even with an onPush handler (push is POST-only)', as
   const res = await get(srv.port, `${SYNC_PUSH_PATH}?token=secret`);
 
   assert.equal(res.status, 404);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('POST /sync-push accepts a large (~17MB) body without truncation (no small body cap)', async () => {
+test('POST /sync-push accepts a large (~17MB) body without truncation (no small body cap)', async (t) => {
   let receivedLen = -1;
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     onPush: async (bytes) => {
       receivedLen = bytes.length;
@@ -892,13 +861,10 @@ test('POST /sync-push accepts a large (~17MB) body without truncation (no small 
 
   assert.equal(res.status, 200);
   assert.equal(receivedLen, big.length, 'onPush received the whole body, not a truncated cap');
-
-  srv.stop();
-  await srv.done;
 });
 
-test('POST /sync-push hydrate failure is non-fatal: 500 to the phone, reusable server stays alive', async () => {
-  const srv = await startFullDbServer({
+test('POST /sync-push hydrate failure is non-fatal: 500 to the phone, reusable server stays alive', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     onPush: async () => {
       throw new Error('hydrate boom');
@@ -919,8 +885,8 @@ test('POST /sync-push hydrate failure is non-fatal: 500 to the phone, reusable s
   assert.equal(await srv.done, 'stopped');
 });
 
-test('single-use mode: a successful /sync-push tears the server down with reason "pushed"', async () => {
-  const srv = await startFullDbServer({
+test('single-use mode: a successful /sync-push tears the server down with reason "pushed"', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     onPush: async () => {},
     token: 'secret',
@@ -938,8 +904,8 @@ test('single-use mode: a successful /sync-push tears the server down with reason
 // time from Mac time. These prove the split is actually emitted and that it names every phase — the
 // arithmetic itself is unit-tested in test/syncPhaseTimer.test.js.
 
-test('a successful /sync-push logs a PERF line splitting receive, hydrate and ack', async () => {
-  const srv = await startFullDbServer({
+test('a successful /sync-push logs a PERF line splitting receive, hydrate and ack', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     onPush: async () => {
       await new Promise((r) => setTimeout(r, 30));
@@ -967,13 +933,10 @@ test('a successful /sync-push logs a PERF line splitting receive, hydrate and ac
 
   const hydrateMs = Number(/hydrate (\d+\.\d+)ms/.exec(output)[1]);
   assert.ok(hydrateMs >= 25, `hydrate phase reflects the 30ms onPush (got ${hydrateMs}ms)`);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('a FAILED /sync-push still logs its PERF line (a slow failure is worth measuring too)', async () => {
-  const srv = await startFullDbServer({
+test('a FAILED /sync-push still logs its PERF line (a slow failure is worth measuring too)', async (t) => {
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     onPush: async () => {
       throw new Error('hydrate boom');
@@ -1028,8 +991,8 @@ async function withCapturedConsole(fn) {
 }
 
 /** A server that answers the digest probe — the first request of every call-home pass. */
-async function startProbeServer() {
-  return startFullDbServer({
+async function startProbeServer(t) {
+  return startServer(t, {
     getBytes: () => Buffer.from('SQLite format 3\u0000x'),
     getDigestJson: () => JSON.stringify({ dv: 1, v: 4, digest: 'x-y-1' }),
     token: 'secret',
@@ -1038,9 +1001,9 @@ async function startProbeServer() {
   });
 }
 
-test('logs the phone bundle identity reported on a sync request (OTA case)', async () => {
+test('logs the phone bundle identity reported on a sync request (OTA case)', async (t) => {
   resetClientIdentity();
-  const srv = await startProbeServer();
+  const srv = await startProbeServer(t);
 
   const output = await withCapturedConsole(async () => {
     await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=secret`, {
@@ -1049,14 +1012,11 @@ test('logs the phone bundle identity reported on a sync request (OTA case)', asy
   });
 
   assert.match(output, /ota=019fd3c1-95dd-7b00-bf16-9dc1733ecde4/);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('logs the embedded-launch identity, i.e. a phone that has applied no OTA at all', async () => {
+test('logs the embedded-launch identity, i.e. a phone that has applied no OTA at all', async (t) => {
   resetClientIdentity();
-  const srv = await startProbeServer();
+  const srv = await startProbeServer(t);
 
   const output = await withCapturedConsole(async () => {
     await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=secret`, {
@@ -1065,12 +1025,9 @@ test('logs the embedded-launch identity, i.e. a phone that has applied no OTA at
   });
 
   assert.match(output, /ota=embedded/);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('a LOOPBACK request with no identity header says nothing — that is the app view, not an old phone', async () => {
+test('a LOOPBACK request with no identity header says nothing — that is the app view, not an old phone', async (t) => {
   // This test used to assert the opposite, and that expectation was the bug. Traffic from 127.0.0.1 is
   // this Mac's own app view, which cannot send the header at all: dunbar-app's `clientIdentityHeaders()`
   // returns {} on web on purpose, because X-Dunbar-Client is not CORS-safelisted and attaching it would
@@ -1081,7 +1038,7 @@ test('a LOOPBACK request with no identity header says nothing — that is the ap
   // The genuine old-bundle signal is absence from a REMOTE peer, which is unit-tested in
   // test/clientIdentity.test.js — a test client here can only ever dial loopback.
   resetClientIdentity();
-  const srv = await startProbeServer();
+  const srv = await startProbeServer(t);
 
   const output = await withCapturedConsole(async () => {
     await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=secret`, {});
@@ -1089,16 +1046,13 @@ test('a LOOPBACK request with no identity header says nothing — that is the ap
 
   assert.doesNotMatch(output, /PHONE SENT NO CLIENT IDENTITY/);
   assert.doesNotMatch(output, /PHONE BUNDLE CHANGED/);
-
-  srv.stop();
-  await srv.done;
 });
 
-test('a loopback probe cannot overwrite what the phone last reported', async () => {
+test('a loopback probe cannot overwrite what the phone last reported', async (t) => {
   // End-to-end form of the false positive: identify a phone, then let the app view probe over loopback,
   // and the phone's remembered bundle must survive it — no change banner, on either request.
   resetClientIdentity();
-  const srv = await startProbeServer();
+  const srv = await startProbeServer(t);
   const PHONE = 'p=ios; app=1.5.0; build=36; rt=1.5.0; ch=production; ota=01a01fd9-c22a-79a7-87f2-7dc1d6eda376';
 
   const output = await withCapturedConsole(async () => {
@@ -1111,16 +1065,13 @@ test('a loopback probe cannot overwrite what the phone last reported', async () 
 
   assert.doesNotMatch(output, /PHONE BUNDLE CHANGED/);
   assert.match(output, /ota=01a01fd9-c22a-79a7-87f2-7dc1d6eda376/, 'the phone is still identified');
-
-  srv.stop();
-  await srv.done;
 });
 
-test('records the identity even on a request it goes on to reject (403)', async () => {
+test('records the identity even on a request it goes on to reject (403)', async (t) => {
   // A phone with a stale token still tells us what bundle it is running, and that is often exactly the
   // thing being investigated — so the identity is captured before any auth/route gating.
   resetClientIdentity();
-  const srv = await startProbeServer();
+  const srv = await startProbeServer(t);
 
   const output = await withCapturedConsole(async () => {
     await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=wrong`, {
@@ -1129,9 +1080,6 @@ test('records the identity even on a request it goes on to reject (403)', async 
   });
 
   assert.match(output, /ota=embedded/);
-
-  srv.stop();
-  await srv.done;
 });
 
 // ── STABLE PORT SELECTION ────────────────────────────────────────────────────────────────────────────
@@ -1139,15 +1087,15 @@ test('records the identity even on a request it goes on to reject (403)', async 
 // A paired phone dials the port it stored at pairing. Every one of these tests exists because of a live
 // incident in which that port moved out from under a phone and sync went dark until a manual re-pair.
 
-test('a persisted port is re-bound exactly, so a paired phone survives a restart', async () => {
+test('a persisted port is re-bound exactly, so a paired phone survives a restart', async (t) => {
   // "Restart" the server twice on the SAME persisted port: the phone's stored coords stay valid only if
   // the second bind lands on the identical port rather than minting a fresh ephemeral one.
-  const first = await startFullDbServer({ getBytes: () => Buffer.from('x'), token: 'tok', hosts: [] });
+  const first = await startServer(t, { getBytes: () => Buffer.from('x'), token: 'tok', hosts: [] });
   const persisted = first.port;
   first.stop();
   await first.done;
 
-  const second = await startFullDbServer({
+  const second = await startServer(t, {
     getBytes: () => Buffer.from('x'),
     token: 'tok',
     hosts: [],
@@ -1156,20 +1104,17 @@ test('a persisted port is re-bound exactly, so a paired phone survives a restart
 
   assert.equal(second.port, persisted);
   assert.equal(second.displacedPort, null);
-
-  second.stop();
-  await second.done;
 });
 
-test('a BUSY preferred port is retried, not surrendered, when the holder lets go', async () => {
+test('a BUSY preferred port is retried, not surrendered, when the holder lets go', async (t) => {
   // THE incident: a relaunch overlapped its own outgoing instance by a few seconds, the first EADDRINUSE
   // was treated as final, and the pairing lost its port permanently. The port must be waited out.
-  const squatter = await startFullDbServer({ getBytes: () => Buffer.from('x'), token: 'squat', hosts: [] });
+  const squatter = await startServer(t, { getBytes: () => Buffer.from('x'), token: 'squat', hosts: [] });
   const contested = squatter.port;
   // Release it mid-retry, exactly like an outgoing instance finishing its shutdown.
   setTimeout(() => squatter.stop(), 120);
 
-  const srv = await startFullDbServer({
+  const srv = await startServer(t, {
     getBytes: () => Buffer.from('x'),
     token: 'tok',
     hosts: [],
@@ -1180,21 +1125,17 @@ test('a BUSY preferred port is retried, not surrendered, when the holder lets go
 
   assert.equal(srv.port, contested);
   assert.equal(srv.displacedPort, null);
-
-  srv.stop();
-  await srv.done;
-  await squatter.done;
 });
 
-test('a DURABLY taken port falls back, warns naming both ports, and reports the displaced one', async () => {
+test('a DURABLY taken port falls back, warns naming both ports, and reports the displaced one', async (t) => {
   // When the port really is gone the fallback is correct — but it must be LOUD and it must tell the
   // caller what to re-persist and re-advertise, or the move is invisible until the user reports it.
-  const squatter = await startFullDbServer({ getBytes: () => Buffer.from('x'), token: 'squat', hosts: [] });
+  const squatter = await startServer(t, { getBytes: () => Buffer.from('x'), token: 'squat', hosts: [] });
   const contested = squatter.port;
 
   let srv;
   const output = await withCapturedConsole(async () => {
-    srv = await startFullDbServer({
+    srv = await startServer(t, {
       getBytes: () => Buffer.from('x'),
       token: 'tok',
       hosts: [],
@@ -1213,21 +1154,16 @@ test('a DURABLY taken port falls back, warns naming both ports, and reports the 
   assert.match(output, /EXISTING PAIRING/);
   // The retry is visible too, so "it gave up instantly" is never a guess.
   assert.match(output, /retrying in 5ms/);
-
-  srv.stop();
-  await srv.done;
-  squatter.stop();
-  await squatter.done;
 });
 
-test('the PORT MOVED warning fires exactly ONCE, not once per bind attempt', async () => {
+test('the PORT MOVED warning fires exactly ONCE, not once per bind attempt', async (t) => {
   // `listen()`'s callback stays registered across a failed attempt, so the retry+fallback path used to
   // stack handlers and run the whole listen sequence twice — the live log carries the duplicate warning.
-  const squatter = await startFullDbServer({ getBytes: () => Buffer.from('x'), token: 'squat', hosts: [] });
+  const squatter = await startServer(t, { getBytes: () => Buffer.from('x'), token: 'squat', hosts: [] });
 
   let srv;
   const output = await withCapturedConsole(async () => {
-    srv = await startFullDbServer({
+    srv = await startServer(t, {
       getBytes: () => Buffer.from('x'),
       token: 'tok',
       hosts: [],
@@ -1238,11 +1174,6 @@ test('the PORT MOVED warning fires exactly ONCE, not once per bind attempt', asy
   });
 
   assert.equal(output.match(/PORT MOVED/g).length, 1);
-
-  srv.stop();
-  await srv.done;
-  squatter.stop();
-  await squatter.done;
 });
 
 test('a non-EADDRINUSE listen failure still rejects instead of silently moving the port', async () => {
