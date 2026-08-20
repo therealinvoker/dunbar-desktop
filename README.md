@@ -132,6 +132,22 @@ not duplicated here.
 > `(cd ../dunbar-helper && npm rebuild better-sqlite3)`, then run the tests. Run `npm run rebuild`
 > again before the next `npm start`.
 
+### Pre-push hook — one-time setup per clone
+
+There's no CI, so [`.githooks/pre-push`](.githooks/pre-push) is the only thing stopping a red suite
+reaching origin. It's tracked, but **it does not install itself**: `core.hooksPath` is local config
+and local config isn't cloned, so a fresh clone has the script and runs nothing until you opt in:
+
+```sh
+git config core.hooksPath .githooks   # once per clone
+git config core.hooksPath             # verify: must print .githooks
+```
+
+Until you do, pushes are unguarded and silent about it. The everyday tell is the hook's own output:
+a guarded push prints `pre-push: running the test suite …` and the pass counts before it uploads
+anything, so **a push that prints nothing is a push nobody checked.** Bypass a live hook
+deliberately with `git push --no-verify`.
+
 ## Package a signed DMG (Phase 3)
 
 Developer-ID signing + notarization is configured in [`electron-builder.cjs`](electron-builder.cjs)

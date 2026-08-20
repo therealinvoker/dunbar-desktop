@@ -23,6 +23,22 @@
 # If the suite cannot be run at all — no npm, no node_modules, no writable temp dir — that is a
 # BLOCK, not a pass. Silence must never read as success.
 #
+# WHAT THIS ACTUALLY TESTS: THE WORKING TREE, NOT THE COMMITS BEING PUSHED
+# `npm test` reads files from disk, so the verdict describes your working tree — which is only the
+# same thing as the pushed commits when the tree is clean. Both directions were measured:
+#
+#   * commit red + an uncommitted fix in the tree  -> hook PASSES, and a red commit reaches origin.
+#     This is the direction that matters: a green tick that does not mean what it looks like. It
+#     needs the specific combination of a broken commit plus a local fix you forgot to commit —
+#     unusual, but that is exactly the shape of "fixed the test, pushed, forgot to stage it".
+#   * commit green + an uncommitted break in the tree -> hook BLOCKS something you weren't pushing.
+#     Annoying, never dangerous.
+#
+# Left as-is deliberately. Testing the pushed refs properly means building a detached worktree at
+# each ref and installing node_modules into it — real machinery, and it would slow every push — to
+# defend against a case a clean tree already rules out. Push from a clean tree and the two coincide.
+# If you push with a dirty tree, read the verdict as being about your disk, not about your history.
+#
 # The pass/fail decision is the exit code and nothing else. The greps below only choose what to show
 # a human after the decision has already been made; they never influence it. A timed-out test is
 # reported `cancelled` rather than `fail` (see the "//test" note in package.json), so any hook that
