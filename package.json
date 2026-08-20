@@ -31,9 +31,10 @@
     "pack:mac": "electron-builder --dir --config electron-builder.cjs",
     "predist:mac": "node scripts/gen-release-notes.mjs && node scripts/sync-version.mjs && npm run build:web && node scripts/verify-dist-version.mjs && node scripts/generate-theme.js && bash scripts/build-fm-helper.sh && (bash scripts/build-contacts-writer.sh || echo '[predist] contacts-writer build skipped/failed — packaging without Contacts write-back') && (bash scripts/build-mlx-runner.sh || echo '[predist] mlx-runner build skipped/failed — packaging without the MLX runner')",
     "dist:mac": "electron-builder --config electron-builder.cjs",
-    "test": "node --test \"test/*.test.js\"",
+    "//test": "--test-timeout=15000 is a backstop, not a budget: the slowest real test is ~2.2s, so 15s only trips on a test that has genuinely wedged. A wedged test is reported `cancelled` rather than `fail`, so the summary's `# fail` count stays 0 — but the run still exits NON-ZERO and prints `not ok`, so exit-code gates catch it. Never grep `# fail` to decide if the suite passed.",
+    "test": "node --test-timeout=15000 --test \"test/*.test.js\"",
     "//test:native": "Opt-in: rebuild better-sqlite3 for the SYSTEM node (desktop + the dunbar-helper copy the fixtures open), run the native suites that `npm test` skips on ABI mismatch, then ALWAYS restore the Electron ABI via `npm run rebuild` so `npm start` keeps working. Exits with the test's status.",
-    "test:native": "npm rebuild better-sqlite3 && npm rebuild better-sqlite3 --prefix ../dunbar-helper && node --test \"test/*.test.js\"; code=$?; npm run rebuild; exit $code"
+    "test:native": "npm rebuild better-sqlite3 && npm rebuild better-sqlite3 --prefix ../dunbar-helper && node --test-timeout=15000 --test \"test/*.test.js\"; code=$?; npm run rebuild; exit $code"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
