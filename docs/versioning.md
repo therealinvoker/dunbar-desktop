@@ -7,7 +7,11 @@ builds (see [OTA runtime vs desktop auto-update](#ota-runtime-vs-desktop-auto-up
 
 ## Single source of truth
 
-The product version lives in **`dunbar-app/app.json` → `expo.version`** (currently `1.4.1`).
+The product version lives in **`dunbar-app/app.json` → `expo.version`**. Read the current value there,
+not from this document: a number written into prose here goes stale at the next release and nobody
+remembers to come back for it. The only concrete versions in this file are in the **dated snapshot**
+below, which is explicit about being a point-in-time reading and can therefore be trusted to be what it
+says it is.
 
 - The mobile app owns this number.
 - The desktop `dunbar-desktop/package.json` `version` is **derived** from it automatically.
