@@ -203,7 +203,7 @@ npm run dist:mac                                        # sign + notarize + stap
 ## Testing
 
 ```sh
-npm test          # node --test "test/*.test.js"
+npm test          # whole suite under node --test (runner flags live in package.json, not here)
 ```
 
 Co-located `test/*.test.js` cover the main-process reuse smoke path, sync (converge, reusable server,
