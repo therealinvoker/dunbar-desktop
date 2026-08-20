@@ -279,6 +279,65 @@ test('appdb: hydrateFromBytes preserves a tombstoned import touchpoint + demote 
   assert.strictEqual(person.demoted_last_contact_at, 987654321, 'demote stash preserved across hydrate');
 });
 
+// A hydrate is the whole middle of a phone push, and every step of it is synchronous multi-hundred-
+// millisecond work at a real DB size. `onPhase` is what lets the push handler say WHICH step — parse,
+// merge, export, disk write, digest refill — actually owns the time. Measurement only: see
+// lib/syncPhaseTimer.js and the `[sync] push PERF hydrate` line in main.js.
+
+test('appdb: hydrateFromBytes reports its internal phases through onPhase', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at) " +
+      "VALUES ('p1','Ada','A','inner','weekly','',1000,1000)",
+  });
+
+  const phases = new Map();
+  const counts = appdb.hydrateFromBytes(appdb.exportBytes(), {
+    onPhase: (name, ms) => phases.set(name, (phases.get(name) || 0) + ms),
+  });
+
+  assert.strictEqual(counts.people, 1, 'the hydrate itself still works');
+  for (const name of [
+    'preserveRead',
+    'close',
+    'open',
+    'schema',
+    'restoreRegistry',
+    'restoreDeviceSettings',
+    'pruneMappings',
+    'healCircles',
+    'export',
+    'commitWrite',
+    'digestRefill',
+    'summarize',
+  ]) {
+    assert.ok(phases.has(name), `reports the ${name} phase`);
+    assert.ok(Number.isFinite(phases.get(name)) && phases.get(name) >= 0, `${name} is a real duration`);
+  }
+});
+
+test('appdb: a throwing onPhase never breaks the hydrate', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
+  await appdb.initAppDb(file);
+  appdb.handle({
+    op: 'run',
+    sql:
+      "INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at) " +
+      "VALUES ('p1','Ada','A','inner','weekly','',1000,1000)",
+  });
+
+  const counts = appdb.hydrateFromBytes(appdb.exportBytes(), {
+    onPhase: () => {
+      throw new Error('bad instrumentation');
+    },
+  });
+
+  assert.strictEqual(counts.people, 1);
+});
+
 test('appdb: listContactsForSearch unions primary + contact_points and excludes hidden people', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-appdb-')), 'dunbar.db');
   await appdb.initAppDb(file);

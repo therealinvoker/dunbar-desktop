@@ -144,6 +144,7 @@ const autoRequestScheduler = require('./lib/autoRequestScheduler');
 const autoApplyInfoAnswers = require('./lib/autoApplyInfoAnswers');
 const { runExclusive } = require('./lib/writeQueue');
 const phoneBackup = require('./lib/phoneBackup');
+const { nowMs: perfNowMs, formatMs: perfFormatMs, createPhaseRecorder } = require('./lib/syncPhaseTimer');
 const { APP_STORE_URL } = require('./lib/appStore');
 const { pairedFromSnapshotNames } = require('./lib/pairingState');
 const windowState = require('./lib/windowState');
@@ -337,24 +338,43 @@ let hydrationDepth = 0;
  * counts + the circle-assignment signature, saves the pre-hydrate backup, swaps the DB under the write
  * mutex, re-applies the chrome theme, and reports the success message. THROWS on hydrate failure so the
  * caller shows the single failure toast for the sync. `logLabel` keeps each entry-point's log wording.
+ *
+ * `perf` is an OPTIONAL phase recorder (lib/syncPhaseTimer). The PUSH path passes one because every
+ * step below sits inside the window the phone is timing, so "which of backup / parse / merge / commit
+ * actually costs the seconds" is only answerable from in here. Measurement only — with no recorder the
+ * function behaves exactly as before.
  */
-async function hydratePhoneDbBytes(bytes, logLabel) {
+async function hydratePhoneDbBytes(bytes, logLabel, perf = null) {
+  const mark = (name, ms) => {
+    if (perf) perf.mark(name, ms);
+  };
+  const timed = (name, fn) => {
+    if (!perf) return fn();
+    const startedAt = perfNowMs();
+    try {
+      return fn();
+    } finally {
+      mark(name, perfNowMs() - startedAt);
+    }
+  };
   let before = { people: 0, circles: 0, touchpoints: 0 };
   // Cheap circle-assignment checksum BEFORE hydrating. Compared to the post-hydrate value, it tells a
   // circle-reassignment-only sync (no row counts moved) apart from a genuine no-op — see syncNotify's
   // "Circles synced" copy. Defaults to 0 so a read failure just degrades to "no circle change".
   let beforeCircleSig = 0;
-  try {
-    before = appdb.summarize();
-    beforeCircleSig = appdb.circleAssignmentSignature();
-  } catch {
-    // fall through with zeros — the hydrate log below still tells the story
-  }
+  timed('beforeCounts', () => {
+    try {
+      before = appdb.summarize();
+      beforeCircleSig = appdb.circleAssignmentSignature();
+    } catch {
+      // fall through with zeros — the hydrate log below still tells the story
+    }
+  });
   // Capture the phone's UNTOUCHED database before any local processing sees it. hydrateFromBytes
   // below migrates + overwrites the canonical DB, and the app's later repair pass rewrites
   // last-contact dates that currently survive ONLY on the phone — this snapshot is the only way back.
   // Synchronous and self-contained: it cannot throw, so a failed backup never blocks the sync.
-  phoneBackup.savePhoneSnapshot({ dir: phoneBackupDir(), bytes });
+  phoneBackup.savePhoneSnapshot({ dir: phoneBackupDir(), bytes, onPhase: mark });
   // Serialize the handle swap against any in-flight MCP write (shared mutex) so the sync can't swap
   // the DB mid-write.
   //
@@ -365,22 +385,30 @@ async function hydratePhoneDbBytes(bytes, logLabel) {
   // principle, and the flag must not be cleared by whichever finishes first.
   hydrationDepth += 1;
   let counts;
+  const mutexStartedAt = perfNowMs();
   try {
-    counts = await runExclusive(() => appdb.hydrateFromBytes(bytes));
+    counts = await runExclusive(() => {
+      // Time spent WAITING for the write mutex rather than hydrating — a push that queues behind an
+      // in-flight MCP write pays it, and it would otherwise be indistinguishable from a slow hydrate.
+      mark('mutexWait', perfNowMs() - mutexStartedAt);
+      return appdb.hydrateFromBytes(bytes, { onPhase: mark });
+    });
   } finally {
     hydrationDepth -= 1;
   }
   // A sync can replace `theme_pref`, so re-match the chrome to whatever the merged DB now carries.
-  applyChromeThemeFromDb();
+  timed('theme', () => applyChromeThemeFromDb());
   // Re-read the circle-assignment checksum on the freshly hydrated DB. A difference with no row-count
   // delta is exactly the "someone moved circles" case; syncNotify gates the "Circles synced" copy on
   // there being no count delta, so this signal can't mislabel an ordinary additive sync.
   let afterCircleSig = beforeCircleSig;
-  try {
-    afterCircleSig = appdb.circleAssignmentSignature();
-  } catch {
-    // keep afterCircleSig == beforeCircleSig → treated as "no circle change"
-  }
+  timed('afterCircleSig', () => {
+    try {
+      afterCircleSig = appdb.circleAssignmentSignature();
+    } catch {
+      // keep afterCircleSig == beforeCircleSig → treated as "no circle change"
+    }
+  });
   const circlesChanged = afterCircleSig !== beforeCircleSig;
   console.log(
     `[sync] ${logLabel} hydrate OK · people ${before.people}→${counts.people} · circles ${before.circles}→${counts.circles} · touchpoints ${before.touchpoints}→${counts.touchpoints} · settings ${counts.settings} · circleSig ${circlesChanged ? 'changed' : 'unchanged'}`,
@@ -397,12 +425,14 @@ async function hydratePhoneDbBytes(bytes, logLabel) {
   // This is what stops the "Already up to date · N people" noise firing on every phone foreground.
   // Failures are NEVER gated here — the callers' catch blocks always surface them.
   const changed = syncNotify.hasSyncDelta(before, counts) || circlesChanged;
-  if (changed || isPairingSessionActive()) {
-    const toastDelivered = pushSyncToast({ counts, before, summary: success.body, message: success });
-    notifySyncCompletion(success, { toastDelivered });
-  } else {
-    console.log(`[sync] ${logLabel} completed with no changes outside a pairing — staying silent`);
-  }
+  timed('notify', () => {
+    if (changed || isPairingSessionActive()) {
+      const toastDelivered = pushSyncToast({ counts, before, summary: success.body, message: success });
+      notifySyncCompletion(success, { toastDelivered });
+    } else {
+      console.log(`[sync] ${logLabel} completed with no changes outside a pairing — staying silent`);
+    }
+  });
   // PRIMARY TRIGGER for the automatic Assistant pass: a sync just brought people to this Mac, which is
   // exactly the "I added someone on my phone while I was out, then got home" case. Fires only on a
   // people INCREASE — the phone calls home on every foreground and a zero-delta reconcile has nothing
@@ -420,6 +450,22 @@ async function hydratePhoneDbBytes(bytes, logLabel) {
 }
 
 /**
+ * One `[sync] push PERF hydrate` line per push: the Mac-side breakdown of everything
+ * {@link hydratePhoneDbBytes} did while the phone was still waiting. MEASUREMENT ONLY.
+ *
+ * Read it against the `[sync] push PERF` line lib/dbServe.js emits for the same push — that one covers
+ * receive and ack, this one covers what happened in between, and `total` here should match its
+ * `hydrate` phase. `unattributed` is whatever fell between the timed steps; a large value means the
+ * split is missing something real.
+ */
+function logHydratePerf(perf, note) {
+  const total = perf.elapsed();
+  console.log(
+    `[sync] push PERF hydrate · total ${perfFormatMs(total)} · ${perf.format()} · unattributed ${perfFormatMs(total - perf.sum())}${note ? ` · ${note}` : ''}`,
+  );
+}
+
+/**
  * Durable RETURN-LEG entry point: hydrate a phone DB the phone PUSHED to us (`POST /sync-push`). Wraps
  * {@link hydratePhoneDbBytes} with a START log + non-fatal failure toast (mirroring runDesktopConverge's
  * catch), and resolves `{ ok, contributions }` so the `/sync-push` handler (lib/dbServe.js) can answer
@@ -432,10 +478,17 @@ async function hydratePhoneDbBytes(bytes, logLabel) {
  */
 async function runDesktopPush(bytes, mergerLabel) {
   console.log(`[sync] push START (reusable-push) from ${mergerLabel} · received ${bytes.length} bytes`);
+  // MEASUREMENT ONLY. Everything this function does happens while the phone's `PERF sync upload` timer
+  // is still running, so this breakdown is the Mac's half of that number — see lib/syncPhaseTimer.js
+  // and the `[sync] push PERF` line lib/dbServe.js emits for the transport half.
+  const perf = createPhaseRecorder();
   try {
-    await hydratePhoneDbBytes(bytes, 'push');
-    return { ok: true, contributions: appdb.readSharedCircleContributionsWire() };
+    await hydratePhoneDbBytes(bytes, 'push', perf);
+    const contributions = perf.time('contribRead', () => appdb.readSharedCircleContributionsWire());
+    logHydratePerf(perf, `${contributions.length} contribution row(s)`);
+    return { ok: true, contributions };
   } catch (err) {
+    logHydratePerf(perf, 'hydrate FAILED');
     console.error(
       `[sync] push FAILED from ${mergerLabel} · code=${(err && err.code) || 'n/a'} · ${describeError(err)}`,
     );

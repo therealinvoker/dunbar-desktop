@@ -933,6 +933,68 @@ test('single-use mode: a successful /sync-push tears the server down with reason
   assert.equal(await srv.done, 'pushed');
 });
 
+// ── PUSH PHASE TIMING (measurement only) ─────────────────────────────────────
+// The phone times the whole push as ONE number that runs until this ack lands, so it cannot tell wire
+// time from Mac time. These prove the split is actually emitted and that it names every phase — the
+// arithmetic itself is unit-tested in test/syncPhaseTimer.test.js.
+
+test('a successful /sync-push logs a PERF line splitting receive, hydrate and ack', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    onPush: async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return { ok: true, contributions: [{ id: 'a' }] };
+    },
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const output = await withCapturedConsole(async () => {
+    await post(srv.port, `${SYNC_PUSH_PATH}?token=secret`, Buffer.alloc(64 * 1024, 7));
+    // The line is emitted from the ack's flush callback, which can land just after the client's own
+    // 'end' — give the loop a turn rather than racing it.
+    await new Promise((r) => setTimeout(r, 50));
+  });
+
+  assert.match(output, /\[sync\] push PERF /);
+  for (const phase of ['headers', 'receive', 'concat', 'hydrate', 'ackBuild', 'ackSend']) {
+    assert.match(output, new RegExp(`${phase} \\d+\\.\\d+ms`), `PERF line reports the ${phase} phase`);
+  }
+  assert.match(output, /receive .*chunk\(s\), loopLag max \d+\.\d+ms/, 'receive carries bytes/rate/lag');
+  assert.match(output, /total \d+\.\d+ms/);
+  assert.match(output, /unattributed -?\d+\.\d+ms/);
+
+  const hydrateMs = Number(/hydrate (\d+\.\d+)ms/.exec(output)[1]);
+  assert.ok(hydrateMs >= 25, `hydrate phase reflects the 30ms onPush (got ${hydrateMs}ms)`);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('a FAILED /sync-push still logs its PERF line (a slow failure is worth measuring too)', async () => {
+  const srv = await startFullDbServer({
+    getBytes: () => Buffer.from('SQLite format 3\u0000x'),
+    onPush: async () => {
+      throw new Error('hydrate boom');
+    },
+    token: 'secret',
+    host: '127.0.0.1',
+    reusable: true,
+  });
+
+  const output = await withCapturedConsole(async () => {
+    const res = await post(srv.port, `${SYNC_PUSH_PATH}?token=secret`, Buffer.from('SQLite format 3\u0000x'));
+    assert.equal(res.status, 500);
+    await new Promise((r) => setTimeout(r, 50));
+  });
+
+  assert.match(output, /\[sync\] push PERF FAILED /);
+
+  srv.stop();
+  await srv.done;
+});
+
 // ── WHICH BUNDLE IS THE PHONE RUNNING? (X-Dunbar-Client) ─────────────────────
 // End-to-end wiring proof for lib/clientIdentity.js: the header the phone stamps on every sync request
 // actually reaches the log. The decision logic itself is unit-tested in test/clientIdentity.test.js.

@@ -155,6 +155,52 @@ test('savePhoneSnapshot refuses to write an empty snapshot', () => {
   assert.ok(log.lines.some((l) => l.includes('[sync] backup skipped')));
 });
 
+// The backup write sits INSIDE the window the phone times for its push (20MB straight to disk before
+// the hydrate even starts), so the push path needs to know what share of that window it costs before
+// anyone argues for moving it off the critical path. Measurement only — see lib/syncPhaseTimer.js.
+
+test('savePhoneSnapshot reports the write and the prune separately via onPhase', () => {
+  const dir = tempDir();
+  for (let day = 1; day <= 6; day += 1) {
+    fs.writeFileSync(path.join(dir, `phone-2026-01-0${day}T00-00-00-000Z.sqlite`), 'old');
+  }
+  const phases = [];
+
+  const file = phoneBackup.savePhoneSnapshot({
+    dir,
+    bytes: Buffer.from('SQLite format 3\u0000 pretend phone database'),
+    log: fakeLog(),
+    onPhase: (name, ms) => phases.push([name, ms]),
+  });
+
+  assert.ok(file);
+  assert.deepStrictEqual(
+    phases.map(([name]) => name),
+    ['backupWrite', 'backupPrune'],
+  );
+  assert.ok(
+    phases.every(([, ms]) => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0),
+    'each phase reports a finite, non-negative duration',
+  );
+});
+
+test('savePhoneSnapshot survives a throwing onPhase — instrumentation never breaks a backup', () => {
+  const dir = path.join(tempDir(), 'backups');
+  const bytes = Buffer.from('SQLite format 3\u0000 pretend phone database');
+
+  const file = phoneBackup.savePhoneSnapshot({
+    dir,
+    bytes,
+    log: fakeLog(),
+    onPhase: () => {
+      throw new Error('bad instrumentation');
+    },
+  });
+
+  assert.ok(file, 'the snapshot was still written');
+  assert.deepStrictEqual(fs.readFileSync(file), bytes);
+});
+
 test('pruneBackups tolerates a missing directory', () => {
   const log = fakeLog();
 
