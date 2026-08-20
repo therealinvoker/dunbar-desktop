@@ -277,5 +277,11 @@ unrelated features while `main` moves is how you end up reconciling a scary dive
 - [`docs/error-reporting.md`](docs/error-reporting.md) — anonymous crash reporting to Sentry
   (`lib/errorReport/`): the allowlist, the scrubber mirrored across all three repos, the
   Settings ▸ Privacy ▸ Diagnostics opt-out, and the `SENTRY_DSN` that arms it. Dormant while unset.
+- [`../dunbar-app/docs/paired-sync.md`](../dunbar-app/docs/paired-sync.md) — **the phone↔Mac sync
+  contract, and the primary doc for this subsystem.** Read it before touching `lib/dbServe.js`,
+  `lib/snapshotDigest.js`, `lib/mdnsAdvertise.js`, `lib/syncPort.js`, `lib/phoneBackup.js`, or
+  `appdb.js`'s `readSnapshotJson` / `hydrateFromBytes` / digest cache. Covers why the digest cache is
+  refilled inside the push, why the pre-hydrate backup is not optional, and which tables reach this
+  Mac only via `POST /sync-push`.
 - [`../dunbar-app/AGENTS.md`](../dunbar-app/AGENTS.md) and
   [`../dunbar-app/docs/architecture.md`](../dunbar-app/docs/architecture.md) — the embedded app.
