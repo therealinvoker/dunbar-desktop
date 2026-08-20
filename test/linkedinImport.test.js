@@ -235,6 +235,48 @@ test('normalizeLinkedinUrl: collapses scheme/host/locale/query/trailing-slash to
   assert.strictEqual(li.normalizeLinkedinUrl(null), '');
 });
 
+// `linkedinNameKey` is a CROSS-REPO CONTRACT: this importer keys existing Dunbar people and matches
+// them against connections keyed by the app's copy in `dunbar-app/src/lib/linkedin.ts`, so the two
+// must produce byte-identical output. Drift is SILENT — records that should match simply stop
+// matching, with no error — so both suites pin the algorithm against the SAME vectors: this array
+// and `NAME_KEY_VECTORS` in dunbar-app's `src/lib/linkedin.test.ts`. Keep them identical: add a
+// vector here, add it there. (Same arrangement as the snapshot digest's `DIGEST_VECTORS`.)
+//
+// Non-Latin scripts are pinned deliberately. An ASCII-only fold blanked them, so every Cyrillic,
+// CJK, Arabic and Greek name keyed as '' and was invisible to the unique-name tier — and a MIXED
+// name was worse than invisible, collapsing "Anna Иванова" to the bare token `anna`.
+/** [name, expected key] — MUST match dunbar-app's `NAME_KEY_VECTORS` byte-for-byte. */
+const NAME_KEY_VECTORS = [
+  ['', ''],
+  ['   ', ''],
+  ['Bob Smith', 'robert\u0000smith'],
+  ['Robert Smith', 'robert\u0000smith'],
+  ['José García Jr.', 'jose\u0000garcia'],
+  ['Jose Garcia', 'jose\u0000garcia'],
+  ['Michael Blond\u00e9', 'michael\u0000blonde'],
+  ['Michael Blonde\u0301', 'michael\u0000blonde'],
+  ["Erin O'Reilly", 'erin\u0000reilly'],
+  ['Zoë Ångström', 'zoe\u0000angstrom'],
+  ['Nguyễn Việt', 'nguyen\u0000viet'],
+  ['Anna Иванова', 'anna\u0000иванова'],
+  ['Анна Иванова', 'анна\u0000иванова'],
+  ['Иванова', 'иванова'],
+  ['李雷', '李雷'],
+  ['小明 王', '小明\u0000王'],
+  ['محمد علي', 'محمد\u0000علي'],
+  ['Δημήτριος Παπαδόπουλος', 'δημητριος\u0000παπαδοπουλος'],
+  ['Ada 👩‍💻 Lovelace', 'ada\u0000lovelace'],
+  ['Fabien ROCHETTE ✅\uFE0F', 'fabien\u0000rochette'],
+];
+
+test('linkedinNameKey: reproduces the shared cross-repo name-key vectors', () => {
+  const keys = NAME_KEY_VECTORS.map(([name]) => li.linkedinNameKey(name));
+
+  const expected = NAME_KEY_VECTORS.map(([, key]) => key);
+
+  assert.deepStrictEqual(keys, expected);
+});
+
 test('linkedinNameKey: folds diacritics + suffixes and canonicalizes first-name nicknames', () => {
   // Bob → Robert (nickname on first name only); last name kept verbatim.
   assert.strictEqual(li.linkedinNameKey('Bob Smith'), li.linkedinNameKey('Robert Smith'));
@@ -243,6 +285,27 @@ test('linkedinNameKey: folds diacritics + suffixes and canonicalizes first-name 
   // Different last name → different key even with the same first name.
   assert.notStrictEqual(li.linkedinNameKey('Bob Smith'), li.linkedinNameKey('Bob Jones'));
   assert.strictEqual(li.linkedinNameKey(''), '');
+});
+
+// An empty key means "unmatchable by name" (buildUniqueNameIndex skips falsy keys). That is right
+// for a blank name and wrong for a name that is simply not written in Latin script.
+test('linkedinNameKey: gives non-Latin names a real key instead of an unmatchable empty one', () => {
+  assert.notStrictEqual(li.linkedinNameKey('Анна Иванова'), '');
+  assert.notStrictEqual(li.linkedinNameKey('李雷'), '');
+  assert.notStrictEqual(li.linkedinNameKey('محمد علي'), '');
+  // Two different non-Latin people must still key apart.
+  assert.notStrictEqual(li.linkedinNameKey('Анна Иванова'), li.linkedinNameKey('Анна Петрова'));
+});
+
+// The MIXED case was worse than empty: dropping the non-Latin surname left a one-token key that
+// collided with every unrelated person sharing the Latin given name.
+test('linkedinNameKey: does not collapse a mixed-script name onto its bare Latin given name', () => {
+  assert.notStrictEqual(li.linkedinNameKey('Anna Иванова'), li.linkedinNameKey('Anna'));
+  // A trailing emoji leaves a variation selector behind; it must not become the "last name".
+  assert.strictEqual(
+    li.linkedinNameKey('Fabien ROCHETTE ✅\uFE0F'),
+    li.linkedinNameKey('Fabien Rochette'),
+  );
 });
 
 test('connectionFingerprint: stable for the same fields, differs when name/company/email/url change', () => {
