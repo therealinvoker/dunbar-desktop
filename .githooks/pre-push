@@ -66,6 +66,28 @@ command -v npm >/dev/null 2>&1 || block "npm is not on PATH, so the suite cannot
 
 log=$(mktemp -t dunbar-prepush-XXXXXXXX) || block "could not create a temp file to hold the test log"
 
+# Dirty paths that could actually move the verdict, per the section above. Deliberately a
+# conservative approximation of "the suite can read this": anything that is not documentation counts,
+# because proving a file irrelevant needs a trace of the run, whereas erring toward a warning costs
+# only noise. Untracked files are included — an untracked test file changes the counts, as this
+# hook's own probe did — while Markdown is excluded, since the suite is JavaScript and never reads
+# repository Markdown (gen-release-notes' test builds its curated-notes fixtures in os.tmpdir()).
+#
+# Excluding Markdown is also what keeps this quiet in normal use, because AGENTS.md is permanently
+# modified in this working tree by a local preamble that is deliberately never committed. That is a
+# consequence of the rule, NOT a named exception for that file: any .md is excluded on the same
+# reasoning. A warning that fires on every push is not a warning, it is a thing you learn to skip.
+scope=$(git status --porcelain | sed 's/^...//; s/.* -> //' | grep -v '\.md$')
+
+note_scope() {
+  [ -n "$scope" ] || return 0
+  say ""
+  say "  ! dirty tree: the verdict above describes your DISK, not the commits being pushed."
+  say "    These paths differ from HEAD (documentation excluded — the suite never reads it):"
+  printf '%s\n' "$scope" | while IFS= read -r p; do say "        $p"; done
+  say "    Commit or stash them if you want the verdict to be about your history."
+}
+
 say ""
 say "  pre-push: running the test suite (~8s) …"
 
@@ -81,11 +103,13 @@ if [ "$status" -ne 0 ]; then
   grep -E '^not ok ' "$log" | head -20 >&2
   say ""
   say "  full log (kept): $log"
+  note_scope
   block "the test suite did not pass (npm test exited $status)"
 fi
 
 grep -E '^# (tests|pass|fail|cancelled|skipped)' "$log" >&2
 rm -f "$log"
+note_scope
 say ""
 say "  ✓ pre-push: suite green — pushing."
 say ""
