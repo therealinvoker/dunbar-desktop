@@ -24,7 +24,7 @@ const {
   SYNC_DIGEST_PATH,
   SYNC_PUSH_PATH,
 } = require('../lib/dbServe');
-const { resetClientIdentity } = require('../lib/clientIdentity');
+const { REPEAT_QUIET_MS, logClientIdentity, resetClientIdentity } = require('../lib/clientIdentity');
 
 /** Run `fn` with `os.networkInterfaces()` stubbed to `ifaces`, restoring the real one afterwards. */
 function withNetworkInterfaces(ifaces, fn) {
@@ -1070,7 +1070,16 @@ test('logs the embedded-launch identity, i.e. a phone that has applied no OTA at
   await srv.done;
 });
 
-test('warns loudly when a sync request arrives with NO identity header — the old-bundle signal', async () => {
+test('a LOOPBACK request with no identity header says nothing — that is the app view, not an old phone', async () => {
+  // This test used to assert the opposite, and that expectation was the bug. Traffic from 127.0.0.1 is
+  // this Mac's own app view, which cannot send the header at all: dunbar-app's `clientIdentityHeaders()`
+  // returns {} on web on purpose, because X-Dunbar-Client is not CORS-safelisted and attaching it would
+  // make every app-view sync request preflighted and this server 404s preflights. Reading that permanent
+  // absence as a finding produced a live false positive — `PHONE BUNDLE CHANGED · now: ota=(none)` fired
+  // at a loopback probe while the real phone was correctly on its OTA from 192.168.1.176.
+  //
+  // The genuine old-bundle signal is absence from a REMOTE peer, which is unit-tested in
+  // test/clientIdentity.test.js — a test client here can only ever dial loopback.
   resetClientIdentity();
   const srv = await startProbeServer();
 
@@ -1078,8 +1087,30 @@ test('warns loudly when a sync request arrives with NO identity header — the o
     await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=secret`, {});
   });
 
-  assert.match(output, /PHONE SENT NO CLIENT IDENTITY/);
-  assert.match(output, /OLD BUNDLE/);
+  assert.doesNotMatch(output, /PHONE SENT NO CLIENT IDENTITY/);
+  assert.doesNotMatch(output, /PHONE BUNDLE CHANGED/);
+
+  srv.stop();
+  await srv.done;
+});
+
+test('a loopback probe cannot overwrite what the phone last reported', async () => {
+  // End-to-end form of the false positive: identify a phone, then let the app view probe over loopback,
+  // and the phone's remembered bundle must survive it — no change banner, on either request.
+  resetClientIdentity();
+  const srv = await startProbeServer();
+  const PHONE = 'p=ios; app=1.5.0; build=36; rt=1.5.0; ch=production; ota=01a01fd9-c22a-79a7-87f2-7dc1d6eda376';
+
+  const output = await withCapturedConsole(async () => {
+    // The phone's own leg is simulated at the unit level (a test socket is always loopback), so drive
+    // the memo through the module the way the server does, then make the real loopback request.
+    logClientIdentity(PHONE, { remote: '192.168.1.176' });
+    await getWithHeaders(srv.port, `${SYNC_DIGEST_PATH}?token=secret`, {});
+    logClientIdentity(PHONE, { remote: '192.168.1.176', now: Date.now() + REPEAT_QUIET_MS });
+  });
+
+  assert.doesNotMatch(output, /PHONE BUNDLE CHANGED/);
+  assert.match(output, /ota=01a01fd9-c22a-79a7-87f2-7dc1d6eda376/, 'the phone is still identified');
 
   srv.stop();
   await srv.done;
