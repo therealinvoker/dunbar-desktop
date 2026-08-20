@@ -78,11 +78,19 @@ pinned runtime). Only touch `runtimeVersion` when you ship a new native mobile b
   rebuild + resubmit the native app (App Store / Play), and cut a matching desktop release
   (new DMG + R2 upload). Versions re-align at this point.
 
-**Snapshot (2026-08-01):** `expo.version` = `1.4.1` (unified display version; desktop derives from it),
-pinned `runtimeVersion` = `1.3.1`. The last native mobile build is **TestFlight build 34 @ runtime
-`1.3.1`** (confirmed via `eas build:list` / `eas channel:list` — production channel runtime `1.3.1`).
-Multiple JS-only fixes have shipped to mobile via OTA at runtime `1.3.1`, and desktop has advanced to
-`1.4.1`. The next native mobile build will re-align `runtimeVersion` up to the then-current `expo.version`.
+**Snapshot (2026-08-19):** `expo.version` = `1.5.0` (unified display version; desktop derives from it),
+`runtimeVersion` = `1.5.0` — **re-aligned**, because 1.5.0 IS a native mobile build (it adds
+`expo-localization`, `expo-store-review` and `@sentry/react-native`). Before it, `expo.version` had
+run ahead to `1.4.25` while the runtime stayed pinned at `1.3.1` across many OTAs; the last native
+build was **TestFlight build 35 @ appVersion `1.4.13`, runtime `1.3.1`** (`eas build:list`), and every
+update on the `production` branch was published at runtime `1.3.1` (`eas update:list`).
+
+**Transition:** every user installed before 1.5.0 is on runtime `1.3.1` and will receive **no further
+OTAs** until they install the new binary from the App Store. To keep serving them meanwhile, publish
+from a commit that still pins `runtimeVersion: "1.3.1"` (the `ota/fix-forward-1.3.1-safe` branch) —
+`scripts/publish-ota.mjs` takes the runtime from committed HEAD, and the `production` channel maps
+unconditionally to the `production` branch, so both runtimes coexist there. See `dunbar-app/AGENTS.md`
+▸ "Moving `runtimeVersion` strands the old binary".
 
 ## Where the version shows up
 
