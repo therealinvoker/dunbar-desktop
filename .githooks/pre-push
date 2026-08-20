@@ -1,0 +1,75 @@
+#!/bin/sh
+# pre-push — refuse to hand a broken suite to origin.
+#
+# There is no CI on this repo and no test step in the pack/dist scripts, so this hook is the only
+# thing standing between a red suite and a push. It runs the WHOLE suite (~8s, cheap enough not to
+# bother subsetting) and blocks on a non-zero exit.
+#
+# WHY THIS LIVES IN A TRACKED DIRECTORY
+# A hook in .git/hooks is invisible: it can't be reviewed in a diff, and nobody reading the repo —
+# human or agent — can tell it exists until a push mysteriously fails. This one is a normal tracked
+# file. It is NOT self-installing, because core.hooksPath is local config and local config is not
+# cloned, so a fresh clone must opt in exactly once:
+#
+#     git config core.hooksPath .githooks
+#
+# BYPASS
+# `git push --no-verify` skips it. That is the only bypass on purpose: it is per-push and typed
+# deliberately. There is deliberately NO environment variable to disable this hook, because an env
+# var is the accidental path — it survives in a shell you forgot about, or a profile, and then the
+# gate is quietly off for weeks.
+#
+# FAIL CLOSED
+# If the suite cannot be run at all — no npm, no node_modules, no writable temp dir — that is a
+# BLOCK, not a pass. Silence must never read as success.
+#
+# The pass/fail decision is the exit code and nothing else. The greps below only choose what to show
+# a human after the decision has already been made; they never influence it. A timed-out test is
+# reported `cancelled` rather than `fail` (see the "//test" note in package.json), so any hook that
+# judged the run by scraping "# fail" would wave a wedged suite straight through. This one can't.
+
+set -u
+
+say() { printf '%s\n' "$*" >&2; }
+
+block() {
+  say ""
+  say "  ✗ pre-push BLOCKED — nothing was pushed"
+  say "    $*"
+  say "    Override deliberately with: git push --no-verify"
+  say ""
+  exit 1
+}
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || block "not inside a git work tree"
+[ -n "$root" ] || block "could not resolve the repository root"
+cd "$root" || block "could not enter the repository root ($root)"
+
+command -v npm >/dev/null 2>&1 || block "npm is not on PATH, so the suite cannot be run"
+[ -d node_modules ] || block "node_modules is missing — run 'npm install' before pushing"
+
+log=$(mktemp -t dunbar-prepush-XXXXXXXX) || block "could not create a temp file to hold the test log"
+
+say ""
+say "  pre-push: running the test suite (~8s) …"
+
+# stdin carries the ref list git feeds this hook; keep it away from the child so nothing consumes it.
+npm test >"$log" 2>&1 </dev/null
+status=$?
+
+if [ "$status" -ne 0 ]; then
+  say ""
+  grep -E '^# (tests|pass|fail|cancelled|skipped)' "$log" >&2
+  say ""
+  say "  failing entries:"
+  grep -E '^not ok ' "$log" | head -20 >&2
+  say ""
+  say "  full log (kept): $log"
+  block "the test suite did not pass (npm test exited $status)"
+fi
+
+grep -E '^# (tests|pass|fail|cancelled|skipped)' "$log" >&2
+rm -f "$log"
+say ""
+say "  ✓ pre-push: suite green — pushing."
+say ""
