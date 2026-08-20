@@ -873,6 +873,27 @@ function closeReusableSyncServer() {
  */
 async function ensureReusableSyncServer() {
   if (!reusableSyncServer) {
+    // WARM THE DIGEST CACHE BEFORE WE BIND. The cache starts empty every launch, so the first
+    // `/sync-digest.json` probe of a session used to answer `digest: null` — which the phone reads as
+    // "no basis for comparison" and answers with a full ~23.9MB `/sync-snapshot.json` pull of a body it
+    // already had. Pulls dominate this traffic (one evening session: 287MB pulled vs 145MB pushed), so
+    // this one wasted transfer per restart is worth a one-off serialize.
+    //
+    // BEFORE the bind, not on the first probe, and not concurrently with it. Two reasons, and the
+    // ordering one is why this lives HERE rather than at the boot call site:
+    //   • A probe must never trigger a serialize — that rule is the entire reason the cache exists.
+    //     Warming lazily, or letting an in-flight probe await the warm, keeps the ~250ms cost and just
+    //     moves it onto the latency-sensitive path (while holding the phone's socket open for it).
+    //   • Doing it here makes "this server never begins listening with a cold cache" STRUCTURAL rather
+    //     than a property of one call site: `startFullDbServer` below is the only thing that exposes
+    //     the probe, and it cannot accept a connection until this line has returned. Warming at the
+    //     serve-at-boot caller instead would leave the same gap open for whichever entry point raced it.
+    // Best-effort by construction (warmSnapshotDigestCache never throws): a failed warm leaves the
+    // cache empty and the first pass does exactly what it does today.
+    const warmed = appdb.warmSnapshotDigestCache();
+    console.log(
+      `[sync] snapshot digest cache ${warmed.ok ? 'warmed' : 'NOT warmed (probe will answer null)'} in ${warmed.ms}ms`,
+    );
     // Prefer the port we bound last launch so the phone's stored `last_known_port` survives a restart.
     const preferredPort = readPreferredSyncPort();
     reusableSyncServer = await dbServe.startFullDbServer({
@@ -881,9 +902,10 @@ async function ensureReusableSyncServer() {
       // UNCHANGED-SYNC PROBE (`GET /sync-digest.json`). The paired phone calls home on every foreground
       // and always reaches THIS server (its stored port is the persisted reusable one, and the mDNS
       // advert below points here), so this is the one server that needs the probe: it lets an unchanged
-      // pass move ~90 bytes instead of the whole ~17.7MB snapshot. Answered from a digest cache the
-      // snapshot serve fills and ANY database write invalidates (see appdb.snapshotStateStamp), so it
-      // never costs a serialize. The single-use QR servers below deliberately omit it — they back
+      // pass move ~90 bytes instead of the whole ~17.7MB snapshot. Answered from a digest cache that a
+      // snapshot serve, the post-hydrate refill, and the startup warm above all fill, and that ANY
+      // database write invalidates (see appdb.snapshotStateStamp), so it never costs a serialize —
+      // including on the first probe of a session. The single-use QR servers below deliberately omit it — they back
       // one-shot manual scans that do a full pass anyway, and 404ing there keeps the phone's fallback
       // path exercised.
       getDigestJson: () => appdb.readSnapshotDigestJson(),

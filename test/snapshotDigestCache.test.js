@@ -453,3 +453,111 @@ test('digest probe: answering a probe on a real snapshot is orders of magnitude 
     `probe (${probeMs.toFixed(2)}ms) should be far cheaper than a serialize (${serializeMs.toFixed(2)}ms)`,
   );
 });
+
+// ── STARTUP WARM ─────────────────────────────────────────────────────────────────────────────────
+// The cache is module state, so it starts empty on every launch, and until the warm existed the only
+// things that filled it happened INSIDE a sync pass (a snapshot serve, and the post-hydrate refill).
+// So the FIRST probe of every session answered `digest: null`, the phone read that as "no basis for
+// comparison", and pulled the whole body it already had. Observed 2026-08-20: desktop up at 07:26:30,
+// and the 07:30 pass went `digest: null` → 23.9MB served → push. The pull was pure waste.
+
+test('digest warm: a cold process can answer the FIRST probe instead of forcing a full pull', async () => {
+  // The regression this exists to prevent. `resetSnapshotDigestCache()` reproduces the one state a
+  // freshly-launched desktop is in: schema-complete, data loaded, nothing serialized yet.
+  await freshDb();
+  seedEverySyncedTable();
+  appdb.resetSnapshotDigestCache();
+
+  const coldProbe = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+  const warmed = appdb.warmSnapshotDigestCache();
+  const warmProbe = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+
+  assert.strictEqual(coldProbe, null, 'precondition: a cold cache really does answer "don\'t know"');
+  assert.strictEqual(warmed.ok, true);
+  assert.ok(warmProbe, 'the first probe after a warm must carry a digest, or the phone re-pulls for nothing');
+});
+
+test('digest warm: vouches for exactly the body a snapshot fetch would serve', async () => {
+  // A warmed digest is only useful if it is the SAME string the phone would compute over a real pull —
+  // it memoises the digest of a body it downloaded, so anything else can never produce a hit.
+  await freshDb();
+  seedEverySyncedTable();
+  appdb.resetSnapshotDigestCache();
+
+  appdb.warmSnapshotDigestCache();
+  const probed = JSON.parse(appdb.readSnapshotDigestJson());
+
+  assert.strictEqual(probed.digest, snapshotDigest(appdb.readSnapshotJson()));
+  assert.strictEqual(probed.dv, appdb.SNAPSHOT_DIGEST_VERSION);
+});
+
+test('digest warm: a write after the warm still invalidates — warming cannot vouch for a state we left', async () => {
+  // The safety property. Warming earlier must not become a way to keep vouching once the DB moves: a
+  // digest that outlived its state would let the phone SKIP a pull it needed, which is data loss rather
+  // than wasted bytes. The warm goes through the same stamped `readSnapshotJson` a serve does, so the
+  // ordinary invalidation applies to it unchanged.
+  await freshDb();
+  seedEverySyncedTable();
+  appdb.resetSnapshotDigestCache();
+
+  appdb.warmSnapshotDigestCache();
+  const afterWarm = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+  appdb.handle({ op: 'run', sql: "UPDATE people SET note = 'written after the warm' WHERE id = 'p1'" });
+  const afterWrite = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+
+  assert.ok(afterWarm);
+  assert.strictEqual(afterWrite, null);
+});
+
+test('digest warm: is idempotent and leaves the same digest a repeated warm would', async () => {
+  await freshDb();
+  seedEverySyncedTable();
+  appdb.resetSnapshotDigestCache();
+
+  appdb.warmSnapshotDigestCache();
+  const first = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+  appdb.warmSnapshotDigestCache();
+  const second = JSON.parse(appdb.readSnapshotDigestJson()).digest;
+
+  assert.ok(first);
+  assert.strictEqual(second, first);
+});
+
+test('digest warm: reports failure rather than throwing when there is no database to read', () => {
+  // Called during startup, immediately before the sync server binds — so it must never be the thing
+  // that fails a launch. A dead warm degrades to the pre-warm behaviour (probe answers null).
+  //
+  // A FRESH MODULE INSTANCE is how we reach the one state that matters: `db` is module-scoped, so this
+  // is literally the process-launch condition, warmed before `initAppDb()` has run.
+  delete require.cache[require.resolve('../lib/appdb')];
+  const coldModule = require('../lib/appdb');
+  delete require.cache[require.resolve('../lib/appdb')];
+
+  const warmed = coldModule.warmSnapshotDigestCache();
+
+  assert.strictEqual(warmed.ok, false);
+  assert.strictEqual(JSON.parse(coldModule.readSnapshotDigestJson()).digest, null);
+});
+
+test('digest warm: costs one serialize on a production-size database', async (t) => {
+  // Prices the thing we added to startup, at real size, so a regression that makes it dramatically more
+  // expensive is visible. The budget is deliberately loose — this is a cost record, not a perf gate.
+  const backup = findPhoneBackup();
+  if (!backup) {
+    t.skip('no local phone-*.sqlite backup to test against');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dunbar-digest-warm-'));
+  const file = path.join(dir, 'dunbar.db');
+  fs.copyFileSync(backup, file);
+  await appdb.initAppDb(file);
+  appdb.resetSnapshotDigestCache();
+
+  const warmed = appdb.warmSnapshotDigestCache();
+
+  assert.strictEqual(warmed.ok, true);
+  assert.ok(
+    warmed.ms < 5000,
+    `a startup warm should cost one serialize, not ${warmed.ms}ms — it runs before the sync server binds`,
+  );
+});
