@@ -130,7 +130,8 @@ uses `CREATE TABLE IF NOT EXISTS` + guarded `ADD COLUMN`, so it's idempotent on 
 ## Version-sync gate
 
 Mobile + desktop ride **one monotonic version line**; the source of truth is
-`../dunbar-app/app.json` → `expo.version` (currently **1.3.1**). `scripts/sync-version.mjs` derives
+`../dunbar-app/app.json` → `expo.version` — read the live value there, never from this file, because
+a version copied into prose is stale at the next release. `scripts/sync-version.mjs` derives
 `package.json`'s version from it:
 
 - `npm run version:sync` — writes the app version into `package.json`.
@@ -210,9 +211,11 @@ Co-located `test/*.test.js` cover the main-process reuse smoke path, sync (conve
 dbServe/dbSync), phoneBackup, syncNotify, appdb, the MCP server/bridge/queries, and more.
 
 > **Known pre-existing failures:** on a machine set up for `npm start` (better-sqlite3 on the
-> **Electron** ABI), `npm test` reports **14 failing tests out of 210** — these are the
-> better-sqlite3 ABI mismatches described above (the tests need the Node ABI), not regressions.
-> Restore the Node ABI (above) to make them pass. Don't "fix" them by editing source.
+> **Electron** ABI), the suites that open a real database fail or skip as a group, each one reporting
+> a better-sqlite3 ABI / `NODE_MODULE_VERSION` complaint rather than a failed assertion. That cluster
+> is the ABI mismatch described above (the tests need the Node ABI), not a regression. Recognise it by
+> that shape and not by a count: counts move every time a test is added, and a stale one gets read as
+> a target to hit. Restore the Node ABI (above) to clear them. Don't "fix" them by editing source.
 
 ## Capturing a dev run log
 
