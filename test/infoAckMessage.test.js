@@ -44,7 +44,7 @@ test('an acknowledgement IS produced once a field was applied', () => {
   });
   assert.strictEqual(
     msg,
-    "◎ Thank you Brian. I've updated your information with Ryan. Have a great day!\n\n— Dunbar · thedunbar.app",
+    "◎ Thank you Brian. I've updated your information with Ryan. Have a great day!\n\n— Dunbar · https://thedunbar.app",
   );
 });
 
@@ -56,16 +56,16 @@ test('signs off on its own line, after a blank line', () => {
 
   assert.strictEqual(lines.length, 3, 'message, blank line, sign-off');
   assert.strictEqual(lines[1], '', 'the blank line separates the note from the signature');
-  assert.strictEqual(lines[2], '— Dunbar · thedunbar.app');
+  assert.strictEqual(lines[2], '— Dunbar · https://thedunbar.app');
   assert.strictEqual(lines[2], ACK_SIGN_OFF, 'and it is the exported constant, not a second copy');
 });
 
-test('the domain is a BARE url — this is plain text in Messages', () => {
+test('the domain is a plain, unmarked url — this is plain text in Messages', () => {
   // Any markup would be shown literally to the friend, and the point of the line is that they can read
-  // where the message came from without tapping anything.
+  // (and tap) where the message came from. The fully-qualified https:// URL is what Messages linkifies.
   const msg = buildInfoAckMessage({ name: 'Brian', ownerName: 'Ryan', appliedFields: ['birthday'] });
 
-  assert.ok(msg.includes('thedunbar.app'), 'the domain is present and readable');
+  assert.ok(msg.includes('https://thedunbar.app'), 'the fully-qualified url is present and readable');
   assert.ok(!/<a\b|\[.*\]\(.*\)|href=/i.test(msg), 'and never wrapped in markup');
 });
 
@@ -143,7 +143,7 @@ test('first name: a MISSING name yields no name, and the copy stays grammatical'
   const msg = buildInfoAckMessage({ name: '', ownerName: 'Ryan', appliedFields: ['birthday'] });
   assert.strictEqual(
     msg,
-    "◎ Thank you. I've updated your information with Ryan. Have a great day!\n\n— Dunbar · thedunbar.app",
+    "◎ Thank you. I've updated your information with Ryan. Have a great day!\n\n— Dunbar · https://thedunbar.app",
   );
 });
 
@@ -171,7 +171,7 @@ test('an unknown OWNER name drops that clause instead of leaving a gap', () => {
   const msg = buildInfoAckMessage({ name: 'Brian', ownerName: '', appliedFields: ['birthday'] });
   assert.strictEqual(
     msg,
-    "◎ Thank you Brian. I've updated your information. Have a great day!\n\n— Dunbar · thedunbar.app",
+    "◎ Thank you Brian. I've updated your information. Have a great day!\n\n— Dunbar · https://thedunbar.app",
   );
 });
 

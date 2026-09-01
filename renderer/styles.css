@@ -175,6 +175,25 @@ body {
   border-color: var(--c-accent-soft);
 }
 
+/* Unread count bubble on the "Today" tab — a red pill pushed to the right edge of the row, mirroring
+   Messages / WhatsApp. `margin-left:auto` right-aligns it regardless of label width; hidden at 0. */
+.navtab-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #ff3b30; /* iOS system red — reads unambiguously as an unread count */
+  color: #fff;
+  font: 700 11px/18px var(--font-sans);
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.navtab-badge[hidden] {
+  display: none;
+}
+
 /* ── Bottom-of-rail invite: App Store QR (unpaired) → "Share Dunbar" badge (paired) ────────────────
    `margin-top:auto` pushes this to the very bottom of the flex-column rail, below the nav items,
    without reserving space or disturbing them. Opts out of the rail's window drag so the QR/badge are
@@ -3123,6 +3142,31 @@ body {
 .assistant-recently-updated-undo:focus-visible {
   outline: 2px solid var(--c-accent);
   outline-offset: 2px;
+}
+
+/* Merge/update suggestion row: the reason ("Same phone number") reads as a subtle chip, and the
+   "Merge" accept button carries the accent so the constructive action stands out from the ✕. */
+.assistant-merge-suggestion-reason {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 12%, transparent);
+  border-radius: 999px;
+}
+
+.assistant-merge-suggestion-accept {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-top: 1px;
+  color: var(--c-accent);
+  border-color: color-mix(in srgb, var(--c-accent) 45%, var(--c-border));
+}
+
+.assistant-merge-suggestion-accept:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-accent) 10%, transparent);
 }
 
 .assistant-textback-body {

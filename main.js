@@ -91,6 +91,15 @@ app.on('second-instance', (_event, argv) => {
 // Dunbar app-tile icon (opaque background) reused for the dock, window, and packaged bundle.
 const ICON_PNG = path.join(__dirname, 'assets', 'icon.png');
 
+// ONE native SQLite build per process. `dunbar-helper` is symlinked in (as the `dunbar-app` package),
+// so its own `require('better-sqlite3')` would resolve to `dunbar-helper/node_modules/better-sqlite3`
+// — a second build of the addon alongside the one we load here for the app database. Two builds share
+// a module registry but not an Environment, and a `Statement` finalized against the torn-down one
+// aborts the process (`Assertion failed: (env) != nullptr` in `~Statement`, killing the app seconds
+// after boot). Hand the helper OUR instance before anything opens a database; it then never loads its
+// own copy. Must stay above the requires below, which pull in the helper's readers.
+require('dunbar-app/src/sqlite').setSqliteDriver(require('better-sqlite3'));
+
 const helper = require('./lib/helper');
 const {
   FDA_SETTINGS_URL,
@@ -642,6 +651,9 @@ const EXTERNAL_URL_SCHEMES = new Set([
   'mailto:',
   'maps:',
   'geo:',
+  // System Settings deep-links (e.g. Privacy & Security ▸ Automation) the app opens so a user can
+  // grant Dunbar permission to control Messages after a denied send/reaction.
+  'x-apple.systempreferences:',
 ]);
 
 /** True when `url` uses an OS-handled scheme we should route through shell.openExternal. */
@@ -1072,6 +1084,17 @@ function createWindow() {
   diagnostics.attachWebContents(mainWindow.webContents, 'shell');
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+
+  // Re-send the unread count once the sidebar is actually listening. The boot `refreshUnreadBadge`
+  // runs in the same `whenReady` turn as `createWindow()` — i.e. BEFORE this page has parsed and
+  // executed renderer.js — so its `desktop-unread-count` send arrives at a window that has not yet
+  // registered `onUnreadCount`, and Electron drops it rather than queuing it. Without this re-prime
+  // the Today badge stays blank until the next thing that happens to repaint it (window focus, or the
+  // 30s poll tick), which is the "count shows up late" lag.
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('desktop-unread-count', todayUnreadCount);
+  });
 
   // Spike QA hook: DUNBAR_SNAP=/path.png captures the window a few seconds after load.
   if (process.env.DUNBAR_SNAP) {
@@ -1641,15 +1664,26 @@ function showMcpWriteActivity() {
   });
 }
 
+// The live application menu. Built ONCE and then refreshed in place — see `buildAppMenu`.
+let appMenu = null;
+
 /**
- * Build/refresh the macOS application menu. Standard roles keep copy/paste/quit working; a dedicated
- * "MCP" menu carries the read-only server's toggle + connection-info/config-copy actions — the
- * minimal but usable settings surface (a heavy in-app settings pane would be overkill for v1).
+ * Build the macOS application menu. Standard roles keep copy/paste/quit working; a dedicated "MCP"
+ * menu carries the read-only server's toggle + connection-info/config-copy actions — the minimal but
+ * usable settings surface (a heavy in-app settings pane would be overkill for v1).
+ *
+ * Built exactly once; later calls only refresh item state. This used to rebuild and re-set the whole
+ * menu on every MCP state change, which destroys the live NSMenu tree — and macOS 26 walks a freshly
+ * launched app's menus in the background (Apple Intelligence calls `-[NSMenu _simulateOpening:]`,
+ * populating each submenu through Electron's menu delegate). Replacing the tree mid-walk left that
+ * delegate on a dead menu and segfaulted the browser process seconds after launch. Item state is
+ * cheap to mutate, so the tree now lives for the life of the app.
  */
 function buildAppMenu() {
-  const status = mcpServer.getStatus();
-  const configs = mcpConfigs(status);
-  const writesEnabled = mcpServer.areWritesEnabled(appdb);
+  if (appMenu) {
+    refreshAppMenuState();
+    return;
+  }
   const template = [
     { role: 'appMenu' },
     { role: 'editMenu' },
@@ -1659,36 +1693,59 @@ function buildAppMenu() {
       label: 'MCP',
       submenu: [
         {
+          id: 'mcp-enabled',
           label: 'Enable MCP Server (read-only)',
           type: 'checkbox',
-          checked: status.running,
           click: (item) => setMcpEnabled(item.checked),
         },
         {
           // SEPARATE write-consent gate (default OFF). Distinct from the read-enable toggle above —
           // create_friend/update_friend stay rejected until this is on.
+          id: 'mcp-writes',
           label: 'Enable Writes (add/update friends)',
           type: 'checkbox',
-          checked: writesEnabled,
           click: (item) => setMcpWritesEnabled(item.checked),
         },
         { label: 'Show Recent Write Activity…', click: showMcpWriteActivity },
         { type: 'separator' },
-        { label: 'Show Connection Info…', enabled: status.running, click: showMcpConnectionInfo },
+        { id: 'mcp-connection-info', label: 'Show Connection Info…', click: showMcpConnectionInfo },
         {
+          id: 'mcp-copy-cursor',
           label: 'Copy Cursor Config (HTTP)',
-          enabled: status.running,
-          click: () => configs && clipboard.writeText(configs.cursor),
+          click: () => copyMcpConfig('cursor'),
         },
         {
+          id: 'mcp-copy-claude',
           label: 'Copy Claude Desktop Config (stdio)',
-          enabled: status.running,
-          click: () => configs && clipboard.writeText(configs.claude),
+          click: () => copyMcpConfig('claude'),
         },
       ],
     },
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  appMenu = Menu.buildFromTemplate(template);
+  Menu.setApplicationMenu(appMenu);
+  refreshAppMenuState();
+}
+
+/** Mirror live MCP state (server on/off, write consent) onto the existing menu items. */
+function refreshAppMenuState() {
+  if (!appMenu) return;
+  const running = !!mcpServer.getStatus().running;
+  const apply = (id, props) => {
+    const item = appMenu.getMenuItemById(id);
+    if (item) Object.assign(item, props);
+  };
+  apply('mcp-enabled', { checked: running });
+  apply('mcp-writes', { checked: mcpServer.areWritesEnabled(appdb) });
+  apply('mcp-connection-info', { enabled: running });
+  apply('mcp-copy-cursor', { enabled: running });
+  apply('mcp-copy-claude', { enabled: running });
+}
+
+/** Copy an MCP client config, resolved at click time so it is never a stale build-time snapshot. */
+function copyMcpConfig(client) {
+  const configs = mcpConfigs(mcpServer.getStatus());
+  if (configs && configs[client]) clipboard.writeText(configs[client]);
 }
 
 // ── Chrome theme (follows the app's in-app theme preference) ──────────────────────────────────────
@@ -1782,6 +1839,223 @@ function applyChromeThemeFromDb() {
   setChromeTheme(pref);
 }
 
+// ── Unread badge (Dock ⌘-Tab + "Today" sidebar tab) ───────────────────────────────────────────────
+// Painted from MAIN so it stays live on EVERY tab — and even before the Today inbox has ever mounted.
+// The embedded app view only renders Today when that tab is active, so a renderer-owned count (the old
+// `setDesktopUnreadCount` path) went stale the instant you left Today. Main is now the single writer.
+let unreadBadgeTimer = null;
+let lastDockBadge = -1;
+const UNREAD_BADGE_POLL_MS = 30 * 1000;
+// Mirror of CONVERSATION_WINDOW_MS in dunbar-app's TodayStream.tsx: how far back the inbox draws
+// conversations. The badge must use the SAME window as the list, or it reports unread threads too old
+// to be rendered anywhere. Change both together.
+const UNREAD_BADGE_WINDOW_MS = 180 * 24 * 60 * 60 * 1000;
+
+// The Dock badge is the sum of BOTH things the sidebar badges separately: unread Today conversations
+// and Assistant items needing action. They're owned by different processes — Today unread is computed
+// here in main straight from chat.db, while the Assistant count (pending review findings + recently
+// updated + merge suggestions) is owned by the host renderer and pushed over IPC. Each sidebar tab
+// still shows only its own number; only the Dock adds them up.
+let todayUnreadCount = 0;
+let assistantBadgeCount = 0;
+
+const asBadgeCount = (value) =>
+  Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+
+// ── Dock badge PERMISSION (the reason a correct count can still paint nothing) ───────────────────
+// `app.setBadgeCount()` / `app.dock.setBadge()` require macOS NOTIFICATION permission. Without it the
+// calls "succeed" and even read back (`app.dock.getBadge()` returns the number) while the Dock stays
+// blank — which is exactly the symptom we chased: the count was right the whole time.
+//
+// macOS only grants that permission to an app that has ASKED, and the only way to ask from Electron is
+// to show a notification once. Two things must therefore be true:
+//   1. the app has shown a notification at least once (this function), and
+//   2. the binary is properly code-signed — Electron 42+ notifies through UNNotification, which
+//      silently refuses `linker-signed` dev builds (see scripts/resign-dev-electron.sh).
+// The `failed` listener exists because that refusal is otherwise invisible: no throw, no log, nothing.
+// PER BUNDLE IDENTITY, not per install. macOS grants notification permission to a bundle id, and dev
+// (`com.github.Electron`, the unpackaged Electron.app npm installs) and the packaged build
+// (`com.dunbar.desktop`) are two different identities — yet `app.setName('Dunbar')` points BOTH at the
+// same userData dir, so they share this settings table. A single flag would let a dev run mark the ask
+// "done" and permanently suppress it in the shipped app, which is the one that can actually be granted.
+const BADGE_PERMISSION_ASKED_KEY = app.isPackaged
+  ? 'desktop_notification_permission_asked_packaged'
+  : 'desktop_notification_permission_asked_dev';
+
+/**
+ * Ask macOS for notification permission ONCE, so the Dock badge is allowed to paint. Best-effort and
+ * never throws: a denied or unsupported result simply leaves the badge blank, which is what already
+ * happens. Logs the outcome either way — silent failure here is what made this expensive to find.
+ */
+function ensureBadgePermission() {
+  if (process.platform !== 'darwin') return;
+  try {
+    if (appdb.getSetting(BADGE_PERMISSION_ASKED_KEY)) return;
+    const { Notification } = require('electron');
+    if (!Notification || !Notification.isSupported || !Notification.isSupported()) {
+      console.log('[dunbar] dock badge: notifications unsupported — badge cannot paint');
+      return;
+    }
+    // Deliberately a real, useful first-run message rather than an empty ping: the OS prompt appears
+    // alongside it, so the ask is self-explaining instead of arriving with no context.
+    const n = new Notification({
+      title: 'Dunbar',
+      body: 'Unread message counts will appear on the Dunbar icon in your Dock.',
+      silent: true,
+    });
+    n.on('failed', (_event, error) => {
+      // UNErrorDomain error 1 = UNErrorCodeNotificationsNotAllowed — either the user denied, or the
+      // binary isn't signed in a way UNNotification accepts (`npm run resign:dev` fixes the latter).
+      console.log(`[dunbar] dock badge: notification permission FAILED — ${String(error)}`);
+      console.log('[dunbar] dock badge: run `npm run resign:dev` (dev) or allow notifications in');
+      console.log('[dunbar]             System Settings ▸ Notifications, then relaunch.');
+      // RE-ARM the ask. The original design marked "asked" unconditionally to avoid nagging, but that
+      // permanently suppressed a dev build whose FIRST ask failed only because it wasn't yet resigned
+      // (Electron's UNNotification silently refuses linker-signed binaries). Once resign:dev fixes the
+      // signature, the ask can actually succeed — so clear the flag on failure and let the next launch
+      // retry. A genuine user DENY fails silently (no visible prompt), so retrying doesn't nag; it just
+      // re-attempts until the grant sticks, at which point `failed` stops firing and the flag holds.
+      try {
+        appdb.setSetting(BADGE_PERMISSION_ASKED_KEY, '');
+      } catch (clearErr) {
+        console.log('[dunbar] dock badge: could not re-arm permission ask:', String(clearErr));
+      }
+    });
+    n.show();
+    // Optimistically mark asked; the `failed` handler above clears it if the ask didn't land, so a
+    // corrected (resigned) build re-asks next launch rather than being permanently suppressed.
+    appdb.setSetting(BADGE_PERMISSION_ASKED_KEY, '1');
+    console.log('[dunbar] dock badge: requested notification permission (first run)');
+  } catch (err) {
+    console.log('[dunbar] dock badge: permission request threw:', String(err));
+  }
+}
+
+/** Paint the Dock tile with the combined count (two ways — see note). */
+function paintDockBadge() {
+  const n = todayUnreadCount + assistantBadgeCount;
+  // Dock badge two ways: `setBadgeCount` is the documented API but no-ops on some unpackaged/dev
+  // Electron tiles, whereas `dock.setBadge` (a raw label) reliably paints; set/clear BOTH. On macOS,
+  // `app.dock.setIcon()` (called once at boot for the dev tile) CLEARS any badge, so we re-assert the
+  // badge here every paint — and if the dev icon overlay is still swallowing it, we re-apply after a
+  // tick so the badge lands AFTER the icon has settled.
+  const applyDock = () => {
+    try {
+      if (typeof app.setBadgeCount === 'function') app.setBadgeCount(n);
+    } catch (err) {
+      console.log('[dunbar] setBadgeCount failed:', String(err));
+    }
+    if (process.platform === 'darwin' && app.dock && typeof app.dock.setBadge === 'function') {
+      try {
+        app.dock.setBadge(n > 0 ? String(n) : '');
+      } catch (err) {
+        console.log('[dunbar] dock.setBadge failed:', String(err));
+      }
+    }
+  };
+  applyDock();
+  // Re-apply on the next tick: guards against the boot `setIcon` (or a dev-tile refresh) clearing the
+  // badge in the same runloop turn we set it.
+  setTimeout(applyDock, 0);
+  if (n !== lastDockBadge) {
+    lastDockBadge = n;
+    // Read the values BACK so the log proves whether macOS actually accepted the badge (readback == n)
+    // or silently dropped it (readback empty/0) — the definitive signal for the "dock stays blank" case.
+    let readback = '';
+    try {
+      const bc = typeof app.getBadgeCount === 'function' ? app.getBadgeCount() : '?';
+      const db = app.dock && typeof app.dock.getBadge === 'function' ? app.dock.getBadge() : '?';
+      readback = ` (readback: setBadgeCount=${bc}, dock.getBadge="${db}")`;
+    } catch {
+      readback = '';
+    }
+    console.log(
+      `[dunbar] dock badge → ${n} (today ${todayUnreadCount} + assistant ${assistantBadgeCount})${readback}`,
+    );
+  }
+}
+
+/** Record the Today unread count, repaint the Dock, and mirror it to the renderer's Today tab. */
+function paintUnreadBadge(count) {
+  todayUnreadCount = asBadgeCount(count);
+  paintDockBadge();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop-unread-count', todayUnreadCount);
+  }
+}
+
+// The host renderer owns the Assistant count (pending findings + recently updated + merge
+// suggestions) because those come from its own reads; it pushes the total here whenever it repaints
+// that badge so the Dock can include it. Fire-and-forget `send`, not `invoke` — the renderer has no
+// use for a reply, and a badge must never block a paint.
+ipcMain.on('assistant-badge-count', (_event, count) => {
+  const n = asBadgeCount(count);
+  if (n === assistantBadgeCount) return;
+  assistantBadgeCount = n;
+  paintDockBadge();
+});
+
+/**
+ * Recompute the unread count straight from chat.db (+ WhatsApp) via the SAME reader the Today inbox
+ * uses, so the badge matches the inbox: a genuinely UNREAD inbound 1:1 message (`is_read = 0`), whether
+ * the sender is a saved contact (`directions`) or an unsaved handle (`unmatched`). FDA-gated and
+ * best-effort — a missing grant / unreadable store / any error degrades to 0 and never throws.
+ */
+function refreshUnreadBadge(reason = 'poll') {
+  // Log UNCONDITIONALLY for the manual/one-shot triggers (boot / focus / resume) so there is always
+  // proof the current main.js is running and WHY the count is whatever it is — even when it's 0. The
+  // 30s 'interval' tick stays quiet unless the count actually changes, so it never spams the log.
+  const verbose = reason !== 'interval';
+  try {
+    if (!probeFullDiskAccess().granted) {
+      if (verbose) console.log(`[dunbar] unread badge (${reason}): 0 — Full Disk Access not granted`);
+      paintUnreadBadge(0);
+      return;
+    }
+    const contacts = appdb.listContactsForSearch();
+    const res = messages.recentDirections({ contacts });
+    if (!res || res.available === false) {
+      if (verbose) console.log(`[dunbar] unread badge (${reason}): 0 — Messages store unavailable`);
+      paintUnreadBadge(0);
+      return;
+    }
+    // Count BOTH tiers the inbox renders, so the badge equals what the user can see there:
+    //   • `directions` — saved contacts whose latest inbound message is unread.
+    //   • `unmatched`  — unsaved handles (unknown numbers, shortcodes, businesses) with an unread
+    //     inbound latest message. These now render as rows in the stream, so excluding them would
+    //     under-count instead of matching the Messages inbox we mirror.
+    //
+    // …but only inside the SAME recency window the stream draws (CONVERSATION_WINDOW_MS in
+    // TodayStream.tsx). The reader deliberately looks back years so any person's recency anchor can be
+    // refreshed, so an ancient unread thread is a real row in `res` that the stream then filters out —
+    // counting it here would put a number on the Dock the user cannot find anywhere in the app. That
+    // gap widened materially when WhatsApp joined the read, which contributes hundreds of old unsaved
+    // threads. Keep this in step with the app constant.
+    const directions = Array.isArray(res.directions) ? res.directions : [];
+    const unmatched = Array.isArray(res.unmatched) ? res.unmatched : [];
+    const cutoff = Date.now() - UNREAD_BADGE_WINDOW_MS;
+    const inWindow = (r) => Number(r.lastMessageAt) >= cutoff;
+    const nameById = new Map(contacts.map((c) => [c.personId, c.name]));
+    const unread = directions.filter((d) => d && d.unread === true && inWindow(d));
+    const unreadUnsaved = unmatched.filter((t) => t && t.unread === true && inWindow(t));
+    const n = unread.length + unreadUnsaved.length;
+    // `todayUnreadCount` still holds the PREVIOUS value here (paintUnreadBadge below is what updates
+    // it), so this compares against the last count — not the combined Dock total.
+    if (verbose || n !== todayUnreadCount) {
+      const who = [
+        ...unread.map((d) => nameById.get(d.personId) || d.personId),
+        // Unsaved handles have no card to name them — log the handle (or its Contacts name when macOS
+        // could resolve one) so it's obvious which unknown numbers are driving the count.
+        ...unreadUnsaved.map((t) => `${t.name || t.handle} (unsaved)`),
+      ].join(', ');
+      console.log(`[dunbar] unread contributors (${reason}) (${n}): ${who || '—'}`);
+    }
+    paintUnreadBadge(n);
+  } catch (err) {
+    console.log(`[dunbar] unread badge refresh (${reason}) failed:`, String(err));
+  }
+}
+
 app.whenReady().then(async () => {
   // Baseline before the DB is up: follow the OS appearance (matches the mobile app's
   // userInterfaceStyle: "automatic"). Once appdb is initialized we refine this to the app's in-app
@@ -1799,9 +2073,19 @@ app.whenReady().then(async () => {
 
   // Dock icon in dev (`npm start`): unpackaged Electron shows its default icon on macOS unless we set
   // it explicitly. Packaged builds carry the bundle icon instead, so this is macOS + dev-only.
+  //
+  // DIAGNOSTIC ESCAPE HATCH — `DUNBAR_NO_DOCK_ICON=1 npm start` skips this. Overriding the tile image
+  // (NSApp.applicationIconImage) is the known suspect for a Dock badge that the OS accepts
+  // (dock.getBadge() reads the value back) but never RENDERS. Running once without the custom icon
+  // isolates that in a single launch: badge appears ⇒ the icon override is the cause.
   if (process.platform === 'darwin' && app.dock) {
-    const dockIcon = nativeImage.createFromPath(ICON_PNG);
-    if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
+    if (process.env.DUNBAR_NO_DOCK_ICON === '1') {
+      console.log('[dunbar] dock icon: SKIPPED (DUNBAR_NO_DOCK_ICON=1) — badge render test run');
+    } else {
+      const dockIcon = nativeImage.createFromPath(ICON_PNG);
+      if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
+      console.log('[dunbar] dock icon: custom Dunbar tile applied');
+    }
   }
 
   // Chromium updates prefers-color-scheme live on OS toggle (no push needed for the CSS/RN content);
@@ -1879,6 +2163,13 @@ app.whenReady().then(async () => {
     } else {
       console.log('[dunbar] ignored non-external dunbar-open-external ->', url);
     }
+  });
+
+  // Optional fast-path: the embedded app may still push a count (legacy `setDesktopUnreadCount`). Main
+  // is the authoritative writer via refreshUnreadBadge (below), but honoring a push keeps the badge
+  // snappy if the app reports first. Same painter, so no behavior drift.
+  ipcMain.on('dunbar-unread-count', (_event, count) => {
+    paintUnreadBadge(count);
   });
 
   // Start the app-view server up front so the shell's <webview> has a URL to load immediately.
@@ -2134,6 +2425,25 @@ app.whenReady().then(async () => {
     selfUpdatePoll = diagnostics.wrapSelfUpdatePoll(initSelfUpdatePoll({ appdb, log: diagnostics.pollLog }));
   } catch (err) {
     console.warn(`[self-update] init failed: ${describeError(err)}`);
+  }
+
+  // Unread badge poller (mechanism, tab-independent). Paints the Dock + "Today" sidebar badge from MAIN
+  // on a light ~30s timer plus window-focus and wake, so the count is live regardless of which tab is
+  // open (the Today inbox no longer owns it). Best-effort: a wiring failure never blocks launch.
+  try {
+    // Ask for notification permission BEFORE the first paint — without it the count is computed
+    // correctly and the Dock still shows nothing (see ensureBadgePermission).
+    ensureBadgePermission();
+    refreshUnreadBadge('boot');
+    if (unreadBadgeTimer) clearInterval(unreadBadgeTimer);
+    unreadBadgeTimer = setInterval(() => refreshUnreadBadge('interval'), UNREAD_BADGE_POLL_MS);
+    app.on('browser-window-focus', () => refreshUnreadBadge('focus'));
+    const { powerMonitor } = require('electron');
+    if (powerMonitor && typeof powerMonitor.on === 'function') {
+      powerMonitor.on('resume', () => refreshUnreadBadge('resume'));
+    }
+  } catch (err) {
+    console.warn(`[dunbar] unread badge init failed: ${describeError(err)}`);
   }
 
   // Serve-at-boot: bring up the ALWAYS-ON reusable sync server (+ its mDNS advert, wired inside
@@ -3376,6 +3686,27 @@ ipcMain.handle('list-recently-updated', async () => {
   };
 });
 
+// Intake→existing MERGE suggestions for the Assistant "Recently updated" surface: a "New Friends"
+// contact that duplicates an existing saved one (same phone/email, same name, or one-typo name). Pure
+// detection in appdb.listMergeSuggestions (lib/mergeSuggestions.js). Read-only; [] on any failure.
+ipcMain.handle('list-merge-suggestions', async () => {
+  try {
+    return { suggestions: appdb.listMergeSuggestions() };
+  } catch (err) {
+    dlog(`[merge] list suggestions failed: ${String(err)}`);
+    return { suggestions: [] };
+  }
+});
+
+// ACCEPT a merge suggestion: fold the intake contact into the existing one via the app's proven
+// `mergePeopleWithUndo` (routed through the write bridge — main never mutates the app DB directly).
+// input = { ids: [matchId, intakeId] }; mergeRank keeps the existing (stronger) row as survivor.
+ipcMain.handle('merge-people', async (_event, payload = {}) => {
+  const ids = Array.isArray(payload && payload.ids) ? payload.ids.filter(Boolean) : [];
+  if (ids.length < 2) return { ok: false, error: 'need two distinct people to merge' };
+  return mcpWriteBridge.forwardWrite('mergePeople', { ids });
+});
+
 // UNDO one auto-applied update: revert every field written for that person under the given signatures.
 // Deliberately does NOT touch the request or the acknowledgement. The ack's outbox claim stays held, so
 // the friend is never thanked twice and never told we un-saved something; and nothing here creates a
@@ -4523,6 +4854,7 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
     personId,
     handle,
     chatId,
+    whatsappGroupJid,
     aroundMessageRowId,
     aroundMacSeconds,
     beforeMacSeconds,
@@ -4533,11 +4865,38 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
     handle,
     contacts,
     chatId,
+    whatsappGroupJid,
     aroundMessageRowId,
     aroundMacSeconds,
     beforeMacSeconds,
     limit,
   });
+});
+
+// Latest-message DIRECTION for a batch of people, so the Today unified inbox can order conversations
+// by REAL Messages recency (the phone-imported `lastContactAt` is only as fresh as the last sync on
+// desktop) and flag "they messaged last". The renderer calls this via
+// `window.__dunbarMessages.recentDirections({ personIds })`. Full-Disk-Access-gated exactly like the
+// other chat.db readers: with no FDA we return `available:false, needsFullDiskAccess:true` and never
+// touch the DB. `personIds` narrows the appdb contact scope so we only resolve the people on screen.
+ipcMain.handle('messages-recent-directions', async (_event, params = {}) => {
+  const fda = probeFullDiskAccess();
+  if (!fda.granted) return { available: false, directions: [], unmatched: [], needsFullDiskAccess: true };
+  const ids = Array.isArray(params.personIds)
+    ? new Set(params.personIds.filter((id) => typeof id === 'string' && id))
+    : null;
+  const all = appdb.listContactsForSearch();
+  const contacts = ids ? all.filter((c) => c && ids.has(c.personId)) : all;
+  const result = messages.recentDirections({ contacts });
+  // Diagnostic (only when there ARE unsaved recent threads to file): confirms the "mirror Messages
+  // inbox" reader is live and shows which handles the app will auto-file into the intake circle.
+  if (result && Array.isArray(result.unmatched) && result.unmatched.length > 0) {
+    const sample = result.unmatched.slice(0, 5).map((u) => u.handle).join(', ');
+    console.log(
+      `[messages] recent-directions: ${result.directions?.length ?? 0} matched, ${result.unmatched.length} unmatched → ${sample}`,
+    );
+  }
+  return result;
 });
 
 // TRUE background SEND through macOS Messages for (a) the Info Assistant's "Request updated
@@ -4573,6 +4932,83 @@ ipcMain.handle('messages-send', async (_event, params = {}) => {
     return { ok: false, code: 'failed', error: err && err.message ? err.message : String(err) };
   } finally {
     if (tempPath) messagesSend.cleanupTempAttachment(tempPath);
+  }
+});
+
+// Resolve the bundle id whose Apple Events (Automation) state we reset — it MUST be the identity macOS
+// attributes our `osascript` sends to, i.e. THIS running app: `com.dunbar.desktop` when packaged, or
+// `com.dunbar.desktop.dev` for the resigned dev Electron (see scripts/resign-dev-electron.sh). We read
+// the REAL CFBundleIdentifier from the running bundle's Info.plist when we can (authoritative even if
+// the resign id ever changes), falling back to the packaged/dev constants.
+function getAutomationClientBundleId() {
+  try {
+    const marker = '.app/Contents/MacOS/';
+    const execPath = process.execPath || '';
+    const idx = execPath.indexOf(marker);
+    if (idx !== -1) {
+      const plistPath = require('path').join(execPath.slice(0, idx + 4), 'Contents', 'Info.plist');
+      const out = require('child_process')
+        .execFileSync('plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plistPath], {
+          encoding: 'utf8',
+        })
+        .trim();
+      if (out) return out;
+    }
+  } catch {
+    /* fall through to the known constants */
+  }
+  return app.isPackaged ? 'com.dunbar.desktop' : 'com.dunbar.desktop.dev';
+}
+
+// Reset THIS app's macOS Automation (Apple Events) permission for Messages. WHY THIS EXISTS: TCC owns
+// that permission and, once the user clicks "Don't Allow" on the system prompt, records a DENY and NEVER
+// re-prompts on its own — every `messages-send` then fails with -1743 and the app is a dead end until
+// the user hunts through System Settings ▸ Automation. Dunbar can't write TCC (it's SIP-protected), but
+// the user-scoped `tccutil reset AppleEvents <bundle>` CLEARS our own entry, so the very NEXT send
+// re-triggers the native prompt. The app's pre-permission primer calls this on "Continue" (reset →
+// send → prompt) so a stuck deny is recoverable in-app. Reset only ever touches OUR bundle's Apple
+// Events state (not other apps'), and the app only calls it while a grant isn't confirmed working — so
+// a working grant is never wiped mid-use. Reachable via `window.__dunbarMessages.resetAutomationPermission()`.
+// Best-effort: always resolves with a serializable envelope, never throws.
+ipcMain.handle('reset-automation-permission', async () => {
+  if (process.platform !== 'darwin') return { ok: false, error: 'not-macos' };
+  const bundleId = getAutomationClientBundleId();
+  try {
+    const { execFile } = require('child_process');
+    await new Promise((resolve, reject) => {
+      const child = execFile('tccutil', ['reset', 'AppleEvents', bundleId], (err) =>
+        err ? reject(err) : resolve(),
+      );
+      child.on('error', reject);
+    });
+    console.log(`[dunbar] automation: reset AppleEvents for ${bundleId} — next send re-arms the OS prompt`);
+    return { ok: true, bundleId };
+  } catch (err) {
+    console.log(`[dunbar] automation: tccutil reset failed for ${bundleId}:`, String(err));
+    return { ok: false, bundleId, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+// Surface a tapped GROUP thread in its native app. Dunbar can't deep-link to a SPECIFIC group — WhatsApp
+// exposes no group URL scheme, and Messages has no scriptable open-by-chat-guid — so the honest, reliable
+// behavior is to bring the right app to the foreground, where that group (unread, so it sorts to the top)
+// is one glance away. The renderer calls this via `window.__dunbarMessages.openGroup({ channel })`.
+// Best-effort: always resolves with a serializable envelope, never throws.
+ipcMain.handle('messages-open-group', async (_event, params = {}) => {
+  const channel = params && params.channel === 'whatsapp' ? 'whatsapp' : 'messages';
+  const appName = channel === 'whatsapp' ? 'WhatsApp' : 'Messages';
+  try {
+    const { execFile } = require('child_process');
+    await new Promise((resolve) => {
+      // `open -a <App>` just activates the app (no new window, no compose), which is exactly what a
+      // "take me to this group" tap should do given we can't address the group itself.
+      const child = execFile('open', ['-a', appName], (err) => resolve(err || null));
+      child.on('error', () => resolve(null));
+    });
+    console.log(`[messages] open-group: brought ${appName} to the foreground (${channel})`);
+    return { ok: true, channel };
+  } catch (err) {
+    return { ok: false, channel, error: err && err.message ? err.message : String(err) };
   }
 });
 

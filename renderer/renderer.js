@@ -948,6 +948,24 @@ if (window.dunbar && typeof window.dunbar.onCycleRailPreview === 'function') {
   window.dunbar.onCycleRailPreview(() => cycleRailPreview());
 }
 
+// Unread badge on the "Today" sidebar tab — the embedded app reports its unread-conversation count and
+// main forwards it here (the Dock badge is painted in main). Mirrors Messages / WhatsApp: a red pill
+// with the count, capped at "99+", hidden at 0.
+if (window.dunbar && typeof window.dunbar.onUnreadCount === 'function') {
+  window.dunbar.onUnreadCount((count) => {
+    const badge = document.getElementById('today-badge');
+    if (!badge) return;
+    const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    if (n <= 0) {
+      badge.hidden = true;
+      badge.textContent = '';
+      return;
+    }
+    badge.textContent = n > 99 ? '99+' : String(n);
+    badge.hidden = false;
+  });
+}
+
 console.info(
   `[rail] preview: press ${RAIL_PREVIEW_COMBO_LABEL} to cycle (real→setup→qr→share), Esc to exit — or window.__dunbarRailPreview('setup'|'qr'|'share'|null)`,
 );
@@ -3178,6 +3196,11 @@ function collapseAssistantSettingsForReview() {
 function renderAssistantJob(snap) {
   if (!snap) return;
   assistantJobSnapshot = snap;
+  // Feed the Assistant nav-tab badge with the pending-findings count. This runs on every progress emit
+  // (subscribed independent of the open view), so the badge stays live even when the Assistant view
+  // isn't on screen. The other two counts are set by renderRecentlyUpdated.
+  assistantReviewCount = Number(snap.reviewCount) || 0;
+  paintAssistantBadge();
   const st = snap.state || 'idle';
   const paused = st === 'paused';
   // 'paused' is still an in-flight run (feed suspended, findings held) — treat it like running for the
@@ -5524,6 +5547,217 @@ function rememberRecentlyUpdatedDismissed(entry) {
   saveRecentlyUpdatedDismissed(set);
 }
 
+// ── Assistant sidebar badge ──────────────────────────────────────────────────────────────────────
+// The "Assistant" nav tab carries one red count = pending "Review what Dunbar found" findings +
+// "Recently updated" rows + merge/update suggestions, so the user sees there's something to act on
+// without opening the view. `assistantReviewCount` comes from the Discover job snapshot; the other two
+// are set by renderRecentlyUpdated. All three must be primed WITHOUT opening the Assistant view — the
+// progress subscription only emits while a job runs, so a finished run's pending findings would
+// otherwise stay invisible until the first click (the badge read 3, then jumped to 5 on open).
+let assistantReviewCount = 0;
+let assistantRecentlyUpdatedCount = 0;
+let assistantMergeSuggestionCount = 0;
+
+/** Paint the Assistant nav-tab badge from the three sources' sum (capped "99+", hidden at 0). Mirrors
+ *  the Today `today-badge` painter. Safe to call any time; no-op if the element isn't mounted. */
+function paintAssistantBadge() {
+  const raw = assistantReviewCount + assistantRecentlyUpdatedCount + assistantMergeSuggestionCount;
+  const n = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  // Main adds this to the Today unread count for the combined Dock badge. Reported even when the
+  // badge element isn't mounted yet, so the Dock is right from the first paint.
+  try {
+    window.dunbar.setAssistantBadgeCount(n);
+  } catch {
+    /* older shell without the bridge fn — sidebar badge still works */
+  }
+  const badge = document.getElementById('assistant-badge');
+  if (!badge) return;
+  if (n <= 0) {
+    badge.hidden = true;
+    badge.textContent = '';
+    return;
+  }
+  badge.textContent = n > 99 ? '99+' : String(n);
+  badge.hidden = false;
+}
+
+/**
+ * Prime the pending-findings portion of the Assistant badge from the job snapshot, without painting
+ * the Assistant view. The view-open path already rehydrates the full panel via `renderAssistantJob`;
+ * this is the cheap read for when the user has never opened it.
+ */
+async function refreshAssistantReviewCount() {
+  try {
+    const snap = await window.dunbar.assistantJobState();
+    assistantReviewCount = Number(snap && snap.reviewCount) || 0;
+  } catch {
+    assistantReviewCount = 0;
+  }
+  paintAssistantBadge();
+}
+
+// ── Merge/update SUGGESTION rows (a "New Friends" intake contact that duplicates an existing one) ────
+const MERGE_SUGGESTIONS_DISMISSED_KEY = 'dunbar.mergeSuggestionsDismissed';
+
+/** Stable per-suggestion dismissal key — the intake+match pair. */
+function mergeSignature(entry) {
+  return `${(entry && entry.intakeId) || ''}→${(entry && entry.matchId) || ''}`;
+}
+
+/** The set of dismissed merge-suggestion signatures so a declined match doesn't resurface. */
+function loadMergeDismissed() {
+  try {
+    const raw = window.localStorage.getItem(MERGE_SUGGESTIONS_DISMISSED_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Persist the dismissed merge-suggestion set (best-effort). */
+function saveMergeDismissed(set) {
+  try {
+    window.localStorage.setItem(MERGE_SUGGESTIONS_DISMISSED_KEY, JSON.stringify([...set]));
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Remember one merge suggestion as declined (its intake→match signature) so it stays hidden. */
+function rememberMergeDismissed(entry) {
+  const set = loadMergeDismissed();
+  set.add(mergeSignature(entry));
+  saveMergeDismissed(set);
+}
+
+/** Human label for the match reason chip. */
+function mergeReasonLabel(entry) {
+  const r = String((entry && entry.reason) || '').trim();
+  return r || (entry && entry.confidence === 'low' ? 'Similar name' : 'Possible match');
+}
+
+/** Build ONE merge-suggestion row: intake avatar + "<New> may already be <Existing>" + a reason chip,
+ *  with Merge (accept) and ✕ (dismiss) actions. Reuses the review row shell so it reads as one family
+ *  with the recently-updated rows below it. */
+function buildMergeSuggestionItem(entry) {
+  const item = document.createElement('div');
+  item.className = 'assistant-textback-item assistant-merge-suggestion-item';
+  const intakeName = String((entry && entry.intakeName) || '').trim() || 'A new contact';
+  const matchName = String((entry && entry.matchName) || '').trim() || 'an existing friend';
+  item.setAttribute('role', 'group');
+  item.setAttribute('aria-label', `${intakeName} may already be ${matchName} — ${mergeReasonLabel(entry)}`);
+  item.append(
+    buildContactAvatar({ personId: entry && entry.intakeId, photoUri: entry && entry.intakePhotoUri }, intakeName),
+  );
+
+  const body = document.createElement('div');
+  body.className = 'assistant-textback-body assistant-textback-body--clickable';
+  body.setAttribute('role', 'button');
+  body.setAttribute('tabindex', '0');
+  body.setAttribute('aria-label', `Open ${intakeName}’s card`);
+  const openIntake = () => {
+    if (entry && entry.intakeId) openPersonCardFromReview(entry.intakeId);
+  };
+  body.addEventListener('click', openIntake);
+  body.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openIntake();
+    }
+  });
+
+  const primary = document.createElement('p');
+  primary.className = 'assistant-textback-primary';
+  const name = document.createElement('span');
+  name.className = 'assistant-textback-name';
+  name.textContent = intakeName;
+  const matchEl = document.createElement('span');
+  matchEl.className = 'assistant-textback-name';
+  matchEl.textContent = matchName;
+  primary.append(name, document.createTextNode(' may already be '), matchEl);
+  body.append(primary);
+
+  const meta = document.createElement('p');
+  meta.className = 'assistant-textback-value assistant-merge-suggestion-reason';
+  meta.textContent = mergeReasonLabel(entry);
+  body.append(meta);
+  item.append(body);
+
+  // Merge (accept): fold the intake contact into the existing one. Sits BEFORE ✕ so the constructive
+  // action reads first.
+  const merge = button('Merge', 'ghost', (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    acceptMergeSuggestion(entry, item, merge);
+  });
+  merge.classList.add('assistant-merge-suggestion-accept');
+  merge.setAttribute('aria-label', `Merge ${intakeName} into ${matchName}`);
+  item.append(merge);
+
+  // Dismiss ✕: decline the match so the row won't resurface (keeps them as separate contacts).
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'icon-btn assistant-recently-updated-dismiss';
+  dismiss.setAttribute('aria-label', `Dismiss: keep ${intakeName} and ${matchName} separate`);
+  dismiss.textContent = '✕';
+  dismiss.addEventListener('click', (e) => {
+    e.stopPropagation();
+    rememberMergeDismissed(entry);
+    item.remove();
+    renderRecentlyUpdated();
+  });
+  item.append(dismiss);
+  return item;
+}
+
+/** Accept a merge suggestion — merge the intake contact into the existing one via the write bridge
+ *  ([matchId, intakeId] → mergeRank keeps the existing row). On success we retire the row, remember
+ *  it, repaint the section + badge, and refresh the app view. On failure the row stays put with the
+ *  button re-enabled.
+ *
+ *  The app view refresh is NOT optional. This used to assume "the app's reactive stores repaint the
+ *  board on their own", which left the absorbed contact sitting in the New Friends circle until the
+ *  user refreshed by hand — every other host-initiated write (import, device sync, deep-link
+ *  suppression) calls reloadAppView() for exactly this reason, and merge was the lone exception. The
+ *  merge does bump the guest's store from inside the write bridge, but that in-guest signal fires
+ *  while the app <webview> is occluded behind the Assistant, so it cannot be relied on to have
+ *  repainted the board by the time the user navigates back to it. */
+async function acceptMergeSuggestion(entry, itemEl, buttonEl) {
+  if (!window.dunbar || typeof window.dunbar.mergePeople !== 'function') return;
+  if (buttonEl) {
+    buttonEl.disabled = true;
+    buttonEl.textContent = 'Merging…';
+  }
+  let ok = false;
+  try {
+    const res = await window.dunbar.mergePeople({ ids: [entry.matchId, entry.intakeId] });
+    ok = Boolean(res && res.ok);
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    if (buttonEl) {
+      buttonEl.disabled = false;
+      buttonEl.textContent = 'Merge';
+    }
+    return;
+  }
+  rememberMergeDismissed(entry);
+  if (itemEl && typeof itemEl.remove === 'function') itemEl.remove();
+  try {
+    showToast({
+      key: 'merge',
+      title: 'Merged',
+      body: `${String(entry.intakeName || 'New contact')} merged into ${String(entry.matchName || 'existing friend')}.`,
+    });
+  } catch {
+    /* toast is best-effort */
+  }
+  renderRecentlyUpdated();
+  // Drop the absorbed contact out of New Friends (and out of search) for real.
+  reloadAppView();
+}
+
 /** Build ONE recently-updated row: avatar + "<Name> updated their details." + a relative time. Reuses
  *  the review row shell (.assistant-textback-item family) so it reads as one family with the lists above.
  *  Clicking (or Enter/Space) opens that friend's card in the app view (openPersonCardFromReview). */
@@ -5654,6 +5888,7 @@ async function renderRecentlyUpdated() {
   const RU = window.DunbarRecentlyUpdated;
   if (!section || !listEl || !RU) return;
   let people = [];
+  let suggestions = [];
   try {
     if (window.dunbar && typeof window.dunbar.listRecentlyUpdated === 'function') {
       const res = await window.dunbar.listRecentlyUpdated();
@@ -5662,20 +5897,48 @@ async function renderRecentlyUpdated() {
   } catch {
     people = [];
   }
+  try {
+    if (window.dunbar && typeof window.dunbar.listMergeSuggestions === 'function') {
+      const res = await window.dunbar.listMergeSuggestions();
+      suggestions = (res && Array.isArray(res.suggestions)) ? res.suggestions : [];
+    }
+  } catch {
+    suggestions = [];
+  }
   const now = Date.now();
   const dismissed = loadRecentlyUpdatedDismissed();
   const entries = RU.selectRecentlyUpdated(people, now, undefined, undefined, (p) =>
     dismissed.has(RU.dismissalSignature(p)),
   );
-  if (!entries.length) {
+  const mergeDismissed = loadMergeDismissed();
+  const merges = suggestions.filter(
+    (s) => s && s.intakeId && s.matchId && !mergeDismissed.has(mergeSignature(s)),
+  );
+
+  // Feed the Assistant nav-tab badge (merge suggestions + recently-updated; review findings arrive via
+  // renderAssistantJob). Do this BEFORE the early return so the badge clears to 0 when nothing's left.
+  assistantRecentlyUpdatedCount = entries.length;
+  assistantMergeSuggestionCount = merges.length;
+  paintAssistantBadge();
+
+  if (!entries.length && !merges.length) {
     section.hidden = true;
     listEl.replaceChildren();
     return;
   }
   section.hidden = false;
-  listEl.replaceChildren(...entries.map((e) => buildRecentlyUpdatedItem(e, now)));
+  // Merge suggestions lead (they're the actionable "is this a dupe?" prompt); recently-updated follow.
+  listEl.replaceChildren(
+    ...merges.map((e) => buildMergeSuggestionItem(e)),
+    ...entries.map((e) => buildRecentlyUpdatedItem(e, now)),
+  );
   if (els.assistantRecentlyUpdatedSummary) {
-    els.assistantRecentlyUpdatedSummary.textContent = RU.recentlyUpdatedSummary(entries);
+    const parts = [];
+    if (merges.length) {
+      parts.push(`${merges.length} possible ${merges.length === 1 ? 'match' : 'matches'} to review`);
+    }
+    if (entries.length) parts.push(RU.recentlyUpdatedSummary(entries));
+    els.assistantRecentlyUpdatedSummary.textContent = parts.join(' · ') || RU.recentlyUpdatedSummary(entries);
   }
 }
 
@@ -6785,6 +7048,17 @@ renderSectionFromCache();
   if (els.assistantErrorClear) els.assistantErrorClear.addEventListener('click', clearAssistantScan);
   // Subscribe to background job progress so the view updates live even while it's open.
   ensureAssistantProgressSub();
+
+  // Prime the Assistant nav-tab badge at boot and keep it fresh on window focus, so ALL THREE counts
+  // are live even when the Assistant view has never been opened (e.g. a new intake contact auto-filed
+  // while the user was on Today, or a Discover run that finished earlier and left findings waiting).
+  // Best-effort and cheap; the progress subscription keeps findings current once a run is under way.
+  renderRecentlyUpdated();
+  refreshAssistantReviewCount();
+  window.addEventListener('focus', () => {
+    renderRecentlyUpdated();
+    refreshAssistantReviewCount();
+  });
 
   // Fronted-from-Assistant presentation (WS-F + "Suggested updates" review rows) → reuse an app
   // SidePanel route UNCHANGED (/request-info OR /person/<id>), but present it OVER the Assistant view

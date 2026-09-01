@@ -61,11 +61,12 @@
           </svg>
           <span>Circles</span>
         </button>
-        <button class="navtab" type="button" data-name="today" data-route="/(tabs)/today" aria-label="Today">
+        <button class="navtab" type="button" data-name="today" data-route="/(tabs)/today" aria-label="Inbox">
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
             <circle cx="10" cy="10" r="4" fill="currentColor" />
           </svg>
-          <span>Today</span>
+          <span>Inbox</span>
+          <span class="navtab-badge" id="today-badge" aria-hidden="true" hidden></span>
         </button>
         <button class="navtab" type="button" data-name="where" data-route="/(tabs)/where" aria-label="Where">
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
@@ -105,6 +106,7 @@
             <circle cx="15.6" cy="14.6" r="1.5" fill="currentColor" />
           </svg>
           <span>Assistant</span>
+          <span class="navtab-badge" id="assistant-badge" aria-hidden="true" hidden></span>
         </button>
         <button class="navtab" type="button" data-name="settings" data-route="/(tabs)/settings" aria-label="Settings">
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">

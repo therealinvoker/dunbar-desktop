@@ -295,6 +295,25 @@ test('getThread includes Messages group chats, labeling each row with its group 
   assert.equal(byId.get('messages:13').senderName, '+15558887777'); // non-contact → raw handle
 });
 
+test('getThread reads a GROUP thread by chatId (in-app group open), scoped to that chat only', () => {
+  // Opening a known group from the Today inbox: no matching contact for the synthetic group id, just
+  // the group's chat ROWID. The reader must load ONLY that chat (200), never Alice's unrelated 1:1.
+  const result = messages.getThread({
+    contacts: GROUP_CONTACTS,
+    personId: 'group:messages:iMessage;chat200',
+    chatId: 200,
+    db: makeGroupChatDb(),
+    whatsappAvailable: false,
+  });
+
+  assert.equal(result.available, true);
+  assert.deepEqual(result.items.map((i) => i.id), ['messages:12', 'messages:13']);
+  const byId = new Map(result.items.map((i) => [i.id, i]));
+  assert.equal(byId.get('messages:12').isGroup, true);
+  assert.equal(byId.get('messages:12').chatName, 'Weekend Trip');
+  assert.equal(byId.get('messages:12').senderName, 'Bob');
+});
+
 test('getThread keeps WhatsApp 1:1 (whatsappGroupsAvailable:false) when the WA group scan is unreadable', () => {
   // A WhatsApp store whose group-member table is missing, but 1:1 sessions + messages read fine.
   const waNoGroups = {

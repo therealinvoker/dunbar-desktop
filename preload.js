@@ -157,6 +157,24 @@ contextBridge.exposeInMainWorld('dunbar', {
   },
 
   /**
+   * Unread badge: subscribe to the unread-conversation count the embedded app reports (Today unified
+   * inbox). Fires the integer count (0 clears). Used to badge the "Today" sidebar tab; the Dock badge
+   * is painted in main. Returns an unsubscribe function.
+   */
+  onUnreadCount: (callback) => {
+    const listener = (_event, count) => callback(count);
+    ipcRenderer.on('desktop-unread-count', listener);
+    return () => ipcRenderer.removeListener('desktop-unread-count', listener);
+  },
+
+  /**
+   * Report the Assistant sidebar-badge total (pending findings + recently updated + merge suggestions)
+   * to main, which adds it to the Today unread count for the single Dock badge. Called on every
+   * Assistant badge repaint; main ignores unchanged values.
+   */
+  setAssistantBadgeCount: (count) => ipcRenderer.send('assistant-badge-count', count),
+
+  /**
    * Assistant (WS-E): start the background Discover job (scan → extract → guard → aggregate) with the
    * currently-selected provider + persisted review mode, bounded by `{ scope }` → { ok, started, state }.
    * Resolves as soon as the run is underway (or refuses with { ok:false, error }) — NOT when the scan
@@ -207,6 +225,20 @@ contextBridge.exposeInMainWorld('dunbar', {
    * applied AUTOMATICALLY and is still revertable: [{ signature, field }]. Read-only; never rejects.
    */
   listRecentlyUpdated: () => ipcRenderer.invoke('list-recently-updated'),
+
+  /**
+   * Assistant merge/update SUGGESTIONS: "New Friends" intake contacts that look like an EXISTING saved
+   * contact (same phone/email, same name, or a one-typo name) → { suggestions:[{ intakeId, intakeName,
+   * intakePhotoUri, matchId, matchName, matchPhotoUri, confidence, reason }] }. Read-only; never rejects.
+   */
+  listMergeSuggestions: () => ipcRenderer.invoke('list-merge-suggestions'),
+
+  /**
+   * Accept a merge suggestion — fold the intake contact into the existing one (the app's
+   * `mergePeopleWithUndo` keeps the stronger/existing row as survivor). input = { ids:[matchId,intakeId] }
+   * → { ok, survivorId } | { ok:false, error }. Never rejects.
+   */
+  mergePeople: (payload) => ipcRenderer.invoke('merge-people', payload),
 
   /**
    * Take back an AUTO-applied update: revert every field written under `signatures` to the value it had

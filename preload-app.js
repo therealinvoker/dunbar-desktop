@@ -121,6 +121,54 @@ globalThis.__dunbarMessages = {
       return Promise.resolve({ available: false, items: [], error: String(err) });
     }
   },
+  // Latest-message DIRECTION for a batch of people, so the Today unified inbox can order conversations
+  // by real Messages recency (not the phone-imported `lastContactAt`) and flag "they messaged last".
+  // `params`: { personIds: string[] }. Always resolves (never rejects); main gates it on Full Disk
+  // Access and scopes to the user's own contacts.
+  recentDirections(params) {
+    try {
+      return ipcRenderer.invoke('messages-recent-directions', params || {});
+    } catch (err) {
+      return Promise.resolve({ available: false, directions: [], unmatched: [], error: String(err) });
+    }
+  },
+  // Bring a tapped GROUP thread's native app (Messages / WhatsApp) to the foreground — we can't
+  // deep-link to a specific group, so this is the reliable "take me there" for a group row. Always
+  // resolves so the UI never has to guard.
+  openGroup(params) {
+    try {
+      return ipcRenderer.invoke('messages-open-group', params || {});
+    } catch (err) {
+      return Promise.resolve({ ok: false, error: String(err) });
+    }
+  },
+  // Reset THIS app's macOS Automation (Apple Events) permission for Messages (via `tccutil reset`), so
+  // the next background send re-triggers the native "…wants to control Messages" prompt. The app calls
+  // this from the pre-permission primer's "Continue" so a stuck DENY (macOS never re-prompts on its own)
+  // is recoverable in-app instead of a dead end. Always resolves (never rejects).
+  resetAutomationPermission() {
+    try {
+      return ipcRenderer.invoke('reset-automation-permission');
+    } catch (err) {
+      return Promise.resolve({ ok: false, error: String(err) });
+    }
+  },
+};
+
+// ── Unread badge bridge ─────────────────────────────────────────────────────────────────────────
+// The app (Today unified inbox) reports its unread-conversation count here; main paints the Dock
+// (⌘-Tab) badge via app.setBadgeCount and forwards the count to the host renderer so it can badge the
+// "Today" sidebar tab — mirroring Messages / WhatsApp. Fire-and-forget; a badge update must never
+// throw into the inbox. The app picks this up via `window.__dunbarBadge` (see desktop-shell.ts).
+globalThis.__dunbarBadge = {
+  setUnread(count) {
+    try {
+      const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+      ipcRenderer.send('dunbar-unread-count', n);
+    } catch (err) {
+      console.log('[dunbar] failed to send unread count:', String(err));
+    }
+  },
 };
 
 // ── Messages background-SEND bridge (Info Assistant + single-friend photo/video compose) ───────────
@@ -330,7 +378,8 @@ globalThis.__dunbarNotifyHost = function notifyHost(message) {
 // override window.open to catch OS-handled schemes and forward them to main (→ shell.openExternal),
 // which launches the real macOS app (Messages / dialer / Mail / Maps). A capture-phase click handler
 // covers any real <a href="sms:…"> anchors too. In-app http(s)/localhost navigation is untouched.
-const EXTERNAL_SCHEME_RE = /^(sms|imessage|whatsapp|tel|facetime|facetime-audio|mailto|maps|geo):/i;
+const EXTERNAL_SCHEME_RE =
+  /^(sms|imessage|whatsapp|tel|facetime|facetime-audio|mailto|maps|geo|x-apple\.systempreferences):/i;
 
 function handOffExternal(rawUrl, via) {
   const url = String(rawUrl || '').trim();

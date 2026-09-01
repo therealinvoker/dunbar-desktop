@@ -62,8 +62,71 @@ prune_logs
 echo "[dev-log] run log: $RUN_LOG" >&2
 echo "[dev-log] stable path: $STABLE_LOG -> $RUN_LOG (previous runs kept in $LOG_DIR)" >&2
 
-# `pipefail` (set above) makes the pipeline exit with npm's status, not tee's.
-{
-  echo "===== dunbar-desktop run started $(date -u +%Y-%m-%dT%H:%M:%SZ) ====="
-  npm start 2>&1
-} | tee -a "$RUN_LOG"
+APP="node_modules/electron/dist/Electron.app"
+
+# A dev instance that outlived its shell keeps the SINGLE-INSTANCE LOCK, and a new launch then quits
+# itself with "another Dunbar instance holds the single-instance lock". That failure is nearly silent —
+# the terminal looks like a normal boot — so a stale orphan can absorb a whole debugging session while
+# every "relaunch" quietly keeps testing the OLD build. Clear it before launching.
+#
+# Scoped to the DEV binary under node_modules on purpose: a packaged /Applications Dunbar.app is the
+# user's real app and is never in scope for a dev script to kill.
+if pgrep -f "$PWD/$APP/Contents/MacOS/Electron" >/dev/null 2>&1; then
+  echo "[dev-log] a previous dev instance is still running — quitting it so this launch isn't" >&2
+  echo "[dev-log] silently rejected by the single-instance lock." >&2
+  pkill -f "$PWD/$APP/Contents/MacOS/Electron" 2>/dev/null || true
+  sleep 2
+  pkill -9 -f "$PWD/$APP/Contents/MacOS/Electron" 2>/dev/null || true
+fi
+
+# ── Launch via LaunchServices (`open`), NOT as a child of npm ────────────────────────────────────
+#
+# WHY: `npm start` spawns electron as a subprocess of the terminal, which makes the TERMINAL the
+# "responsible process" for the launch. macOS attributes notification authorization to that responsible
+# process, so the app bundle itself is never authorized — and an unauthorized app's Dock badge is
+# dropped silently. `app.setBadgeCount()` returns success, the log shows the badge being set, and the
+# tile stays empty. That is exactly the symptom that survived every in-app badge fix: the bug was in
+# HOW dev launched, not in the badge code.
+#
+# `open` hands the launch to LaunchServices, so the app is its own responsible process with its own
+# bundle identity (see resign-dev-electron.sh, which gives dev "Dunbar (Dev)" / com.dunbar.desktop.dev)
+# and badges paint the same way they do for the packaged build.
+#
+# TRADE-OFF: the app is now DETACHED, so Ctrl-C here stops the log tail, not the app — quit it with
+# Cmd-Q like a normal app. That detachment is also a fix in its own right: a dev run no longer dies
+# when its shell closes.
+if [ ! -d "$APP" ]; then
+  echo "[dev-log] $APP missing — run npm install first." >&2
+  exit 1
+fi
+
+# The prestart chain (dev re-sign, theme codegen, `build:web`, native helper builds) used to run
+# implicitly because this script shelled out to `npm start`, and npm fires `prestart` around `start`.
+# Launching the bundle directly skips that hook entirely, so it has to be invoked by hand — otherwise a
+# dev run silently serves a STALE web bundle, which is the single easiest way to "fix" a bug and see no
+# change. Note npm fires `prestart:log`, not `prestart`, for `npm run start:log`, so this is the only
+# thing keeping the chain alive.
+echo "[dev-log] running prestart (re-sign, theme, build:web, native helpers)…" >&2
+npm run prestart 2>&1 | tee -a "$RUN_LOG"
+
+# `open` starts a clean environment, so anything the app should see has to be forwarded explicitly.
+# DUNBAR_* covers the dev toggles (DUNBAR_DEBUG, DUNBAR_NO_DOCK_ICON, …) without hardcoding a list.
+ENV_ARGS=()
+while IFS='=' read -r k v; do
+  [ -n "$k" ] && ENV_ARGS+=(--env "$k=$v")
+done < <(env | grep -E '^DUNBAR_[A-Z_]*=' || true)
+
+echo "===== dunbar-desktop run started $(date -u +%Y-%m-%dT%H:%M:%SZ) =====" >> "$RUN_LOG"
+if [ ${#ENV_ARGS[@]} -gt 0 ]; then
+  echo "[dev-log] forwarding env: ${ENV_ARGS[*]}" >&2
+fi
+
+# --stdout/--stderr keep the run log working across the detached launch.
+open -n -a "$PWD/$APP" --stdout "$RUN_LOG" --stderr "$RUN_LOG" "${ENV_ARGS[@]+"${ENV_ARGS[@]}"}" --args "$PWD"
+
+echo "[dev-log] launched detached via LaunchServices (badges need this; see comment above)." >&2
+echo "[dev-log] tailing $RUN_LOG — Ctrl-C stops the TAIL, the app keeps running (Cmd-Q to quit it)." >&2
+
+# Follow the log so the terminal still behaves like the old foreground launch. `--pid` is not used:
+# the app is detached and should outlive this tail.
+tail -f "$RUN_LOG"
