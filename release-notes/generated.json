@@ -1,242 +1,56 @@
 {
   "version": "1.5.1",
-  "date": "2026-08-31",
+  "date": "2026-09-01",
   "platforms": [
     "iphone",
     "desktop"
   ],
   "highlights": [
     {
-      "type": "fixed",
-      "text": "Exclude the \"You\" self profile from recommendations",
-      "platform": "iphone"
+      "type": "new",
+      "text": "Today is now your Inbox"
     },
     {
       "type": "new",
-      "text": "Move the add-email affordance inline with the Email label",
-      "platform": "iphone"
+      "text": "Your Inbox brings Messages and WhatsApp together in one place, newest first — with photos, GIFs, and videos shown right in the conversation",
+      "platform": "desktop"
     },
     {
       "type": "new",
-      "text": "Resolve the detail-drawer text glyph by clear precedence",
-      "platform": "iphone"
+      "text": "Group chats now surface in your Inbox and open in Messages or WhatsApp in a tap",
+      "platform": "desktop"
     },
     {
       "type": "new",
-      "text": "Pre-permission soft-ask before the Contacts prompt",
-      "platform": "iphone"
+      "text": "React to any message with an emoji, right from the conversation",
+      "platform": "desktop"
     },
     {
       "type": "new",
-      "text": "Tag every event with the running JS bundle identity",
-      "platform": "iphone"
+      "text": "A new + button on the composer for a conversation starter, an invite, or a photo",
+      "platform": "desktop"
     },
     {
       "type": "new",
-      "text": "Measure the + Friend tap and the contact-picker open",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Make the location stamp honest, and offer it where it makes sense",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Seed the location decline, so a new phone defends itself",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "The location row is a chevron, not a switch",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Make \"Not now\" true, and stop the onboarding note overclaiming",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "A way back into the add-a-contact location stamp",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "A location decision is per-device, not synced user data",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Make the location copy true to what the code does",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Stop the ASCII name fold emptying (or truncating) a non-Latin key"
-    },
-    {
-      "type": "fixed",
-      "text": "Refuse to validate an OTA against a prebuild for another runtime",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Close two blind spots in the native-module safety pattern",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Stop a tags-only pass dropping the tags as an empty delta",
-      "platform": "iphone"
+      "text": "Below \"You're all caught up,\" your Inbox keeps going — older conversations with a few friends worth reconnecting with mixed in, loading more as you scroll",
+      "platform": "desktop"
     },
     {
       "type": "improved",
-      "text": "Stop two full-DB pushes where one carries the change",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Stop the ASCII edge trim from eating the accented end of a name",
-      "platform": "iphone"
+      "text": "Pin, mark as read or unread, or archive a conversation from a right-click menu — and filter your Inbox by All, Unread, Pinned, or Archived",
+      "platform": "desktop"
     },
     {
       "type": "improved",
-      "text": "Push the DB in 768KB slices so a 20MB sync stops costing 315 bridge round trips",
-      "platform": "iphone"
-    },
-    {
-      "type": "improved",
-      "text": "Stop a settings cursor write we made ourselves rescanning 8.3k people",
-      "platform": "iphone"
+      "text": "Phone and Mac sync is faster and more reliable: it skips the work when there's nothing new, and moves a large database in slices instead of thousands of round trips"
     },
     {
       "type": "fixed",
-      "text": "Open the map on the red pin instead of racing the native camera init",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Stop the scrubber unpairing Android frames from their debug images",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Make crash reports symbolicate by injecting debug IDs",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Pin expo-store-review to 56.0.3 and correct now-stale docs",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "1.5.0 native build — one analytics pipeline, Sentry armed, store-review sheet",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Ask for an App Store review over OTA, without expo-store-review",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Abort a publish whose bundle needs a native module the binary lacks",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Restore the rhythm editor alone, without the review ask",
-      "platform": "iphone"
-    },
-    {
-      "type": "improved",
-      "text": "Gate the duplicate scan on an unchanged people read set",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Unicode-safe name redaction (accented/non-Latin names)"
-    },
-    {
-      "type": "new",
-      "text": "PostHog Phase 0 — consent gate, screen views, activation funnel",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Open the rhythm editor from a sliders button in the header",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Ask after a completed pairing instead of after a desktop sync",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Switch on the day-one guard and refuse an ask after a slow sync",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Drop the button's arrow, hide the carousel scrollbar, track the deck",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Ask for an App Store review at three earned moments",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Lift \"Change notifications\" out of the card into persistent chrome",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Move the rhythm editor entry to a bottom-left primary button",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Open the full reach-out rhythm editor from the up-to-date card",
-      "platform": "iphone"
-    },
-    {
-      "type": "new",
-      "text": "Open Rhythm Nudge from the up-to-date card",
-      "platform": "iphone"
-    },
-    {
-      "type": "fixed",
-      "text": "Mirror the location decline as device-local, and make the mirror guard real",
-      "platform": "desktop"
-    },
-    {
-      "type": "new",
-      "text": "Warn when a dirty tree makes the pre-push verdict about the disk",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "Stop the app view being reported as the phone losing its bundle",
-      "platform": "desktop"
-    },
-    {
-      "type": "new",
-      "text": "Phase timing for the phone push, so a slow sync says WHERE",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "Warm the snapshot digest cache before the sync server binds",
-      "platform": "desktop"
+      "text": "Names with accents or non-Latin characters no longer get truncated or dropped"
     }
   ],
   "url": "https://thedunbar.app/releases#1.5.1",
-  "notesText": "New\n• Move the add-email affordance inline with the Email label\n• Resolve the detail-drawer text glyph by clear precedence\n• Pre-permission soft-ask before the Contacts prompt\n• Tag every event with the running JS bundle identity\n• Measure the + Friend tap and the contact-picker open\n• Make the location stamp honest, and offer it where it makes sense\n\n…and more. See what's new at https://thedunbar.app/releases#1.5.1",
-  "source": "auto",
-  "generatedAt": "2026-08-31T22:40:07.331Z"
+  "notesText": "New\n• Today is now your Inbox\n• Your Inbox brings Messages and WhatsApp together in one place, newest first — with photos, GIFs, and videos shown right in the conversation\n• Group chats now surface in your Inbox and open in Messages or WhatsApp in a tap\n• React to any message with an emoji, right from the conversation\n• A new + button on the composer for a conversation starter, an invite, or a photo\n• Below \"You're all caught up,\" your Inbox keeps going — older conversations with a few friends worth reconnecting with mixed in, loading more as you scroll\n\n…and more. See what's new at https://thedunbar.app/releases#1.5.1",
+  "source": "curated",
+  "generatedAt": "2026-09-01T18:35:42.036Z"
 }
