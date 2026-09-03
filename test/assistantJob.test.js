@@ -15,6 +15,15 @@ const path = require('node:path');
 const job = require('../lib/assistantJob');
 const { rejectionSignature, findingRejectionSignature } = require('../lib/assistantRejections');
 
+// This suite is hermetic BY CONTRACT (see header): synthetic candidates + injected fakes, no real
+// sources. The one seam it never injected is Apple Mail — `createAssistantJob`'s `scanMail` default
+// reads ~/Library/Mail, and none of the job constructions below override it. On a machine with a real
+// mailbox that is a ~12s-per-run disk read — which, summed across the file's jobs (several using
+// scope:'all'), blows the 15s test-file timeout and shows up as `cancelled`. Neutralize the miner
+// once here so every job stays hermetic and fast regardless of the machine. iMessage/WhatsApp are
+// still injected per-test as before.
+require('../lib/mailCandidates').scanCandidates = () => [];
+
 // ── synthetic fixtures ────────────────────────────────────────────────────────────────────────────
 
 // iMessage: "my wife Sarah's birthday is March 3" → a family fact (Sarah/wife/March 3) + a birthday

@@ -23,6 +23,14 @@ const path = require('node:path');
 const job = require('../lib/assistantJob');
 const { startRefusalMessage } = require('../renderer/assistantReview');
 
+// Hermetic like assistantJob.test.js: the jobs here inject iMessage/WhatsApp but not Apple Mail, so
+// `createAssistantJob`'s `scanMail` default would read the real ~/Library/Mail. That both slows the
+// run and — decisively for this file — returns live candidates, so the "unreadable chat.db → refusal"
+// test (which needs an EMPTY candidate set to hit the primary-source-failure guard) instead sees a
+// non-empty scan, the run gets underway, and it ACKs ok:true. Neutralize the miner so the guard is
+// exercised deterministically on any machine.
+require('../lib/mailCandidates').scanCandidates = () => [];
+
 const RENDERER = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
 const PRELOAD = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
 const MAIN = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
