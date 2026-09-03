@@ -1,50 +1,33 @@
 {
-  "version": "1.5.2",
+  "version": "1.5.3",
   "date": "2026-09-02",
   "platforms": [
-    "iphone",
     "desktop"
   ],
   "highlights": [
     {
       "type": "new",
-      "text": "Undo a recent change: Settings ▸ History now keeps your latest merges, deletes, and circle moves — reverse any of them in a tap"
+      "text": "Use your own OpenAI or Claude API key with the Assistant — Dunbar finds keys already on your Mac and lets you pick a specific cloud model",
+      "platform": "desktop"
     },
     {
       "type": "new",
-      "text": "Message an entire circle from the composer in one tap"
-    },
-    {
-      "type": "new",
-      "text": "Let the Assistant break the ice: opt in from New Friends and Dunbar can quietly text a brand-new friend for the details worth keeping — and it now sends on WhatsApp when that's where you've been talking",
+      "text": "A one-time heads-up now appears when you choose a cloud model, so it's always clear when message text would leave your Mac",
       "platform": "desktop"
     },
     {
       "type": "improved",
-      "text": "Edit or remove an extra phone number, and remove a photo, right from a contact"
-    },
-    {
-      "type": "improved",
-      "text": "Starting a message with someone opens your conversation with them in the Inbox"
-    },
-    {
-      "type": "improved",
-      "text": "Your Inbox shows recent conversations the moment it opens, then fills in the rest — no more waiting on the first load",
+      "text": "Cleaner Assistant setup: Provider and Model sit side by side, with review and history-range settings below",
       "platform": "desktop"
     },
     {
-      "type": "fixed",
-      "text": "Automatic intros only ever go to brand-new friends you add — never your existing contacts, businesses, or a number Dunbar just noticed",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "The Inbox count in the sidebar now matches your Unread conversations exactly",
+      "type": "improved",
+      "text": "\"All messages\" now scans your full iMessage and WhatsApp history — the old per-source limit that quietly capped the scan is gone",
       "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.5.2",
-  "notesText": "New\n• Undo a recent change: Settings ▸ History now keeps your latest merges, deletes, and circle moves — reverse any of them in a tap\n• Message an entire circle from the composer in one tap\n• Let the Assistant break the ice: opt in from New Friends and Dunbar can quietly text a brand-new friend for the details worth keeping — and it now sends on WhatsApp when that's where you've been talking\n\nImproved\n• Edit or remove an extra phone number, and remove a photo, right from a contact\n• Starting a message with someone opens your conversation with them in the Inbox\n• Your Inbox shows recent conversations the moment it opens, then fills in the rest — no more waiting on the first load\n\n…and more. See what's new at https://thedunbar.app/releases#1.5.2",
+  "url": "https://thedunbar.app/releases#1.5.3",
+  "notesText": "New\n• Use your own OpenAI or Claude API key with the Assistant — Dunbar finds keys already on your Mac and lets you pick a specific cloud model\n• A one-time heads-up now appears when you choose a cloud model, so it's always clear when message text would leave your Mac\n\nImproved\n• Cleaner Assistant setup: Provider and Model sit side by side, with review and history-range settings below\n• \"All messages\" now scans your full iMessage and WhatsApp history — the old per-source limit that quietly capped the scan is gone",
   "source": "curated",
-  "generatedAt": "2026-09-03T01:43:02.264Z"
+  "generatedAt": "2026-09-03T03:45:36.303Z"
 }
