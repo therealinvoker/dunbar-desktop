@@ -4,6 +4,17 @@ This produces a **signed, notarized, Gatekeeper-clean** `Dunbar.dmg` (and `.zip`
 `electron-builder`. All credentials are read at **build time** from your environment / login
 keychain — nothing secret is committed.
 
+> **Where the creds already live on Ryan's build machine.** The notarization creds are stored in
+> the git-ignored **`dunbar-desktop/.env.notary`** (Method A: `APPLE_ID` +
+> `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID`, team `9X293F5QVH`). Source it before building:
+> `set -a; . ./.env.notary; set +a`. The signing cert (`Developer ID Application: Ryan Holmes
+> (9X293F5QVH)`) is in the login keychain — but a **second** Developer ID cert (Hootsuite) is also
+> present, so electron-builder's auto-detect is ambiguous: pin the right one with
+> `export CSC_NAME="Ryan Holmes (9X293F5QVH)"` (bare name, no `Developer ID Application:` prefix).
+> This must match the installed app's team or Squirrel auto-update rejects the download.
+> (`.env.notary` is auto-loaded at **runtime** by `main.js` via `loadLocalEnv`, but the **build**
+> reads `process.env` directly, so it must be sourced into the build shell.)
+
 The build config lives in [`electron-builder.cjs`](../electron-builder.cjs) (not in `package.json`).
 It enables the **hardened runtime**, applies the entitlements under [`build/`](../build), leaves the
 signing identity on auto-detect, and enables notarization **only** when credentials are present
@@ -109,10 +120,14 @@ npm run rebuild
 # 2. Produce the embedded web UI that gets bundled via extraResources.
 (cd ../dunbar-app && npx expo export --platform web)
 
-# 3. Set your notarization creds (method A shown; or use method B).
-export APPLE_ID="you@example.com"
-export APPLE_APP_SPECIFIC_PASSWORD="abcd-efgh-ijkl-mnop"
-export APPLE_TEAM_ID="XXXXXXXXXX"
+# 3. Set your notarization creds. On Ryan's machine they're already in .env.notary — just source it
+#    and pin the signing identity (two Developer ID certs are in the keychain):
+set -a; . ./.env.notary; set +a
+export CSC_NAME="Ryan Holmes (9X293F5QVH)"
+#    (or set them by hand — method A shown; or use method B)
+#    export APPLE_ID="you@example.com"
+#    export APPLE_APP_SPECIFIC_PASSWORD="abcd-efgh-ijkl-mnop"
+#    export APPLE_TEAM_ID="9X293F5QVH"
 
 # 4. Sign + notarize + staple + package. `predist:mac` first rebuilds the native fm-extractor helper
 #    (swift build -c release) so a fresh, source-matching binary is embedded + signed.
@@ -152,6 +167,29 @@ codesign -dv --verbose=4 "dist/mac-arm64/Dunbar.app/Contents/Resources/fm-helper
 # expected: Authority=Developer ID Application: … and flags=…(runtime) on the helper too
 codesign --verify --strict --verbose=2 "dist/mac-arm64/Dunbar.app/Contents/Resources/fm-helper/fm-extractor"
 ```
+
+## Publish to the auto-update feed (the manual R2 upload)
+
+`dist:mac` does **not** publish (no `--publish`). To make `electron-updater` see the new version you
+must hand-upload **four** files from `dist/` to the R2 bucket `dunbar-downloads` (served at
+`https://thedunbar.app/downloads/`, `Cache-Control: no-cache`). Uploading only the DMG is the #1
+reason "the app won't update" — the updater reads `latest-mac.yml` + the `-mac.zip`, not the DMG.
+
+```sh
+cd dunbar-desktop/dist
+V=1.5.1   # match package.json / app.json
+
+# 1) update feed (what electron-updater fetches): yml + zip + blockmap — keep these exact names
+npx wrangler r2 object put dunbar-downloads/latest-mac.yml            --file latest-mac.yml            --remote --content-type text/yaml
+npx wrangler r2 object put "dunbar-downloads/Dunbar-$V-arm64-mac.zip" --file "Dunbar-$V-arm64-mac.zip" --remote --content-type application/zip
+npx wrangler r2 object put "dunbar-downloads/Dunbar-$V-arm64-mac.zip.blockmap" --file "Dunbar-$V-arm64-mac.zip.blockmap" --remote --content-type application/octet-stream
+
+# 2) fresh-install download for the website — MUST be renamed to Dunbar.dmg
+npx wrangler r2 object put dunbar-downloads/Dunbar.dmg --file "Dunbar-$V-arm64.dmg" --remote --content-type application/x-apple-diskimage
+```
+
+Verify the feed advanced: `curl -s https://thedunbar.app/downloads/latest-mac.yml` should show the
+new `version:`. The running app checks on launch, on window-focus (debounced 1h), and every 6h.
 
 ## Dev / unsigned builds (no creds needed)
 

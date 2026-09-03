@@ -2529,8 +2529,8 @@ const ASSISTANT_SETTING_KEYS = {
 /**
  * Automatic "Assistant Request" for newly-added contacts. Kept OUT of ASSISTANT_SETTING_KEYS above
  * because those are `<select>`s driven by a shared loop with a "default value" string; this is a
- * boolean whose UNSET state means ON, which needs its own load/persist. Mirrors main.js
- * (lib/autoInfoRequest.js AUTO_REQUEST_ENABLED_KEY) — only the literal 'false' is off.
+ * boolean whose UNSET state means OFF (strictly opt-in), which needs its own load/persist. Mirrors
+ * main.js (lib/autoInfoRequest.js AUTO_REQUEST_ENABLED_KEY) — only the literal 'true' is on.
  */
 const ASSISTANT_AUTO_REQUEST_KEY = 'assistant_auto_request_enabled';
 const ASSISTANT_SETTING_DEFAULTS = {
@@ -2817,12 +2817,12 @@ async function initAssistantSelectors() {
     });
   }
 
-  // Automatic Assistant Requests — ON unless explicitly turned off (only 'false' is off, so a user who
-  // never touched this gets the default and a user who opted out keeps their choice even once a model
+  // Automatic Assistant Requests — strictly OPT-IN: OFF unless explicitly turned on (only 'true' is
+  // on, so a user who never touched this gets OFF, and an explicit opt-in sticks even once a model
   // becomes available). The tick is what the user WANTS; whether it can act also depends on a model
   // being available, which updateAssistantAutoRequestUi reflects.
   if (els.assistantAutoRequest) {
-    els.assistantAutoRequest.checked = stored[ASSISTANT_AUTO_REQUEST_KEY] !== 'false';
+    els.assistantAutoRequest.checked = stored[ASSISTANT_AUTO_REQUEST_KEY] === 'true';
     els.assistantAutoRequest.addEventListener('change', () => {
       window.dunbar
         .assistantSetSettings({

@@ -127,6 +127,7 @@ const MAIL_ENABLED_SETTING = 'assistant_mail_enabled';
 const MAIL_TOUCHPOINTS_ENABLED_SETTING = 'mail_touchpoints_enabled';
 const messages = require('./lib/messages');
 const messagesSend = require('./lib/messagesSend');
+const whatsappSend = require('./lib/whatsappSend');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
 const dbServe = require('./lib/dbServe');
@@ -148,6 +149,7 @@ const vcardSweep = require('./lib/vcardSweep');
 const infoHandledSignature = require('./lib/infoHandledSignature');
 const { filterProposalsForReview } = require('./lib/infoProposalFilter');
 const autoInfoRequest = require('./lib/autoInfoRequest');
+const inboxUnread = require('./lib/inboxUnread');
 const infoAckMessage = require('./lib/infoAckMessage');
 const autoRequestScheduler = require('./lib/autoRequestScheduler');
 const autoApplyInfoAnswers = require('./lib/autoApplyInfoAnswers');
@@ -1931,6 +1933,57 @@ function ensureBadgePermission() {
   }
 }
 
+/**
+ * When automatic Assistant requests are ON but this Mac hasn't granted Accessibility, the Assistant
+ * can't complete a WhatsApp send (it presses Return via System Events), so a WhatsApp-only friend's
+ * request is HELD rather than delivered (see lib/whatsappSend.js — we deliberately don't cross to
+ * iMessage). This runs on every launch to nudge the user to grant it, and — per the product decision —
+ * keeps nudging each load until they either grant Accessibility OR turn agent requests off (the two
+ * conditions below). Best-effort + never throws: a missing/denied notification just means no nudge this
+ * launch, exactly like the Dock-badge ask.
+ */
+function maybeNagWhatsappAccessibility() {
+  if (process.platform !== 'darwin') return;
+  try {
+    // Only while the feature that needs it is ON — turning agent requests off is one of the two exits.
+    const pref = appdb.getSetting(autoInfoRequest.AUTO_REQUEST_ENABLED_KEY);
+    if (!autoInfoRequest.isAutoRequestPreferenceOn(pref)) return;
+    // Already trusted → nothing to ask; the grant is the other exit.
+    if (isAccessibilityTrusted()) return;
+    const { Notification, systemPreferences, shell } = require('electron');
+    if (!Notification || !Notification.isSupported || !Notification.isSupported()) return;
+    const n = new Notification({
+      title: 'Let Dunbar reply on WhatsApp',
+      body:
+        'Your Assistant needs Accessibility access to send automatic requests on WhatsApp. ' +
+        'Click to grant it in System Settings.',
+      silent: true,
+    });
+    n.on('click', () => {
+      // Adding Dunbar to the Accessibility list ALSO surfaces the macOS prompt (prompt:true), and we
+      // open the pane so the switch is one click away. Both best-effort.
+      try {
+        if (systemPreferences && typeof systemPreferences.isTrustedAccessibilityClient === 'function') {
+          systemPreferences.isTrustedAccessibilityClient(true);
+        }
+      } catch {
+        /* ignore — the pane below still gets them there */
+      }
+      try {
+        shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+      } catch {
+        /* ignore */
+      }
+    });
+    n.show();
+    console.log(
+      '[auto-request] WhatsApp auto-send needs Accessibility (agent requests on, not yet trusted) → nudged',
+    );
+  } catch (err) {
+    console.log('[auto-request] accessibility nudge failed:', String(err));
+  }
+}
+
 /** Paint the Dock tile with the combined count (two ways — see note). */
 function paintDockBadge() {
   const n = todayUnreadCount + assistantBadgeCount;
@@ -1995,6 +2048,25 @@ ipcMain.on('assistant-badge-count', (_event, count) => {
   paintDockBadge();
 });
 
+// Synced-settings keys for the app's LOCAL inbox overlays (TodayStream.tsx). They hold intents the
+// message stores can't (local read / mark-unread / archive), each a `conversationId → lastMessageAt`
+// JSON map. The badge reads them so it counts the same unread set the inbox's "Unread" filter does.
+const INBOX_READS_KEY = 'today_group_reads_v1';
+const INBOX_MANUAL_UNREAD_KEY = 'today_manual_unread_v1';
+const INBOX_ARCHIVED_KEY = 'today_hidden_convos_v1';
+
+/** Read one inbox overlay map from settings as a plain object; never throws (a bad/absent row ⇒ {}). */
+function readInboxOverlay(key) {
+  try {
+    const raw = appdb.getSetting(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Recompute the unread count straight from chat.db (+ WhatsApp) via the SAME reader the Today inbox
  * uses, so the badge matches the inbox: a genuinely UNREAD inbound 1:1 message (`is_read = 0`), whether
@@ -2036,8 +2108,28 @@ function refreshUnreadBadge(reason = 'poll') {
     const cutoff = Date.now() - UNREAD_BADGE_WINDOW_MS;
     const inWindow = (r) => Number(r.lastMessageAt) >= cutoff;
     const nameById = new Map(contacts.map((c) => [c.personId, c.name]));
-    const unread = directions.filter((d) => d && d.unread === true && inWindow(d));
-    const unreadUnsaved = unmatched.filter((t) => t && t.unread === true && inWindow(t));
+    // Apply the SAME local inbox overlays the app's "Unread" filter uses. Read/mark-unread/archive
+    // live in synced settings (chat.db can't store them), so counting raw `is_read = 0` here drifts
+    // from the inbox — most visibly "Inbox 1" while the Unread tab shows 0 after the user opened the
+    // thread in-app. Mirroring the overlays keeps this badge equal to what the inbox displays.
+    const reads = readInboxOverlay(INBOX_READS_KEY);
+    const manualUnread = readInboxOverlay(INBOX_MANUAL_UNREAD_KEY);
+    const archived = readInboxOverlay(INBOX_ARCHIVED_KEY);
+    const overlays = { reads, manualUnread };
+    const unread = directions.filter(
+      (d) =>
+        d &&
+        d.personId != null &&
+        inWindow(d) &&
+        !inboxUnread.isRowArchived(archived, String(d.personId), Number(d.lastMessageAt)) &&
+        inboxUnread.rowUnread(d.unread, String(d.personId), Number(d.lastMessageAt), overlays),
+    );
+    const unreadUnsaved = unmatched.filter((t) => {
+      if (!t || t.handle == null || !inWindow(t)) return false;
+      const key = inboxUnread.unsavedKeyFor(t.handle);
+      const at = Number(t.lastMessageAt);
+      return !inboxUnread.isRowArchived(archived, key, at) && inboxUnread.rowUnread(t.unread, key, at, overlays);
+    });
     const n = unread.length + unreadUnsaved.length;
     // `todayUnreadCount` still holds the PREVIOUS value here (paintUnreadBadge below is what updates
     // it), so this compares against the last count — not the combined Dock total.
@@ -2444,6 +2536,15 @@ app.whenReady().then(async () => {
     }
   } catch (err) {
     console.warn(`[dunbar] unread badge init failed: ${describeError(err)}`);
+  }
+
+  // Nudge for the Accessibility grant WhatsApp auto-send needs, but only while automatic Assistant
+  // requests are ON and it isn't granted yet — repeats each launch until one of those changes. Runs
+  // after ensureBadgePermission so the notification-permission ask has already happened this session.
+  try {
+    maybeNagWhatsappAccessibility();
+  } catch (err) {
+    console.warn(`[auto-request] accessibility nudge init failed: ${describeError(err)}`);
   }
 
   // Serve-at-boot: bring up the ALWAYS-ON reusable sync server (+ its mDNS advert, wired inside
@@ -2898,8 +2999,8 @@ let autoAssistantScheduler = null;
 
 /**
  * Resolve whether the AUTOMATED outbound paths (the automatic info request AND its closing
- * acknowledgement) are active right now: the user's preference (default ON) AND an available
- * on-device model.
+ * acknowledgement) are active right now: the user's preference (default OFF, strictly opt-in) AND an
+ * available on-device model.
  *
  * The `llm` term is read from the SAME provider probe `app-capabilities` uses, so there is exactly one
  * notion of "a model is enabled" in the product. Both features share this one gate on purpose: a user
@@ -3484,6 +3585,16 @@ async function requestAutoInfoForNewContacts() {
   try {
     const gate = await resolveAutoOutboundActive();
     if (!gate.active) {
+      // While the feature is OFF, forget any activation watermark so that when the user opts IN it
+      // re-mints at THAT moment. A watermark minted during the old default-ON era would otherwise
+      // make everyone added since then eligible the instant the switch is flipped — the exact
+      // "enable stampede" the opt-in model exists to prevent (and a broken promise vs. the New
+      // Friends card's "only new people you add from now on"). Clearing while off is safe: off sends
+      // nothing, and resolveWatermark treats the empty value as "mint fresh" on the next active pass.
+      if (gate.reason === 'user-off' && appdb.getSetting(autoInfoRequest.AUTO_REQUEST_WATERMARK_KEY)) {
+        appdb.setSetting(autoInfoRequest.AUTO_REQUEST_WATERMARK_KEY, '');
+        dlog('[auto-request] feature off → cleared activation watermark; it re-mints on opt-in');
+      }
       dlog(`[auto-request] inactive (${gate.reason}) → nothing to do`);
       return { sent: 0, reason: gate.reason || 'inactive' };
     }
@@ -3511,6 +3622,9 @@ async function requestAutoInfoForNewContacts() {
       now,
       alreadyRequested: appdb.listAutoOutboxRefs('request'),
       sentInLastDay: appdb.countAutoOutboxSince('request', now - autoInfoRequest.DAY_MS),
+      // Scope to the New Friends intake circle only — never auto-text established `network`
+      // contacts (or business/bot handles a Messages scan surfaced there).
+      intakeCircleKey: autoInfoRequest.INTAKE_CIRCLE_KEY,
     });
 
     // NON-PII: reason CODES and counts only, never names or handles.
@@ -4932,6 +5046,40 @@ ipcMain.handle('messages-send', async (_event, params = {}) => {
     return { ok: false, code: 'failed', error: err && err.message ? err.message : String(err) };
   } finally {
     if (tempPath) messagesSend.cleanupTempAttachment(tempPath);
+  }
+});
+
+// Whether THIS app currently holds macOS Accessibility (assistive) access — the grant a System Events
+// keystroke needs. `isTrustedAccessibilityClient(false)` NEVER prompts (we drive the prompt separately
+// from the startup nag), so this is a safe read to gate the WhatsApp Return keystroke. Non-macOS /
+// older Electron → treat as trusted so we don't wrongly hold on a platform without the concept.
+function isAccessibilityTrusted() {
+  try {
+    if (process.platform !== 'darwin') return true;
+    const { systemPreferences } = require('electron');
+    if (!systemPreferences || typeof systemPreferences.isTrustedAccessibilityClient !== 'function') {
+      return true;
+    }
+    return systemPreferences.isTrustedAccessibilityClient(false) === true;
+  } catch {
+    return true;
+  }
+}
+
+// WhatsApp aggressive-prefill auto-SEND for the AUTOMATIC "Request updated information" flow (the
+// __dunbarWhatsappSend preload bridge). WhatsApp has no send API, so this opens `whatsapp://send?…`
+// (prefilling the composer) and presses Return via System Events — which needs macOS ACCESSIBILITY.
+// We FAIL FAST when that grant is missing (return prefilled-only WITHOUT opening WhatsApp) so a
+// background retry never pops WhatsApp with an unsent draft; the app then HOLDS the request rather than
+// crossing to iMessage, and the startup Accessibility prompt gets the grant. Always resolves (never
+// throws) with the structured whatsappSend result. See lib/whatsappSend.js.
+ipcMain.handle('whatsapp-send', async (_event, params = {}) => {
+  const phone = typeof params.phone === 'string' ? params.phone : '';
+  const body = typeof params.body === 'string' ? params.body : '';
+  try {
+    return await whatsappSend.sendWhatsapp({ phone, body }, { isTrusted: isAccessibilityTrusted });
+  } catch (err) {
+    return { ok: false, status: 'failed', code: 'failed', error: err && err.message ? err.message : String(err) };
   }
 });
 

@@ -198,6 +198,26 @@ globalThis.__dunbarMessagesSend = function messagesSend(params) {
 // so the app keeps the attach control hidden rather than faking a capability that would drop the file.
 globalThis.__dunbarMessagesCanAttach = true;
 
+// ── WhatsApp aggressive-prefill auto-SEND bridge (automatic info request) ──────────────────────────
+// The WhatsApp sibling of __dunbarMessagesSend, used by the AUTOMATIC "Request updated information"
+// flow so a WhatsApp-only friend is asked on WhatsApp, not iMessage. WhatsApp has no send API, so main
+// opens `whatsapp://send?phone=…&text=…` (prefilling the composer) and presses Return via System
+// Events — which needs macOS ACCESSIBILITY. When that grant is missing main FAILS FAST (returns
+// prefilled-only WITHOUT opening WhatsApp) so a background retry never pops WhatsApp with an unsent
+// draft; the app HOLDS the request and the startup Accessibility prompt gets the grant. Async (invoke,
+// never sendSync) so the open + delay + keystroke can't block the sql.js channel. Always resolves with
+// { ok:true, status:'sent' } | { ok:true, status:'prefilled-only', needsAccessibilityPermission } |
+// { ok:false, status:'failed', code, error }. Absent off-desktop, so the app-side `sendWhatsappAuto`
+// degrades to { ok:false, status:'unsupported' } and its caller holds.
+globalThis.__dunbarWhatsappSend = function whatsappSend(params) {
+  const { phone, body } = params || {};
+  try {
+    return ipcRenderer.invoke('whatsapp-send', { phone, body });
+  } catch (err) {
+    return Promise.resolve({ ok: false, status: 'failed', code: 'failed', error: String(err) });
+  }
+};
+
 // ── Shared-circle relay fetch bridge ─────────────────────────────────────────────────────────────
 // The app's shared-circle relay client (dunbar-app/src/lib/shared-circles/relay-client.ts) makes
 // HTTPS calls to the relay (thedunbar.app) to create circles + mint invites. Inside this <webview>

@@ -2,11 +2,11 @@
 
 // Unit tests for lib/autoInfoRequest.js — the safety envelope around the AUTOMATIC "Assistant Request".
 //
-// This feature is ON BY DEFAULT and sends messages to real people, so these tests are mostly about
-// what must NOT happen. The headline case is the UPGRADE STAMPEDE: a user upgrades with a model
-// already enabled, gets the feature on without asking, and must not have their existing address book
-// texted. Each of the four brakes (watermark / settle / burst / rate cap) is asserted to stop that on
-// its own, because relying on them collectively is how one gets quietly removed later.
+// This feature is strictly OPT-IN (OFF by default) and sends messages to real people, so these tests
+// are mostly about what must NOT happen. The headline case is the ENABLE STAMPEDE: a user with a
+// large address book flips the feature on, and must not have their existing contacts texted. Each of
+// the four brakes (watermark / settle / burst / rate cap) is asserted to stop that on its own,
+// because relying on them collectively is how one gets quietly removed later.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -43,26 +43,32 @@ function person(over = {}) {
 
 // ── The on/off gate ──────────────────────────────────────────────────────────────────────────────
 
-test('preference DEFAULTS ON when the setting has never been written', () => {
-  // An upgrading user has no row at all; that must read as ON (the requirement), not off.
-  assert.strictEqual(isAutoRequestPreferenceOn(undefined), true);
-  assert.strictEqual(isAutoRequestPreferenceOn(null), true);
-  assert.strictEqual(isAutoRequestPreferenceOn(''), true);
+test('preference DEFAULTS OFF when the setting has never been written (strictly opt-in)', () => {
+  // The feature sends real messages, so an untouched user must read as OFF — never texts anyone.
+  assert.strictEqual(isAutoRequestPreferenceOn(undefined), false);
+  assert.strictEqual(isAutoRequestPreferenceOn(null), false);
+  assert.strictEqual(isAutoRequestPreferenceOn(''), false);
+});
+
+test('only the literal string "true" is on, so opting in is unambiguous', () => {
   assert.strictEqual(isAutoRequestPreferenceOn('true'), true);
-});
-
-test('only the literal string "false" is off, so an explicit opt-out is unambiguous', () => {
+  // Near-misses must NOT be read as on — an on state has exactly one representation.
   assert.strictEqual(isAutoRequestPreferenceOn('false'), false);
-  // Near-misses must NOT be read as off — an off state has exactly one representation.
-  assert.strictEqual(isAutoRequestPreferenceOn('False'), true);
-  assert.strictEqual(isAutoRequestPreferenceOn('0'), true);
+  assert.strictEqual(isAutoRequestPreferenceOn('True'), false);
+  assert.strictEqual(isAutoRequestPreferenceOn('1'), false);
+  assert.strictEqual(isAutoRequestPreferenceOn('0'), false);
 });
 
-test('active requires BOTH the preference and an available model', () => {
-  assert.deepStrictEqual(resolveAutoRequestActive({ pref: null, llm: true }), { active: true, reason: null });
-  assert.deepStrictEqual(resolveAutoRequestActive({ pref: null, llm: false }), {
+test('active requires BOTH the preference (explicitly on) and an available model', () => {
+  assert.deepStrictEqual(resolveAutoRequestActive({ pref: 'true', llm: true }), { active: true, reason: null });
+  assert.deepStrictEqual(resolveAutoRequestActive({ pref: 'true', llm: false }), {
     active: false,
     reason: 'no-model',
+  });
+  // Unset preference is now OFF regardless of model availability.
+  assert.deepStrictEqual(resolveAutoRequestActive({ pref: null, llm: true }), {
+    active: false,
+    reason: 'user-off',
   });
 });
 
@@ -87,6 +93,12 @@ test('watermark: minted at `now` on first activation, then never moved', () => {
   // A later pass must adopt the STORED value — re-minting would re-open the back catalogue behind it.
   const later = resolveWatermark({ stored: String(NOW), now: NOW + 30 * DAY_MS });
   assert.deepStrictEqual(later, { watermarkMs: NOW, established: false });
+
+  // A CLEARED watermark ('' — what main.js writes while the feature is off, so opt-in re-mints) reads
+  // as "mint fresh". This is what keeps the opt-in promise: turning the switch on starts the eligible
+  // window at that moment, not at some watermark left over from the old default-ON era.
+  assert.deepStrictEqual(resolveWatermark({ stored: '', now: NOW }), { watermarkMs: NOW, established: true });
+  assert.deepStrictEqual(resolveWatermark({ stored: null, now: NOW }), { watermarkMs: NOW, established: true });
 });
 
 test('UPGRADE STAMPEDE: a whole existing address book is ineligible at activation', () => {
@@ -123,6 +135,40 @@ test('someone who arrives AFTER the watermark and settles does become eligible',
   });
   assert.deepStrictEqual(targets.map((t) => t.personId), ['new-1']);
   assert.strictEqual(targets[0].handle, '+16045550100', 'phone is the outbound handle');
+});
+
+// ── Brake 0: the intake ("New Friends") circle ────────────────────────────────────────────────────
+
+test('with intakeCircleKey set, only New-Friends-circle contacts are auto-requested', () => {
+  // The real desktop bug: a Messages scan drops new handles (a business, a bot like "Meta AI", an
+  // unknown number) into the established `network` circle. They arrive post-watermark and settle, so
+  // without this brake they'd be auto-texted. Scoping to the intake circle excludes them entirely.
+  const base = { watermarkMs: NOW - 10 * DAY_MS, now: NOW, intakeCircleKey: 'new' };
+  const people = [
+    person({ personId: 'new-friend', circle: 'new', createdAt: NOW - 2 * DAY_MS }),
+    person({ personId: 'network-contact', circle: 'network', createdAt: NOW - 2 * DAY_MS }),
+    person({ personId: 'meta-ai', circle: 'network', createdAt: NOW - 3 * DAY_MS }),
+  ];
+  const { targets, skipped } = selectAutoRequestTargets({ people, ...base });
+  assert.deepStrictEqual(
+    targets.map((t) => t.personId),
+    ['new-friend'],
+    'only the intake-circle friend is eligible',
+  );
+  assert.ok(
+    skipped.some((s) => s.personId === 'meta-ai' && s.reason === 'not-new-circle'),
+    'established-circle handles are skipped as not-new-circle',
+  );
+});
+
+test('without intakeCircleKey the circle brake is inert (backward-compatible)', () => {
+  // Callers/tests that do not scope by circle must behave exactly as before: circle is ignored.
+  const { targets } = selectAutoRequestTargets({
+    people: [person({ personId: 'p', circle: 'network', createdAt: NOW - 2 * DAY_MS })],
+    watermarkMs: NOW - 10 * DAY_MS,
+    now: NOW,
+  });
+  assert.deepStrictEqual(targets.map((t) => t.personId), ['p']);
 });
 
 // ── Brake 2: the settle delay ─────────────────────────────────────────────────────────────────────
