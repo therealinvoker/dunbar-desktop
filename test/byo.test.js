@@ -168,6 +168,48 @@ test('extract parses a loopback completion into the guard-shaped extraction', as
   assert.strictEqual(progress.length, 1);
 });
 
+test('apiKey adds a Bearer Authorization header to both the probe and extract (cloud path)', async () => {
+  const seen = { get: null, post: null };
+  const p = providers.getProvider('byo', {
+    endpoint: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-test-123',
+    allowNonLoopback: true,
+    fetchImpl: async (url, opts = {}) => {
+      const auth = opts.headers && opts.headers.Authorization;
+      if ((opts.method || 'GET') === 'GET') {
+        seen.get = auth;
+        return { ok: true, status: 200 };
+      }
+      seen.post = auth;
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"family":[],"birthdays":[]}' } }] }) };
+    },
+  });
+
+  const avail = await p.isAvailable();
+  await p.extract([{ id: '1', text: 'hi' }]);
+
+  assert.strictEqual(avail.available, true);
+  assert.strictEqual(seen.get, 'Bearer sk-test-123', 'the /models probe carries the key');
+  assert.strictEqual(seen.post, 'Bearer sk-test-123', 'the completion request carries the key');
+});
+
+test('no apiKey → no Authorization header (local runner path)', async () => {
+  let sawAuth = 'unset';
+  const p = providers.getProvider('byo', {
+    endpoint: 'http://127.0.0.1:11434/v1',
+    model: 'llama3.2',
+    fetchImpl: async (_url, opts = {}) => {
+      sawAuth = opts.headers && 'Authorization' in opts.headers ? opts.headers.Authorization : undefined;
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"family":[],"birthdays":[]}' } }] }) };
+    },
+  });
+
+  await p.extract([{ id: '1', text: 'hi' }]);
+
+  assert.strictEqual(sawAuth, undefined, 'local endpoints get no Authorization header');
+});
+
 test('extract marks an unparseable completion ok:false', async () => {
   const p = providers.getProvider('byo', {
     endpoint: 'http://127.0.0.1:11434/v1',

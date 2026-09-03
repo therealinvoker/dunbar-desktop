@@ -58,10 +58,12 @@ function fakeSpawn(opts) {
 const line = (obj) => `${JSON.stringify(obj)}\n`;
 
 // ------------------------------------------------------------------ registry
-test('registry exposes the three provider ids and a default', () => {
-  assert.deepStrictEqual(providers.PROVIDER_IDS, ['apple-fm', 'mlx', 'byo']);
+test('registry exposes the provider ids (incl. cloud openai/anthropic) and a default', () => {
+  assert.deepStrictEqual(providers.PROVIDER_IDS, ['apple-fm', 'mlx', 'byo', 'openai', 'anthropic']);
   assert.strictEqual(providers.DEFAULT_PROVIDER_ID, 'apple-fm');
   assert.strictEqual(providers.isProviderId('mlx'), true);
+  assert.strictEqual(providers.isProviderId('openai'), true);
+  assert.strictEqual(providers.isProviderId('anthropic'), true);
   assert.strictEqual(providers.isProviderId('nope'), false);
 });
 

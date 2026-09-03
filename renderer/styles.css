@@ -2159,13 +2159,16 @@ body {
   background: var(--c-accent-wash);
 }
 
-/* The three selector fields lay out as 3 COLUMNS: titles aligned across the top row, inputs across
-   the row beneath, hints below that. Each .assistant-field uses display:contents so its label /
-   select / hint drop directly into the shared grid — that's what keeps them aligned column-to-column
-   even when a title wraps to two lines. */
+/* The four selector fields lay out as a 2×2 grid:
+     row 1 → Provider | Model
+     row 2 → When findings are ready | How far back to look
+   Each .assistant-field uses display:contents so its label / select / hint drop directly into the
+   shared grid — that keeps titles, inputs and hints aligned across the two columns even when a title
+   wraps. Odd children (1,3) fall in the left column, even children (2,4) in the right; the first pair
+   occupies grid-rows 1–3, the second pair rows 4–6. */
 .assistant-fields-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: var(--space-md);
   row-gap: var(--space-xs);
   align-items: end;
@@ -2177,58 +2180,68 @@ body {
 }
 
 .assistant-fields-grid > .assistant-field > label {
-  grid-row: 1;
   align-self: end;
 }
 
-.assistant-fields-grid > .assistant-field > .assistant-select {
-  grid-row: 2;
-}
-
-.assistant-fields-grid > .assistant-field > .assistant-field-hint {
-  grid-row: 3;
-}
-
-.assistant-fields-grid > .assistant-field:nth-child(1) > * {
+/* Columns: 1st/3rd fields left, 2nd/4th fields right. */
+.assistant-fields-grid > .assistant-field:nth-child(odd) > * {
   grid-column: 1;
 }
 
-.assistant-fields-grid > .assistant-field:nth-child(2) > * {
+.assistant-fields-grid > .assistant-field:nth-child(even) > * {
   grid-column: 2;
 }
 
-.assistant-fields-grid > .assistant-field:nth-child(3) > * {
-  grid-column: 3;
+/* Row band 1 (Provider, Model): label / select / hint on rows 1–3. */
+.assistant-fields-grid > .assistant-field:nth-child(1) > label,
+.assistant-fields-grid > .assistant-field:nth-child(2) > label {
+  grid-row: 1;
 }
 
-/* The Model field's provider-config panels (MLX download / BYO endpoint) drop below the whole row,
-   full width, so they aren't crammed into a single narrow column. */
-.assistant-fields-grid > .assistant-field > .assistant-provider-status {
-  grid-column: 1 / -1;
+.assistant-fields-grid > .assistant-field:nth-child(1) > .assistant-select,
+.assistant-fields-grid > .assistant-field:nth-child(2) > .assistant-select {
+  grid-row: 2;
 }
 
-/* A FULL-WIDTH field below the three selects (the automatic-request toggle). It is a 4th child of a
-   3-column grid, so without this it would start a cramped fourth column; instead it spans every column
-   on its own rows. These rules must stay AFTER the label/hint row assignments above — they carry equal
-   specificity and win on order. */
-.assistant-fields-grid > .assistant-field-wide > * {
-  grid-column: 1 / -1;
+.assistant-fields-grid > .assistant-field:nth-child(1) > .assistant-field-hint,
+.assistant-fields-grid > .assistant-field:nth-child(2) > .assistant-field-hint {
+  grid-row: 3;
 }
 
-.assistant-fields-grid > .assistant-field-wide > .assistant-toggle {
+/* Row band 2 (When findings are ready, How far back to look): rows 4–6, nudged down from the first
+   band so the two rows read as distinct groupings. */
+.assistant-fields-grid > .assistant-field:nth-child(3) > label,
+.assistant-fields-grid > .assistant-field:nth-child(4) > label {
   grid-row: 4;
-  margin-top: var(--space-md);
-  padding-top: var(--space-md);
-  border-top: 1px solid var(--c-border);
+  margin-top: var(--space-sm);
 }
 
-/* The disclosure paragraph under the toggle, then the live state hint beneath it. */
-.assistant-fields-grid > .assistant-field-wide > .assistant-toggle-detail {
+.assistant-fields-grid > .assistant-field:nth-child(3) > .assistant-select,
+.assistant-fields-grid > .assistant-field:nth-child(4) > .assistant-select {
   grid-row: 5;
 }
 
-.assistant-fields-grid > .assistant-field-wide > .assistant-field-hint {
+.assistant-fields-grid > .assistant-field:nth-child(3) > .assistant-field-hint,
+.assistant-fields-grid > .assistant-field:nth-child(4) > .assistant-field-hint {
   grid-row: 6;
+}
+
+/* Model provider detail (MLX download + BYO local-endpoint config) and the automatic-request toggle
+   live OUTSIDE .assistant-fields-grid — the grid's display:contents + fixed grid-rows would scatter
+   these panels below the wrong grouping. Both are plain full-width stacks directly under the 2×2
+   selects. The cloud model picker now sits in the grid's Model cell, and the cloud data-egress
+   warning is raised as a persistent toast rather than shown inline here. */
+.assistant-provider-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+}
+
+.assistant-auto-request-block {
+  margin-top: var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--c-border);
 }
 
 /* Indented to the toggle's text column so the paragraph reads as belonging to that setting rather

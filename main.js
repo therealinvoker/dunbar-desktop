@@ -111,6 +111,7 @@ const appdb = require('./lib/appdb');
 const fmHelper = require('./lib/fmHelper');
 const modelProviders = require('./lib/modelProviders');
 const modelDownload = require('./lib/modelDownload');
+const aiKeyScan = require('./lib/aiKeyScan');
 const assistantJob = require('./lib/assistantJob');
 const mailCandidates = require('./lib/mailCandidates');
 const mailCoverage = require('./lib/mailCoverage');
@@ -2879,11 +2880,32 @@ ipcMain.handle('assistant-open-ai-settings', async () => {
 const ASSISTANT_BYO_ENDPOINT_KEY = 'assistant_byo_endpoint';
 const ASSISTANT_BYO_MODEL_KEY = 'assistant_byo_model';
 const ASSISTANT_BYO_ALLOW_NONLOOPBACK_KEY = 'assistant_byo_allow_nonloopback';
+// Optional per-provider model overrides for the CLOUD providers (default to the provider's built-in).
+const ASSISTANT_OPENAI_MODEL_KEY = 'assistant_openai_model';
+const ASSISTANT_ANTHROPIC_MODEL_KEY = 'assistant_anthropic_model';
+
+// Cached AI-tool scan (aiKeyScan.scan()) — holds the RAW keys for main-process provider config, so it
+// stays in the main process and is never sent to the renderer (the IPC returns aiKeyScan.toPublic()).
+// Refreshed on demand: the renderer's explicit "Scan" forces a fresh read; provider config falls back
+// to the last scan (running one lazily the first time a cloud provider is used).
+let aiKeyScanCache = null;
+function getAiKeyScan({ force = false } = {}) {
+  if (force || !aiKeyScanCache) {
+    try {
+      aiKeyScanCache = aiKeyScan.scan();
+    } catch (err) {
+      console.warn(`[assistant] AI key scan failed: ${describeError(err)}`);
+      aiKeyScanCache = { openai: { found: false, key: null }, anthropic: { found: false, key: null }, ollama: { found: false }, lmstudio: { found: false } };
+    }
+  }
+  return aiKeyScanCache;
+}
 
 /**
  * Build the per-provider config from persisted settings (+ any transient overrides the renderer
  * passes, e.g. a just-typed BYO endpoint before it's saved, or a one-shot non-loopback confirm).
- * MLX weights live under app.getPath('userData')/models/<id>.
+ * MLX weights live under app.getPath('userData')/models/<id>. The cloud providers (openai/anthropic)
+ * pull their API key from the cached AI-tool scan — the key never crosses IPC or lands in settings.
  */
 function buildProviderConfig(id, overrides = {}) {
   if (id === 'mlx') {
@@ -2898,8 +2920,74 @@ function buildProviderConfig(id, overrides = {}) {
         : appdb.getSetting(ASSISTANT_BYO_ALLOW_NONLOOPBACK_KEY) === 'true',
     };
   }
+  if (id === 'openai') {
+    return {
+      apiKey: (getAiKeyScan().openai && getAiKeyScan().openai.key) || '',
+      model: overrides.model != null ? overrides.model : (appdb.getSetting(ASSISTANT_OPENAI_MODEL_KEY) || ''),
+    };
+  }
+  if (id === 'anthropic') {
+    return {
+      apiKey: (getAiKeyScan().anthropic && getAiKeyScan().anthropic.key) || '',
+      model: overrides.model != null ? overrides.model : (appdb.getSetting(ASSISTANT_ANTHROPIC_MODEL_KEY) || ''),
+    };
+  }
   return {};
 }
+
+// Scan the Mac for AI tooling the user already has — cloud API keys (OpenAI, Anthropic/Claude) and
+// local runners (Ollama, LM Studio) — so the Model picker can RECOMMEND them. Returns the
+// renderer-SAFE shape (aiKeyScan.toPublic): masked key previews + source labels + local endpoints.
+// The raw keys stay in the main-process cache (see getAiKeyScan) and never cross IPC. Never throws.
+ipcMain.handle('assistant-scan-ai', async () => {
+  try {
+    return aiKeyScan.toPublic(getAiKeyScan({ force: true }));
+  } catch (err) {
+    console.warn(`[assistant] AI key scan (IPC) failed: ${describeError(err)}`);
+    return aiKeyScan.toPublic(null);
+  }
+});
+
+// List the selectable models for a CLOUD provider by asking its /models endpoint with the detected
+// key (never sends any message text). Returns { ok, models:[{id,label}], recommended } — or ok:false
+// (no key / offline / non-cloud id) so the renderer falls back to a small curated list. Never throws.
+function filterOpenAiChatModels(ids) {
+  const good = /^(gpt-4|gpt-4o|gpt-4\.1|gpt-5|chatgpt|o1|o3|o4)/i;
+  const bad = /(audio|realtime|transcribe|tts|image|embedding|moderation|search|instruct|dall|whisper|computer-use|codex)/i;
+  return ids.filter((id) => good.test(id) && !bad.test(id)).sort();
+}
+ipcMain.handle('assistant-list-models', async (_event, id) => {
+  try {
+    if (id !== 'openai' && id !== 'anthropic') return { ok: false, models: [] };
+    const scan = getAiKeyScan();
+    const key = id === 'openai' ? (scan.openai && scan.openai.key) : (scan.anthropic && scan.anthropic.key);
+    if (!key) return { ok: false, reason: 'no-key', models: [] };
+    if (id === 'openai') {
+      const res = await fetch('https://api.openai.com/v1/models', {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res || !res.ok) return { ok: false, models: [] };
+      const json = await res.json();
+      const ids = filterOpenAiChatModels((json.data || []).map((m) => m && m.id).filter(Boolean));
+      const recommended = ids.includes('gpt-4o-mini') ? 'gpt-4o-mini' : ids[0];
+      return { ok: true, models: ids.map((x) => ({ id: x, label: x })), recommended };
+    }
+    const res = await fetch('https://api.anthropic.com/v1/models', {
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res || !res.ok) return { ok: false, models: [] };
+    const json = await res.json();
+    const rows = (json.data || []).filter((m) => m && m.id);
+    const models = rows.map((m) => ({ id: m.id, label: m.display_name || m.id }));
+    const haiku = models.find((m) => /haiku/i.test(m.id));
+    return { ok: true, models, recommended: haiku ? haiku.id : (models[0] && models[0].id) };
+  } catch (err) {
+    console.warn(`[assistant] list-models failed: ${describeError(err)}`);
+    return { ok: false, models: [] };
+  }
+});
 
 // Availability probe for a specific provider → the provider's { available, reason, detail, ...extra }
 // shape (MLX adds weightsPresent/runnerPresent/downloadable; BYO adds host/requiresConfirm). Always

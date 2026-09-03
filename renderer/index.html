@@ -533,14 +533,51 @@
                 </ul>
                 <div class="assistant-fields-grid">
                 <div class="assistant-field">
-                  <label for="assistant-model-provider">Model</label>
+                  <label for="assistant-model-provider">Provider</label>
                   <select id="assistant-model-provider" class="assistant-select">
                     <option value="apple-fm">Apple Intelligence (on-device, default)</option>
                     <option value="mlx">Local MLX model (Llama 3.2 3B — downloadable)</option>
-                    <option value="byo">Bring your own local model (OpenAI-compatible)</option>
+                    <option value="byo">Local model server — Ollama / LM Studio (OpenAI-compatible)</option>
+                    <option value="openai" disabled>OpenAI (cloud — needs an API key)</option>
+                    <option value="anthropic" disabled>Claude (cloud — needs an API key)</option>
                   </select>
-                  <span class="assistant-field-hint">Runs entirely on this Mac. Pick the built-in on-device model or connect a local one.</span>
+                  <span class="assistant-field-hint">On-device models run entirely on this Mac. An OpenAI or Claude key found on this Mac lights up here too — those run in the cloud.</span>
+                </div>
+                <div class="assistant-field">
+                  <!-- Model within the chosen provider. Cloud providers list their models live (fetched
+                       with the detected key); on-device providers show a single fixed, disabled entry.
+                       Populated by refreshAssistantProviderUi(). -->
+                  <label for="assistant-cloud-model-select">Model</label>
+                  <select id="assistant-cloud-model-select" class="assistant-select"></select>
+                  <span class="assistant-field-hint" id="assistant-model-hint"></span>
+                </div>
+                <div class="assistant-field">
+                  <label for="assistant-review-mode">When findings are ready</label>
+                  <select id="assistant-review-mode" class="assistant-select">
+                    <option value="review">Let me review everything first (default)</option>
+                    <option value="auto">Auto-apply confident findings, review the rest</option>
+                  </select>
+                  <span class="assistant-field-hint">You can change this any time before running Discover.</span>
+                </div>
+                <div class="assistant-field">
+                  <label for="assistant-scan-scope">How far back to look</label>
+                  <select id="assistant-scan-scope" class="assistant-select">
+                    <option value="1y">The last year</option>
+                    <option value="2y">The last 2 years (default)</option>
+                    <option value="5y">The last 5 years</option>
+                    <option value="all">All messages</option>
+                  </select>
+                  <span class="assistant-field-hint">A wider window finds more, but takes longer to scan.</span>
+                </div>
+                </div>
 
+                <!-- Model provider detail — full width, DIRECTLY BELOW the 2×2 selects: the MLX
+                     download control and the BYO local-endpoint sub-config. Deliberately OUTSIDE
+                     .assistant-fields-grid (whose display:contents + fixed grid-rows would otherwise
+                     scatter these panels). The cloud model picker now lives in the grid's Model cell,
+                     and the cloud data-egress warning is raised as a persistent toast (showCloudToast)
+                     the moment a cloud provider is selected. -->
+                <div class="assistant-provider-detail">
                   <!-- MLX one-click download (WS-D): shown only when the MLX provider is selected. The
                        controls area holds either a Download button or a ✓ ready badge; the progress bar
                        appears while downloading. Populated by refreshAssistantProviderUi(). -->
@@ -583,40 +620,22 @@
                     </div>
                   </div>
                 </div>
-                <div class="assistant-field">
-                  <label for="assistant-review-mode">When findings are ready</label>
-                  <select id="assistant-review-mode" class="assistant-select">
-                    <option value="review">Let me review everything first (default)</option>
-                    <option value="auto">Auto-apply confident findings, review the rest</option>
-                  </select>
-                  <span class="assistant-field-hint">You can change this any time before running Discover.</span>
-                </div>
-                <div class="assistant-field">
-                  <label for="assistant-scan-scope">How far back to look</label>
-                  <select id="assistant-scan-scope" class="assistant-select">
-                    <option value="1y">The last year</option>
-                    <option value="2y">The last 2 years (default)</option>
-                    <option value="5y">The last 5 years</option>
-                    <option value="all">All messages</option>
-                  </select>
-                  <span class="assistant-field-hint">A wider window finds more, but takes longer to scan.</span>
-                </div>
-                <!-- Automatic Assistant Requests. ON by default, but only ever ACTIVE when an
-                     on-device model is available (main.js resolveAutoOutboundActive) — with no model
-                     the whole path is inert, so the row renders disabled and explains why rather than
-                     showing a tick that does nothing. Persisted like every other setting in this panel
-                     (the synced `settings` table via assistantSetSettings), storing the string 'false'
-                     for an explicit opt-out so that choice keeps sticking once a model appears. -->
-                <div class="assistant-field assistant-field-wide">
+
+                <!-- Automatic Assistant Requests — its OWN block, clearly separated from the model
+                     config above. ON by default, but only ever ACTIVE when a model is available (main.js
+                     resolveAutoOutboundActive) — with no model the whole path is inert, so the row
+                     renders disabled and explains why. Persisted like every other setting in this panel
+                     (the synced `settings` table via assistantSetSettings), storing 'false' for an
+                     explicit opt-out so that choice keeps sticking once a model appears. -->
+                <div class="assistant-auto-request-block">
                   <label class="assistant-toggle" for="assistant-auto-request">
                     <input id="assistant-auto-request" type="checkbox" />
                     <span>Use Assistant Request to ask new contacts for their information</span>
                   </label>
-                  <!-- OUTBOUND DISCLOSURE, sitting directly under the toggle it describes. The setting
-                       is ON by default (whenever an on-device model is available) and it sends messages
-                       to real people in the user's name, so it states plainly what will happen and the
-                       three things that bound it: new contacts only, a couple a day, and where the off
-                       switch is. The live hint below carries only the STATE (no model / switched off). -->
+                  <!-- OUTBOUND DISCLOSURE, sitting directly under the toggle it describes. It sends
+                       messages to real people in the user's name, so it states plainly what will happen
+                       and the three things that bound it: new contacts only, a couple a day, and where
+                       the off switch is. The live hint below carries only the STATE (no model / off). -->
                   <p class="assistant-toggle-detail">
                     <strong>Dunbar will message new contacts to ask for their details</strong> — their
                     mailing address and birthday — and will thank them once you’ve saved what they send
@@ -624,7 +643,6 @@
                     only a couple a day. Turn it off below any time.
                   </p>
                   <span class="assistant-field-hint" id="assistant-auto-request-hint"></span>
-                </div>
                 </div>
                 </div>
               </section>

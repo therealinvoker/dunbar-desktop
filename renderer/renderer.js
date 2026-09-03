@@ -297,6 +297,12 @@ const els = {
   assistantByoEndpoint: document.getElementById('assistant-byo-endpoint'),
   assistantByoModel: document.getElementById('assistant-byo-model'),
   assistantByoTest: document.getElementById('assistant-byo-test'),
+  // Cloud provider UI (WS-D): the Model cell of the 2×2 grid doubles as the per-provider model picker.
+  // For cloud providers it lists their models live; for on-device providers it shows a single fixed,
+  // disabled entry. The cloud data-egress warning is raised as a persistent toast (showCloudToast),
+  // not shown inline. Detection runs automatically on settings open.
+  assistantCloudModelSelect: document.getElementById('assistant-cloud-model-select'),
+  assistantModelHint: document.getElementById('assistant-model-hint'),
   assistantByoDetail: document.getElementById('assistant-byo-detail'),
   assistantByoWarning: document.getElementById('assistant-byo-warning'),
   assistantByoWarningText: document.getElementById('assistant-byo-warning-text'),
@@ -2682,17 +2688,120 @@ function updateAssistantAutoRequestUi() {
 // Apple FM reuses the already-probed availability; MLX/BYO probe via the provider IPC. Never throws.
 async function refreshAssistantProviderUi() {
   const provider = els.assistantModelProvider ? els.assistantModelProvider.value : 'apple-fm';
+  const isCloud = provider === 'openai' || provider === 'anthropic';
   if (els.assistantMlxStatus) els.assistantMlxStatus.hidden = provider !== 'mlx';
   if (els.assistantByoConfig) els.assistantByoConfig.hidden = provider !== 'byo';
+
+  // The 2×2 grid's Model cell: cloud providers list their models live; on-device providers show a
+  // single fixed, disabled entry so the cell always reads sensibly next to Provider.
+  setGridModelForProvider(provider);
+
+  // The cloud data-egress warning lives in a persistent, ONE-TIME toast (see maybeShowCloudToast).
+  // Leaving cloud clears both the card and the "already warned" guard, so re-selecting a cloud
+  // provider warns exactly once again.
+  if (!isCloud) {
+    dismissToast(ASSISTANT_CLOUD_TOAST_KEY);
+    assistantCloudWarnedFor = null;
+  }
 
   if (provider === 'mlx') {
     assistantSelectedProviderAvailable = await refreshMlxStatus();
   } else if (provider === 'byo') {
     assistantSelectedProviderAvailable = await refreshByoStatus();
+  } else if (isCloud) {
+    assistantSelectedProviderAvailable = await refreshCloudStatus(provider);
   } else {
     assistantSelectedProviderAvailable = assistantAiAvailable; // apple-fm
   }
   updateAssistantDiscoverGate();
+}
+
+// Fill the grid's Model cell for the chosen provider. Cloud → enable + populate live; on-device →
+// disable and show the one fixed model that provider runs, so the cell is never blank or misleading.
+function setGridModelForProvider(provider) {
+  const sel = els.assistantCloudModelSelect;
+  if (!sel) return;
+  if (provider === 'openai' || provider === 'anthropic') {
+    sel.disabled = false;
+    if (els.assistantModelHint) els.assistantModelHint.textContent = 'Fetched live with your API key.';
+    populateCloudModel(provider);
+    return;
+  }
+  sel.disabled = true;
+  const fixed = provider === 'mlx'
+    ? 'Llama 3.2 3B (local)'
+    : provider === 'byo'
+      ? 'Set in the local server config below'
+      : 'Apple Intelligence (built-in)';
+  const o = document.createElement('option');
+  o.value = '';
+  o.textContent = fixed;
+  sel.replaceChildren(o);
+  sel.value = '';
+  if (els.assistantModelHint) {
+    els.assistantModelHint.textContent = provider === 'byo'
+      ? 'Chosen in the local server settings below.'
+      : 'Runs entirely on this Mac — nothing to choose.';
+  }
+}
+
+// The persistent cloud data-egress heads-up toast, keyed so it never stacks. It is a ONE-TIME warning
+// per cloud-provider selection: raised once when a cloud provider is first chosen, then NOT re-raised
+// by later re-probes, model changes, or provider-UI refreshes (which would otherwise re-pop the card).
+// A user dismissal is respected too — we don't nag. Reset to null when leaving a cloud provider (or
+// switching to the other cloud provider), so the fresh selection warns exactly once again.
+const ASSISTANT_CLOUD_TOAST_KEY = 'assistant-cloud-egress';
+let assistantCloudWarnedFor = null;
+
+function cloudProviderName(provider) {
+  return provider === 'openai' ? 'OpenAI' : 'Claude (Anthropic)';
+}
+
+// Raise the persistent heads-up toast for a cloud provider. `detail` is the live connection line
+// (e.g. "Connected to Anthropic with your API key."); `kind` flips the card to an error tone when the
+// key is rejected/unreachable. Persistent: dismissAfterMs 0 → stays until the user or a provider
+// switch clears it. Call via maybeShowCloudToast() so it fires only once per selection.
+function showCloudToast(provider, { detail = '', kind = 'success' } = {}) {
+  const name = cloudProviderName(provider);
+  showToast({
+    key: ASSISTANT_CLOUD_TOAST_KEY,
+    kind,
+    dismissAfterMs: 0,
+    title: `Heads up: ${name} runs in the cloud`,
+    body: `To find family and birthday details, Dunbar will send the message text it scans to ${name}’s `
+      + 'servers using your API key. This is the one Assistant path where data leaves your Mac — the '
+      + 'on-device options never do.',
+    details: detail ? [detail] : [],
+    closeLabel: `Dismiss the ${name} cloud notice`,
+  });
+}
+
+// Show the egress warning at most ONCE per cloud-provider selection. Repeated refreshes / model
+// changes for the SAME provider are no-ops (no re-pop, and a dismissal stays dismissed).
+function maybeShowCloudToast(provider, opts) {
+  if (assistantCloudWarnedFor === provider) return;
+  assistantCloudWarnedFor = provider;
+  showCloudToast(provider, opts);
+}
+
+// Probe a CLOUD provider (openai/anthropic) via its API key; raise the one-time egress toast with the
+// live connection line. Never throws — a probe failure leaves the gate closed with an explanatory detail.
+async function refreshCloudStatus(provider) {
+  let avail = { available: false, reason: 'check-failed', detail: 'Could not check that provider.' };
+  try {
+    avail = await window.dunbar.assistantCheckProvider(provider);
+  } catch {
+    /* keep the fallback */
+  }
+  // Ignore a stale probe if the user switched providers mid-flight.
+  if (els.assistantModelProvider && els.assistantModelProvider.value !== provider) {
+    return Boolean(avail.available);
+  }
+  maybeShowCloudToast(provider, {
+    detail: avail.detail || '',
+    kind: avail.available ? 'success' : 'error',
+  });
+  return Boolean(avail.available);
 }
 
 // ── MLX one-click download UI (WS-D) ────────────────────────────────────────────────────────────
@@ -2779,6 +2888,95 @@ async function refreshByoStatus() {
   return Boolean(avail.available);
 }
 
+// ── AI-tool detection (WS-D): fold detected keys/runners straight into the Model dropdown ─────────
+// The whole surface is the ONE provider dropdown: detection quietly runs on open and lights up (or
+// greys out) the OpenAI/Claude options in place — there is no separate scan button or results list.
+// Enable/disable a provider <option> and (optionally) relabel it.
+function setProviderOption(value, enabled, label) {
+  if (!els.assistantModelProvider) return;
+  const opt = [...els.assistantModelProvider.options].find((o) => o.value === value);
+  if (!opt) return;
+  opt.disabled = !enabled;
+  if (label) opt.textContent = label;
+}
+
+// Curated fallback model lists — used only when the live /models fetch can't run (offline / probe
+// failed). The live list from the provider is preferred and supersedes these.
+const ASSISTANT_CLOUD_MODEL_FALLBACK = {
+  openai: ['gpt-4o-mini', 'gpt-4o'],
+  anthropic: ['claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest'],
+};
+
+// Persisted per-cloud-provider model choice keys, mirrored to a small cache so populate can pick the
+// stored value without a round-trip. Kept in sync by the change handler wired in initAssistantSelectors.
+const ASSISTANT_MODEL_KEYS = { openai: 'assistant_openai_model', anthropic: 'assistant_anthropic_model' };
+let assistantStoredModels = { openai: '', anthropic: '' };
+
+// Apply the SAFE scan shape to the dropdown: enable + relabel the cloud options with their masked key
+// when found, disable them otherwise, and prefill the BYO endpoint from a detected local runner so
+// picking "Local model server" is one step. `storedByoEndpoint` guards against clobbering a saved one.
+function applyAiDetection(pub, storedByoEndpoint) {
+  const p = pub || {};
+  const openaiFound = Boolean(p.openai && p.openai.found);
+  setProviderOption('openai', openaiFound, openaiFound
+    ? `OpenAI (cloud — key ${p.openai.keyPreview})`
+    : 'OpenAI (cloud — needs an API key)');
+
+  const anthropicFound = Boolean(p.anthropic && p.anthropic.found);
+  setProviderOption('anthropic', anthropicFound, anthropicFound
+    ? `Claude (cloud — key ${p.anthropic.keyPreview})`
+    : 'Claude (cloud — needs an API key)');
+
+  // A detected local runner prefills the BYO endpoint (only when the user hasn't saved one), so the
+  // "Local model server" option works immediately. Ollama wins over LM Studio when both are present.
+  const runner = (p.ollama && p.ollama.found && p.ollama)
+    || (p.lmstudio && p.lmstudio.found && p.lmstudio)
+    || null;
+  if (runner && !storedByoEndpoint && els.assistantByoEndpoint && !els.assistantByoEndpoint.value.trim()) {
+    els.assistantByoEndpoint.value = runner.endpoint;
+    window.dunbar.assistantSetSettings({ [ASSISTANT_BYO_KEYS.endpoint]: runner.endpoint }).catch(() => {});
+  }
+}
+
+// Detect keys/runners and fold them into the dropdown. Quiet + best-effort (runs on settings open).
+async function detectAiModels(storedByoEndpoint) {
+  try {
+    const pub = await window.dunbar.assistantScanAi();
+    applyAiDetection(pub, storedByoEndpoint);
+  } catch {
+    /* leave the cloud options disabled */
+  }
+}
+
+// Fill the cloud model <select> for the selected provider: live from the provider's /models (with a
+// curated fallback), preselecting the stored choice or the recommended default. Best-effort.
+async function populateCloudModel(provider) {
+  const sel = els.assistantCloudModelSelect;
+  if (!sel || (provider !== 'openai' && provider !== 'anthropic')) return;
+  const stored = assistantStoredModels[provider] || '';
+  let models = (ASSISTANT_CLOUD_MODEL_FALLBACK[provider] || []).map((id) => ({ id, label: id }));
+  let recommended = models[0] && models[0].id;
+  try {
+    const res = await window.dunbar.assistantListModels(provider);
+    if (res && res.ok && Array.isArray(res.models) && res.models.length) {
+      models = res.models;
+      recommended = res.recommended || models[0].id;
+    }
+  } catch {
+    /* keep the curated fallback */
+  }
+  // Guard against the select changing under us if the user switched providers mid-fetch.
+  if (els.assistantModelProvider && els.assistantModelProvider.value !== provider) return;
+  if (stored && !models.some((m) => m.id === stored)) models.unshift({ id: stored, label: stored });
+  sel.replaceChildren(...models.map((m) => {
+    const o = document.createElement('option');
+    o.value = m.id;
+    o.textContent = m.label;
+    return o;
+  }));
+  sel.value = stored || recommended || (models[0] && models[0].id) || '';
+}
+
 // Load persisted selector values + wire change→persist. Idempotent (wires listeners once). The
 // actual effect of a change (provider download, review behavior, scan window) is WS-D/WS-E; WS-A only
 // persists the choice to the synced `settings` table.
@@ -2796,6 +2994,7 @@ async function initAssistantSelectors() {
   const allKeys = [
     ...Object.values(ASSISTANT_SETTING_KEYS),
     ...Object.values(ASSISTANT_BYO_KEYS),
+    ...Object.values(ASSISTANT_MODEL_KEYS),
     ASSISTANT_AUTO_REQUEST_KEY,
   ];
   let stored = {};
@@ -2803,6 +3002,30 @@ async function initAssistantSelectors() {
     stored = (await window.dunbar.assistantGetSettings(allKeys)) || {};
   } catch {
     stored = {};
+  }
+  assistantStoredModels = {
+    openai: stored[ASSISTANT_MODEL_KEYS.openai] || '',
+    anthropic: stored[ASSISTANT_MODEL_KEYS.anthropic] || '',
+  };
+
+  // Detect cloud keys / local runners FIRST so the OpenAI/Claude options are enabled before we apply
+  // the stored provider selection below — otherwise a saved cloud choice would fall back to default.
+  // No button: detection runs quietly on open and folds straight into the dropdown.
+  await detectAiModels(stored[ASSISTANT_BYO_KEYS.endpoint] || '');
+
+  // Cloud model choice → persist per provider + re-probe the (now-different) model.
+  if (els.assistantCloudModelSelect) {
+    els.assistantCloudModelSelect.addEventListener('change', () => {
+      const provider = els.assistantModelProvider ? els.assistantModelProvider.value : '';
+      const modelKey = ASSISTANT_MODEL_KEYS[provider];
+      if (!modelKey) return;
+      assistantStoredModels[provider] = els.assistantCloudModelSelect.value;
+      window.dunbar.assistantSetSettings({ [modelKey]: els.assistantCloudModelSelect.value }).catch(() => {});
+      refreshCloudStatus(provider).then((ok) => {
+        assistantSelectedProviderAvailable = ok;
+        updateAssistantDiscoverGate();
+      });
+    });
   }
 
   for (const [selectEl, key] of fields) {
@@ -2868,6 +3091,10 @@ async function initAssistantSelectors() {
       }
     });
   }
+
+  // Paint the selected provider's sub-UI once now that the stored selection is applied (programmatic
+  // value sets fire no 'change'), so a saved cloud provider shows its model picker on first open.
+  refreshAssistantProviderUi();
 }
 
 // ── Discover background job: progress + review/apply (WS-E) ──────────────────────────────────────
@@ -2894,10 +3121,29 @@ function ensureAssistantProgressSub() {
 /** Human phase title for the progress panel. */
 const ASSISTANT_PHASE_TITLE = {
   scanning: 'Scanning your messages…',
-  extracting: 'Reading with the on-device model…',
+  extracting: 'Reading with your model…',
   paused: 'Paused',
   applying: 'Saving your changes…',
 };
+
+// The extraction phase names the ACTUAL model in use (the snapshot carries `provider`), so a cloud
+// choice reads honestly ("Reading with Claude…") instead of always claiming the on-device model.
+const ASSISTANT_PROVIDER_EXTRACT_LABEL = {
+  'apple-fm': 'Reading with Apple Intelligence…',
+  mlx: 'Reading with the local MLX model…',
+  byo: 'Reading with your local model…',
+  openai: 'Reading with OpenAI…',
+  anthropic: 'Reading with Claude…',
+};
+
+/** Phase title for a job snapshot — provider-aware during extraction, static otherwise. */
+function assistantPhaseTitle(snap) {
+  const st = (snap && snap.state) || 'idle';
+  if (st === 'extracting') {
+    return ASSISTANT_PROVIDER_EXTRACT_LABEL[snap && snap.provider] || ASSISTANT_PHASE_TITLE.extracting;
+  }
+  return ASSISTANT_PHASE_TITLE[st] || 'Discovering…';
+}
 
 // A dedicated, persistent toast slot for the always-visible Discover progress — SEPARATE from the
 // 'assistant' completion/error slot so a finished run's clickable "ready" toast reads as a clean
@@ -3073,7 +3319,7 @@ function updateAssistantProgressToast(snap, { suppressApplying = false } = {}) {
   // Title carries the live found-count during extraction/pause ("Reading… · 3 found" / "Paused · 3
   // found"); the Resume affordance is the button appended below.
   const found = summarizeAssistantFindings(snap).total;
-  let title = ASSISTANT_PHASE_TITLE[st] || 'Discovering…';
+  let title = assistantPhaseTitle(snap);
   if ((st === 'extracting' || st === 'paused') && found > 0) {
     title += ` · ${found} found`;
   }
@@ -3340,7 +3586,7 @@ function summarizeAssistantFindings(snap) {
 
 /** Paint the determinate/indeterminate progress bar + status line. */
 function updateAssistantScanProgress(snap) {
-  if (els.assistantProgressTitle) els.assistantProgressTitle.textContent = ASSISTANT_PHASE_TITLE[snap.state] || 'Discovering…';
+  if (els.assistantProgressTitle) els.assistantProgressTitle.textContent = assistantPhaseTitle(snap);
   const fill = els.assistantScanProgressFill;
   const indeterminate = snap.indeterminate || snap.percent == null;
   const pct = indeterminate ? null : Math.max(0, Math.min(100, snap.percent));

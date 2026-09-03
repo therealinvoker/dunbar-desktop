@@ -137,6 +137,21 @@ contextBridge.exposeInMainWorld('dunbar', {
   assistantCheckProvider: (id, overrides) => ipcRenderer.invoke('assistant-check-provider', id, overrides),
 
   /**
+   * Assistant (WS-D): scan this Mac for AI tooling the user already has — cloud API keys (OpenAI,
+   * Claude/Anthropic) and local runners (Ollama, LM Studio) — so the Model picker can recommend them.
+   * Returns the SAFE shape only: { openai:{found,keyPreview,source}, anthropic:{…}, ollama:{found,
+   * endpoint,source}, lmstudio:{…}, anyFound }. Raw keys never cross this boundary. Never throws.
+   */
+  assistantScanAi: () => ipcRenderer.invoke('assistant-scan-ai'),
+
+  /**
+   * Assistant (WS-D): list the selectable models for a CLOUD provider ('openai'|'anthropic') by asking
+   * its /models endpoint with the detected key (no message text is sent) → { ok, models:[{id,label}],
+   * recommended } or { ok:false } when there's no key / offline. Never throws.
+   */
+  assistantListModels: (provider) => ipcRenderer.invoke('assistant-list-models', provider),
+
+  /**
    * Assistant (WS-D): start the one-click MLX weights download (resumable + checksum-pinned) →
    * { ok } / { ok:false, error, cancelled? }. Progress arrives via onAssistantDownloadProgress.
    */
