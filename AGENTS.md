@@ -226,22 +226,104 @@ shell and the embedded app.
 
 ## Build / notarize / release flow
 
-Full details in [`docs/signing.md`](docs/signing.md). In short:
+Signing/notarization detail: [`docs/signing.md`](docs/signing.md); version policy:
+[`docs/versioning.md`](docs/versioning.md). This is the **end-to-end release runbook** — the exact
+ordered steps (and the gotchas that bite every time), as run for 1.5.4. A release spans **three**
+repos: `dunbar-desktop` (this one), `../dunbar-app` (owns the version), `../dunbar-website` (public
+notes).
+
+**0. Prereqs — source creds + pin the cert (once per shell).** Notarization creds live in the
+git-ignored `.env.notary` (`APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID`, team
+`9X293F5QVH`). Two Developer ID certs sit in the login keychain, so electron-builder's auto-detect is
+**ambiguous** — you MUST pin Ryan's or it may sign with the Hootsuite cert and Squirrel rejects the
+update:
 
 ```sh
-npm run rebuild                                        # better-sqlite3 for Electron's ABI (see below)
-(cd ../dunbar-app && npx expo export --platform web)   # embedded web UI
-# set notarization creds (APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID, or API-key method)
-npm run dist:mac                                        # sign + notarize + staple + DMG/ZIP
+cd dunbar-desktop
+set -a; . ./.env.notary; set +a
+export CSC_NAME="Ryan Holmes (9X293F5QVH)"   # bare name, NOT "Developer ID Application: …"
 ```
+
+**1. Bump version + write notes.** Bump `../dunbar-app/app.json` → `expo.version` (the single source
+of truth; leave `runtimeVersion` **pinned** for a desktop-only drop — see the version-sync gate
+above). Write curated `release-notes/<version>.md` in the `## New/Improved/Fixed (Desktop)` format
+(`release-notes/README.md`); the build uses it verbatim.
+
+**2. Prove the suite green AND land build-ready.**
+
+```sh
+npm run test:native   # rebuilds better-sqlite3 for the Node ABI → runs the full suite →
+                      # restores the Electron ABI (so you're ready to package). See the ABI section.
+```
+
+**3. Commit the code.** Commit the feature/fix work in `dunbar-desktop`, and the version bump in
+`../dunbar-app` as `chore(release): bump marketing version to <version>`. The `chore(release):
+<version>` commit here comes **after** the build (step 5), because the build regenerates its files.
+
+**4. Build (sign + notarize + staple).**
+
+```sh
+rm -rf dist
+npm run dist:mac   # predist: gen-release-notes, version:sync, build:web, verify-dist-version,
+                  # generate-theme, fm/contacts/mlx helpers → then electron-builder signs,
+                  # notarizes, staples, and packages DMG + zip + blockmaps + latest-mac.yml
+```
+
+A couple of `Above command failed, retrying` lines during signing are transient — wait for
+`notarization successful`. Then verify:
+
+```sh
+cd dist
+xcrun stapler validate mac-arm64/Dunbar.app     # "The validate action worked!"
+spctl -a -vvv --type exec mac-arm64/Dunbar.app  # accepted / source=Notarized Developer ID (Ryan)
+cat latest-mac.yml                              # version: <version>
+```
+
+The **DMG itself is not independently stapled** — electron-builder notarizes+staples the app *inside*
+it, so `stapler validate <dmg>` reporting "does not have a ticket" is **expected**, not a failure.
+
+**5. Commit the release bump.** The build has now stamped `package.json` and regenerated the notes:
+
+```sh
+git add package.json release-notes/<version>.md release-notes/generated.json
+git commit -m "chore(release): <version>"
+```
+
+**6. Publish to R2 (`dunbar-downloads`).** Upload **four** files — `latest-mac.yml`, the `-mac.zip`,
+its `.blockmap`, and the DMG renamed to `Dunbar.dmg`. Uploading only the DMG is the #1 "won't update"
+bug (the updater reads the yml + zip, not the DMG). Exact commands: `docs/signing.md` ▸ "Publish to
+the auto-update feed". **wrangler gotcha:** plain `npx wrangler` can try to fetch a version that
+isn't cached and fail — use the already-cached binary:
+
+```sh
+WR=$(ls ~/.npm/_npx/*/node_modules/.bin/wrangler | head -1)   # cached OAuth-logged-in wrangler
+"$WR" whoami                                                  # confirm the login
+# …then the four `"$WR" r2 object put dunbar-downloads/… --remote` uploads (see signing.md)
+curl -s https://thedunbar.app/downloads/latest-mac.yml        # feed shows the new version:
+```
+
+**7. Publish the website notes.** The build also upserted the release into
+`../dunbar-website/public/releases.json` (the public `/releases` page). Commit + deploy the Worker:
+
+```sh
+cd ../dunbar-website
+git add public/releases.json && git commit -m "chore(release): publish <version> desktop release notes"
+"$WR" deploy                                          # same cached wrangler; uploads changed assets
+curl -s https://thedunbar.app/releases.json | head    # top entry = <version>
+```
+
+**8. Push all three repos** (`../dunbar-app`, `../dunbar-website`, `dunbar-desktop`) to `origin/main`.
+**Pre-push gotcha:** `dunbar-desktop`'s `.githooks/pre-push` runs `npm test` under the **system-Node
+ABI**, but a build-ready tree is on the **Electron ABI**, so the hook false-fails on native-module
+load — not a real regression (you proved green in step 2). Either `git push --no-verify`, or restore
+the Node ABI first (`npm rebuild better-sqlite3 && npm rebuild better-sqlite3 --prefix
+../dunbar-helper`) and run `npm run rebuild` afterward to get back to the Electron ABI.
 
 - Config lives in `electron-builder.cjs` (Developer ID, hardened runtime, entitlements under
   `build/`, env-driven notarization; skips notarization with a warning when creds are absent).
-- **Distribution:** the notarized/stapled `Dunbar.dmg` (+ `-mac.zip` + `.blockmap` + `latest-mac.yml`)
-  are uploaded **by hand** to the Cloudflare R2 bucket `dunbar-downloads`, served at
-  `https://thedunbar.app/downloads/` (the `/desktop` page links the DMG). `electron-updater` reads
-  `latest-mac.yml` from that same base. Nothing is auto-published from the build (`no --publish`).
-- Unsigned dev packaging: `npm run pack:mac`.
+- Nothing is auto-published from the build (`no --publish`); the R2 upload in step 6 IS the publish.
+  Existing desktops then auto-update (checked on launch, on focus debounced 1h, every 6h).
+- Unsigned dev packaging (no creds needed): `npm run pack:mac`.
 
 ## better-sqlite3 ABI (the recurring gotcha)
 
@@ -255,6 +337,10 @@ npm run dist:mac                                        # sign + notarize + stap
   right after `npm install`). If you've run `npm run rebuild`, restore Node ABI first with
   `(cd ../dunbar-helper && npm rebuild better-sqlite3)`, then run tests; re-run `npm run rebuild`
   before the next `npm start`.
+- **Just use `npm run test:native`.** It automates the whole cycle — rebuild both copies for the Node
+  ABI → run the full suite → `npm run rebuild` back to the Electron ABI — so you get a green suite and
+  end up build-ready (and `npm start`-ready) in one command. This is the recommended path before a
+  release build (step 2 of the release runbook above).
 
 ## Testing
 
