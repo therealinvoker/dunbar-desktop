@@ -12,6 +12,9 @@ const {
   buildInfoPrompt,
   parseInfoExtraction,
   requestedFieldList,
+  buildConfirmPrompt,
+  parseConfirm,
+  confirmValueText,
 } = require('../lib/modelProviders/infoExtractPrompt');
 
 test('INFO_FIELDS covers the four requestable fields', () => {
@@ -60,4 +63,31 @@ test('parseInfoExtraction: birthday keeps a stated year', () => {
 test('parseInfoExtraction: unparseable content → null', () => {
   assert.strictEqual(parseInfoExtraction('no json here'), null);
   assert.strictEqual(parseInfoExtraction(''), null);
+});
+
+// ---- final-confirmation prompt/parse (the yes/no gate before an automatic thank-you) ----------------
+
+test('confirmValueText: renders a birthday object as month/day[/year] and passes strings through', () => {
+  assert.strictEqual(confirmValueText('birthday', { month: 3, day: 14 }), 'March 14');
+  assert.strictEqual(confirmValueText('birthday', { month: 3, day: 14, year: 1990 }), 'March 14, 1990');
+  assert.strictEqual(confirmValueText('mailing_address', '  88 Oak Ave '), '88 Oak Ave');
+});
+
+test('buildConfirmPrompt: includes the field label, the candidate value, and the reply', () => {
+  const prompt = buildConfirmPrompt('We jumped Claude usage in August to 22k usd', 'mailing_address',
+    '22k usd in August from 5k in July. ChatGPT is 365 per user');
+  assert.match(prompt, /Requested: mailing address/);
+  assert.match(prompt, /22k usd in August/);
+  assert.match(prompt, /Claude usage/);
+  assert.match(prompt, /JSON only|Return ONLY JSON/);
+});
+
+test('parseConfirm: true ONLY on an explicit confirmed:true; everything else is false (fail safe)', () => {
+  assert.strictEqual(parseConfirm('{"confirmed": true, "reason": "real address"}'), true);
+  assert.strictEqual(parseConfirm('```json\n{"confirmed": true}\n```'), true);
+  assert.strictEqual(parseConfirm('{"confirmed": false, "reason": "software spend"}'), false);
+  assert.strictEqual(parseConfirm('{"reason":"unsure"}'), false); // missing key
+  assert.strictEqual(parseConfirm('{"confirmed":"yes"}'), false); // wrong type
+  assert.strictEqual(parseConfirm('nope'), false);
+  assert.strictEqual(parseConfirm(''), false);
 });

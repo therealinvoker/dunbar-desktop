@@ -15,7 +15,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { autoApplyProposals, isAutoApplicableAddress } = require('../lib/autoApplyInfoAnswers');
+const { autoApplyProposals, isAutoApplicableAddress, CONFIRM_FIELDS } = require('../lib/autoApplyInfoAnswers');
 const { buildInfoAnswerProposals } = require('../lib/infoReplySweep');
 const { fieldHandledSignature } = require('../lib/infoHandledSignature');
 const { isDunbarOutreach } = require('../lib/dunbarOutreach');
@@ -521,4 +521,123 @@ test('loop safety: our own outbound messages are still never mistaken for a repl
   // out of the reply stream matters more, not less. Guarded here as well as in the ack tests.
   assert.strictEqual(isDunbarOutreach('◎ Thank you Sam. I have updated your information with Ryan.'), true);
   assert.strictEqual(isDunbarOutreach('123 Main St, Springfield IL 62704'), false);
+});
+
+// ── AI FINAL-CONFIRMATION gate ─────────────────────────────────────────────────────────────────────
+// The second half of the Andrew fix: before the automatic thank-you, an independent model pass must
+// sign off on the fuzzy prose fields. A field it won't confirm is moved to review — never written,
+// never thanked — while the format-validated universals (email/phone) are not gated at all.
+
+/** Run the auto-apply with a `confirm` seam wired to the harness's real claim/apply/release. */
+function runWithConfirm(h, proposals, confirm, currentFields = () => ({})) {
+  return autoApplyProposals({
+    proposals,
+    currentFields,
+    fieldSignature: fieldHandledSignature,
+    claim: h.claim,
+    release: h.release,
+    apply: h.apply,
+    confirm,
+  });
+}
+
+test('confirm gate: mailing_address + birthday require confirmation; email/phone do not', () => {
+  assert.deepStrictEqual([...CONFIRM_FIELDS].sort(), ['birthday', 'mailing_address']);
+});
+
+test('confirm gate: a CONFIRMED address is written and thanked, and confirm sees (field, value, reply)', async () => {
+  const h = harness();
+  const seen = [];
+  const confirm = async (field, value, reply) => { seen.push({ field, value, reply }); return true; };
+
+  const { remaining, applied } = await runWithConfirm(
+    h,
+    [proposal({ answers: { mailing_address: '2 New Road' }, reply: { handle: '+1', text: 'sure, 2 New Road' } })],
+    confirm,
+  );
+
+  assert.strictEqual(applied, 1);
+  assert.strictEqual(h.acks.length, 1, 'thank-you sent after a confirmed write');
+  assert.deepStrictEqual(remaining, []);
+  assert.deepStrictEqual(seen[0], { field: 'mailing_address', value: '2 New Road', reply: 'sure, 2 New Road' });
+});
+
+test('confirm gate: an UNCONFIRMED address is NOT written and NOT thanked — it defers to review', async () => {
+  const h = harness();
+  const confirm = async () => false; // the model declines to vouch for it
+
+  const { remaining, applied } = await runWithConfirm(
+    h,
+    [proposal({ answers: { mailing_address: '2 New Road' }, reply: { handle: '+1', text: 'meh' } })],
+    confirm,
+  );
+
+  assert.strictEqual(applied, 0, 'nothing written');
+  assert.strictEqual(h.applies.length, 0);
+  assert.strictEqual(h.acks.length, 0, 'and crucially, NO thank-you texted to the friend');
+  assert.strictEqual(remaining.length, 1, 'it is left for manual review instead');
+  assert.deepStrictEqual(remaining[0].fields, ['mailing_address']);
+});
+
+test('confirm gate: email is a format-validated universal — it applies WITHOUT a confirm call', async () => {
+  const h = harness();
+  let confirmCalls = 0;
+  const confirm = async () => { confirmCalls += 1; return false; };
+
+  const { applied } = await runWithConfirm(
+    h,
+    [proposal({ answers: { email: 'sam@work.com' }, reply: { handle: '+1', text: 'sam@work.com' } })],
+    confirm,
+  );
+
+  assert.strictEqual(applied, 1, 'email auto-applies');
+  assert.strictEqual(h.acks.length, 1);
+  assert.strictEqual(confirmCalls, 0, 'confirm is never consulted for email/phone');
+});
+
+test('confirm gate: a mixed proposal writes+thanks the confirmed email while deferring the unconfirmed address', async () => {
+  const h = harness();
+  const confirm = async (field) => field !== 'mailing_address'; // decline only the address
+
+  const { remaining, applied } = await runWithConfirm(
+    h,
+    [proposal({
+      answers: { email: 'sam@work.com', mailing_address: '22k usd in August from 5k in July' },
+      reply: { handle: '+1', text: 'we jumped Claude usage to 22k usd in August' },
+    })],
+    confirm,
+  );
+
+  assert.strictEqual(applied, 1);
+  assert.deepStrictEqual(Object.keys(h.applies[0].answers), ['email'], 'only the email was written');
+  assert.deepStrictEqual(h.acks[0].fields, ['email']);
+  assert.strictEqual(remaining.length, 1);
+  assert.deepStrictEqual(remaining[0].fields, ['mailing_address'], 'the address waits for a human');
+});
+
+test("REGRESSION (Andrew): a chatty message parsed as an address is NOT auto-thanked once AI can't confirm it", async () => {
+  // These are the exact inbound messages that produced the false "I've updated your information" text.
+  // The extractor still grabs each as an "address" (that regex is unchanged here), but the confirm gate
+  // — standing in for the model saying "no, that's software spend" — stops the write and the thank-you.
+  const andrew = [
+    '- Ai Innovation Program with 2 hours of content delivered each month',
+    'We jumped Claude usage in August to 22k usd in August from 5k in July. ChatGPT is 365 per user',
+  ];
+  const confirm = async (field, _value, reply) => {
+    // A faithful model verdict: none of these replies is intentionally sharing a mailing address.
+    if (field === 'mailing_address') return false;
+    return true;
+  };
+
+  for (const text of andrew) {
+    const h = harness();
+    const { remaining, applied } = await runWithConfirm(
+      h,
+      [proposal({ answers: { mailing_address: text }, reply: { handle: '+15551110000', text } })],
+      confirm,
+    );
+    assert.strictEqual(applied, 0, `no write for: ${text}`);
+    assert.strictEqual(h.acks.length, 0, `NO thank-you for: ${text}`);
+    assert.strictEqual(remaining.length, 1, 'left for manual review');
+  }
 });

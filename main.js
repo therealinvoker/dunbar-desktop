@@ -3335,8 +3335,11 @@ async function runInfoTextbackSweep(opts = {}) {
 
     // AUTO-APPLY the answers a friend actually sent us, then let the acknowledgement follow from the
     // apply. Anything that could not be applied stays behind for manual review, so a transport failure
-    // degrades to the old confirm-then-apply flow rather than losing the answer.
-    const remaining = await autoApplyInfoProposals(filtered);
+    // degrades to the old confirm-then-apply flow rather than losing the answer. A FINAL AI
+    // confirmation (an independent model pass on the same provider) gates the fuzzy fields so a
+    // thank-you is never texted for a value the model won't vouch for — the Andrew regression.
+    const confirmInfoField = infoAnswerModel.createInfoConfirmer({ providerId, config });
+    const remaining = await autoApplyInfoProposals(filtered, confirmInfoField);
 
     // Deliver whatever is LEFT to the app-view review surface (toast → friend card). The IPC return
     // carries the same set for the chrome list, so the two surfaces can't disagree.
@@ -3360,7 +3363,7 @@ async function runInfoTextbackSweep(opts = {}) {
  * @param {Array<object>} proposals  the filtered proposals
  * @returns {Promise<Array<object>>} the proposals NOT auto-applied (for the review surface)
  */
-async function autoApplyInfoProposals(proposals) {
+async function autoApplyInfoProposals(proposals, confirm) {
   try {
     // Read the stored values ONCE per pass rather than per proposal — it is a full people scan.
     const currentByPerson = currentInfoFieldsByPerson();
@@ -3371,10 +3374,16 @@ async function autoApplyInfoProposals(proposals) {
       claim: (signature, meta) => appdb.claimAutoApplied(signature, meta),
       release: (signature) => appdb.releaseAutoApplied(signature),
       apply: (o) => applyInfoAnswerAndAcknowledge(o),
+      // FINAL AI CONFIRMATION before any automatic thank-you. Fail safe: if no confirmer could be built
+      // (shouldn't happen — every provider can at least re-extract), treat every fuzzy field as
+      // unconfirmed so it defers to manual review rather than auto-thanking on an unverified value.
+      confirm: typeof confirm === 'function' ? confirm : async () => false,
       onDiag: (d) => {
         if (d.event === 'applied') dlog(`[textback] auto-applied fields: [${(d.fields || []).join(', ')}]`);
         else if (d.event === 'failed') dlog(`[textback] auto-apply failed (${d.error}) → left for manual review`);
-        else if (d.event === 'skipped' && d.reason === 'already-applied') {
+        else if (d.event === 'deferred' && (d.unconfirmed || []).length) {
+          dlog(`[textback] auto-apply: AI did NOT confirm [${d.unconfirmed.join(', ')}] → left for manual review (no thank-you)`);
+        } else if (d.event === 'skipped' && d.reason === 'already-applied') {
           dlog('[textback] auto-apply: already applied/undone for this request → skipping');
         }
       },
