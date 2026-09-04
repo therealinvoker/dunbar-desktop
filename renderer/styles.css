@@ -3299,7 +3299,7 @@ body {
   border-top: none;
 }
 
-/* The intro row holds the "updated friends" link + a muted count; the list below reuses the review
+/* The intro row holds the "updated friends" label + a muted count; the list below reuses the review
    list's row shell (.assistant-textback-item family) so both surfaces read as one family. */
 .assistant-updated-friends-intro {
   display: flex;
@@ -3308,21 +3308,11 @@ body {
   margin: 0;
 }
 
-/* Link-style toggle (accent, borderless, underline on hover/focus) mirroring the other in-panel
-   link affordances (.assistant-snippet-toggle) — no new tokens. */
-.assistant-updated-friends-link {
-  padding: 0;
-  border: none;
-  background: none;
+/* Plain, non-interactive section label (was a link-style toggle). The list below is always shown, so
+   this is just a heading for it — accent-coloured to match the panel, but not clickable. */
+.assistant-updated-friends-label {
   color: var(--c-accent);
-  font: inherit;
   font-weight: 600;
-  cursor: pointer;
-}
-
-.assistant-updated-friends-link:hover,
-.assistant-updated-friends-link:focus-visible {
-  text-decoration: underline;
 }
 
 .assistant-updated-friends-count {

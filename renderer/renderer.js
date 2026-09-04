@@ -333,7 +333,6 @@ const els = {
   assistantTextbackList: document.getElementById('assistant-textback-list'),
   // "Updated friends": the running list of friends who responded + had their details saved (accepted).
   assistantUpdatedFriends: document.getElementById('assistant-updated-friends'),
-  assistantUpdatedFriendsToggle: document.getElementById('assistant-updated-friends-toggle'),
   assistantUpdatedFriendsCount: document.getElementById('assistant-updated-friends-count'),
   assistantUpdatedFriendsList: document.getElementById('assistant-updated-friends-list'),
   // Assistant "Recently updated": friends whose info_updated_at was stamped by a completed friend-update.
@@ -2696,12 +2695,11 @@ async function refreshAssistantProviderUi() {
   // single fixed, disabled entry so the cell always reads sensibly next to Provider.
   setGridModelForProvider(provider);
 
-  // The cloud data-egress warning lives in a persistent, ONE-TIME toast (see maybeShowCloudToast).
-  // Leaving cloud clears both the card and the "already warned" guard, so re-selecting a cloud
-  // provider warns exactly once again.
+  // The cloud data-egress warning is a persistent, ONCE-EVER toast (see maybeShowCloudToast): raised the
+  // first time a cloud provider is ever chosen, then never again — not on later loads or re-probes.
+  // Leaving cloud just clears the on-screen card; the durable "already warned" flag persists.
   if (!isCloud) {
     dismissToast(ASSISTANT_CLOUD_TOAST_KEY);
-    assistantCloudWarnedFor = null;
   }
 
   if (provider === 'mlx') {
@@ -2745,13 +2743,40 @@ function setGridModelForProvider(provider) {
   }
 }
 
-// The persistent cloud data-egress heads-up toast, keyed so it never stacks. It is a ONE-TIME warning
-// per cloud-provider selection: raised once when a cloud provider is first chosen, then NOT re-raised
-// by later re-probes, model changes, or provider-UI refreshes (which would otherwise re-pop the card).
-// A user dismissal is respected too — we don't nag. Reset to null when leaving a cloud provider (or
-// switching to the other cloud provider), so the fresh selection warns exactly once again.
+// The persistent cloud data-egress heads-up toast, keyed so it never stacks. It is a ONCE-EVER warning
+// per cloud provider: raised the first time that provider is ever chosen, then NEVER re-raised — not by
+// later re-probes, model changes, provider-UI refreshes, OR future app launches. The "already warned"
+// set is persisted in localStorage (was an in-memory guard that reset every launch, so a stored cloud
+// provider re-popped the toast on every load). A user dismissal is respected the same way.
 const ASSISTANT_CLOUD_TOAST_KEY = 'assistant-cloud-egress';
-let assistantCloudWarnedFor = null;
+const ASSISTANT_CLOUD_WARNED_KEY = 'dunbar.assistantCloudWarned';
+
+/** The cloud providers the user has already seen the egress heads-up for (durable, best-effort). */
+function loadCloudWarned() {
+  try {
+    const raw = window.localStorage.getItem(ASSISTANT_CLOUD_WARNED_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Has this cloud provider's egress heads-up already been shown (ever)? */
+function hasWarnedCloud(provider) {
+  return loadCloudWarned().includes(provider);
+}
+
+/** Remember (durably) that we've shown this provider's egress heads-up, so it never shows again. */
+function markCloudWarned(provider) {
+  try {
+    const set = new Set(loadCloudWarned());
+    set.add(provider);
+    window.localStorage.setItem(ASSISTANT_CLOUD_WARNED_KEY, JSON.stringify([...set]));
+  } catch {
+    /* best-effort */
+  }
+}
 
 function cloudProviderName(provider) {
   return provider === 'openai' ? 'OpenAI' : 'Claude (Anthropic)';
@@ -2776,11 +2801,11 @@ function showCloudToast(provider, { detail = '', kind = 'success' } = {}) {
   });
 }
 
-// Show the egress warning at most ONCE per cloud-provider selection. Repeated refreshes / model
-// changes for the SAME provider are no-ops (no re-pop, and a dismissal stays dismissed).
+// Show the egress warning at most ONCE EVER per cloud provider. Once shown, the provider is recorded in
+// durable storage, so later refreshes / model changes / app launches for the SAME provider are no-ops.
 function maybeShowCloudToast(provider, opts) {
-  if (assistantCloudWarnedFor === provider) return;
-  assistantCloudWarnedFor = provider;
+  if (hasWarnedCloud(provider)) return;
+  markCloudWarned(provider);
   showCloudToast(provider, opts);
 }
 
@@ -5708,8 +5733,9 @@ function buildUpdatedFriendItem(entry) {
   return item;
 }
 
-/** Paint the "updated friends" section from the persisted history (newest-first). Hidden until there is
- *  at least one accepted update; the list stays collapsed until the "updated friends" link expands it. */
+/** Paint the "updated friends" section from the persisted history (newest-first). The whole section is
+ *  hidden until there is at least one accepted update; the list itself is always shown (it's a plain,
+ *  non-interactive label + list now, not a collapsible link). */
 function renderUpdatedFriends() {
   const section = els.assistantUpdatedFriends;
   const listEl = els.assistantUpdatedFriendsList;
@@ -5723,30 +5749,12 @@ function renderUpdatedFriends() {
   }
   section.hidden = false;
   listEl.replaceChildren(...entries.map(buildUpdatedFriendItem));
-  const summary = window.DunbarInfoReview.updatedFriendsSummary(entries);
-  // The link is labelled "updated friends"; the muted count sits beside it as "(N)" to avoid repeating
-  // the word "friends", while the fuller phrase drives the toggle's accessible name.
+  // The label reads "updated friends"; the muted count sits beside it as "(N)" to avoid repeating the
+  // word "friends".
   if (els.assistantUpdatedFriendsCount) els.assistantUpdatedFriendsCount.textContent = `(${entries.length})`;
-  if (els.assistantUpdatedFriendsToggle) {
-    els.assistantUpdatedFriendsToggle.setAttribute(
-      'aria-label',
-      `updated friends — show ${summary} who responded and updated their details`,
-    );
-  }
   // The card hosts this footer, so a first-ever accepted update must make the (otherwise-hidden) card
   // appear even when nothing is pending.
   refreshTextbackCardVisibility();
-}
-
-/** Expand/collapse the updated-friends list from the "updated friends" link (aria-expanded in step). */
-function toggleUpdatedFriends() {
-  const listEl = els.assistantUpdatedFriendsList;
-  if (!listEl) return;
-  const willOpen = listEl.hidden;
-  listEl.hidden = !willOpen;
-  if (els.assistantUpdatedFriendsToggle) {
-    els.assistantUpdatedFriendsToggle.setAttribute('aria-expanded', String(willOpen));
-  }
 }
 
 // ── "Recently updated" (Assistant page): friends whose info was updated by a COMPLETED friend-update ──
@@ -7249,11 +7257,6 @@ renderSectionFromCache();
       const isOpen = els.assistantSettingsBody ? !els.assistantSettingsBody.hidden : true;
       setAssistantSettingsOpen(!isOpen);
     });
-  }
-
-  // "Updated friends" link: expand/collapse the list of friends who responded + updated their details.
-  if (els.assistantUpdatedFriendsToggle) {
-    els.assistantUpdatedFriendsToggle.addEventListener('click', toggleUpdatedFriends);
   }
 
   // Record info updates applied through main (the review-row accept AND the vCard photo auto-fill) into
