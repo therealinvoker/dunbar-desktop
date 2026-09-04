@@ -1,33 +1,28 @@
 {
-  "version": "1.5.3",
-  "date": "2026-09-02",
+  "version": "1.5.4",
+  "date": "2026-09-04",
   "platforms": [
     "desktop"
   ],
   "highlights": [
     {
-      "type": "new",
-      "text": "Use your own OpenAI or Claude API key with the Assistant — Dunbar finds keys already on your Mac and lets you pick a specific cloud model",
+      "type": "fixed",
+      "text": "Before the Assistant saves an address or birthday a friend texts back — and thanks them for it — it now double-checks that the message really was them sharing that detail, so an ordinary line of conversation can never be mistaken for your friend's information",
       "platform": "desktop"
     },
     {
-      "type": "new",
-      "text": "A one-time heads-up now appears when you choose a cloud model, so it's always clear when message text would leave your Mac",
-      "platform": "desktop"
-    },
-    {
-      "type": "improved",
-      "text": "Cleaner Assistant setup: Provider and Model sit side by side, with review and history-range settings below",
+      "type": "fixed",
+      "text": "The \"runs in the cloud\" heads-up for a cloud model now appears only once, instead of popping up again every time you open Assistant settings",
       "platform": "desktop"
     },
     {
       "type": "improved",
-      "text": "\"All messages\" now scans your full iMessage and WhatsApp history — the old per-source limit that quietly capped the scan is gone",
+      "text": "The list of friends who recently updated their details is now shown at a glance, without an extra click",
       "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.5.3",
-  "notesText": "New\n• Use your own OpenAI or Claude API key with the Assistant — Dunbar finds keys already on your Mac and lets you pick a specific cloud model\n• A one-time heads-up now appears when you choose a cloud model, so it's always clear when message text would leave your Mac\n\nImproved\n• Cleaner Assistant setup: Provider and Model sit side by side, with review and history-range settings below\n• \"All messages\" now scans your full iMessage and WhatsApp history — the old per-source limit that quietly capped the scan is gone",
+  "url": "https://thedunbar.app/releases#1.5.4",
+  "notesText": "Improved\n• The list of friends who recently updated their details is now shown at a glance, without an extra click\n\nFixed\n• Before the Assistant saves an address or birthday a friend texts back — and thanks them for it — it now double-checks that the message really was them sharing that detail, so an ordinary line of conversation can never be mistaken for your friend's information\n• The \"runs in the cloud\" heads-up for a cloud model now appears only once, instead of popping up again every time you open Assistant settings",
   "source": "curated",
-  "generatedAt": "2026-09-03T03:45:36.303Z"
+  "generatedAt": "2026-09-04T13:48:33.972Z"
 }
