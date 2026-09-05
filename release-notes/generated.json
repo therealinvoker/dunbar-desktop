@@ -1,33 +1,18 @@
 {
-  "version": "1.5.5",
-  "date": "2026-09-04",
+  "version": "1.5.6",
+  "date": "2026-09-05",
   "platforms": [
     "desktop"
   ],
   "highlights": [
     {
-      "type": "new",
-      "text": "Photos, videos and GIFs your friends send over WhatsApp now appear right inside the conversation, the same way iMessage photos always have",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "Messages you send from Dunbar now go to the number your conversation is actually happening on. If a friend had more than one number, a message could previously be addressed to the wrong one and quietly fail to arrive",
-      "platform": "desktop"
-    },
-    {
       "type": "improved",
-      "text": "Opening a conversation full of photos is dramatically faster, and returning to one you've already opened is now instant",
-      "platform": "desktop"
-    },
-    {
-      "type": "improved",
-      "text": "The inbox appears sooner when you launch Dunbar, and clicking between conversations no longer stutters",
+      "text": "Small behind-the-scenes improvements",
       "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.5.5",
-  "notesText": "New\n• Photos, videos and GIFs your friends send over WhatsApp now appear right inside the conversation, the same way iMessage photos always have\n\nImproved\n• Opening a conversation full of photos is dramatically faster, and returning to one you've already opened is now instant\n• The inbox appears sooner when you launch Dunbar, and clicking between conversations no longer stutters\n\nFixed\n• Messages you send from Dunbar now go to the number your conversation is actually happening on. If a friend had more than one number, a message could previously be addressed to the wrong one and quietly fail to arrive",
+  "url": "https://thedunbar.app/releases#1.5.6",
+  "notesText": "Improved\n• Small behind-the-scenes improvements",
   "source": "curated",
-  "generatedAt": "2026-09-05T02:49:55.621Z"
+  "generatedAt": "2026-09-05T14:11:04.286Z"
 }
