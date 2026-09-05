@@ -446,6 +446,14 @@ async function hydratePhoneDbBytes(bytes, logLabel, perf = null) {
       console.log(`[sync] ${logLabel} completed with no changes outside a pairing — staying silent`);
     }
   });
+  // Desktop pairing funnel (success): a phone DB hydrated WHILE the user is actively pairing (they
+  // opened the Pair-devices overlay in the last few minutes) is the "paired" moment. Gated on the same
+  // `isPairingSessionActive()` the toast uses, so routine background reconciles — the phone calls home
+  // on every foreground — never count as a pairing. Forwarded through the app view's consent-gated
+  // pipeline (a no-op if analytics are off); best-effort, never blocks the sync.
+  if (isPairingSessionActive()) {
+    captureAppViewEvent('desktop_paired', { direction: logLabel, changed });
+  }
   // PRIMARY TRIGGER for the automatic Assistant pass: a sync just brought people to this Mac, which is
   // exactly the "I added someone on my phone while I was out, then got home" case. Fires only on a
   // people INCREASE — the phone calls home on every foreground and a zero-delta reconcile has nothing
@@ -491,6 +499,11 @@ function logHydratePerf(perf, note) {
  */
 async function runDesktopPush(bytes, mergerLabel) {
   console.log(`[sync] push START (reusable-push) from ${mergerLabel} · received ${bytes.length} bytes`);
+  // Desktop pairing funnel (attempt): a phone actually reached this Mac and started transferring while
+  // the user is pairing. Gated so a routine call-home push outside a pairing session doesn't count.
+  if (isPairingSessionActive()) {
+    captureAppViewEvent('desktop_pair_sync_started', { direction: 'push' });
+  }
   // MEASUREMENT ONLY. Everything this function does happens while the phone's `PERF sync upload` timer
   // is still running, so this breakdown is the Mac's half of that number — see lib/syncPhaseTimer.js
   // and the `[sync] push PERF` line lib/dbServe.js emits for the transport half.
@@ -508,6 +521,12 @@ async function runDesktopPush(bytes, mergerLabel) {
     const failure = syncNotify.buildSyncFailureMessage(err);
     const toastDelivered = pushSyncToast({ error: true, reason: failure.body, message: failure });
     notifySyncCompletion(failure, { toastDelivered });
+    // Desktop pairing funnel (drop-off): a push that failed while the user was pairing. The coarse
+    // error code (never the user-facing message body) is enough to tell a Wi-Fi/timeout drop from a
+    // refused/bad-bytes one without carrying anything identifying.
+    if (isPairingSessionActive()) {
+      captureAppViewEvent('desktop_pair_failed', { direction: 'push', code: (err && err.code) || null });
+    }
     return { ok: false };
   }
 }
@@ -522,6 +541,12 @@ async function runDesktopConverge(merger, source) {
   console.log(
     `[sync] converge START (${source}) merger=${merger.host}:${merger.port} ctoken=${tokenTag(merger.token)} · before people=${before.people} circles=${before.circles} touchpoints=${before.touchpoints}`,
   );
+  // Desktop pairing funnel (attempt): the Mac is pulling the phone's DB to converge while the user is
+  // pairing. Gated on an active pairing session so the reusable Connect-sources QR's background
+  // converges don't inflate the funnel's attempt step.
+  if (isPairingSessionActive()) {
+    captureAppViewEvent('desktop_pair_sync_started', { direction: 'converge', source });
+  }
   try {
     console.log(`[sync] converge fetchFullDb http://${merger.host}:${merger.port}/db.sqlite?token=${tokenTag(merger.token)}`);
     // Throttle byte progress (first tick, every ~5%, and the terminal 100%) and forward it to the
@@ -576,6 +601,11 @@ async function runDesktopConverge(merger, source) {
     const failure = syncNotify.buildSyncFailureMessage(err);
     const toastDelivered = pushSyncToast({ error: true, reason: failure.body, message: failure });
     notifySyncCompletion(failure, { toastDelivered });
+    // Desktop pairing funnel (drop-off): a converge pull that failed while the user was pairing —
+    // the counterpart to the push failure above. Coarse error code only, never the message body.
+    if (isPairingSessionActive()) {
+      captureAppViewEvent('desktop_pair_failed', { direction: 'converge', code: (err && err.code) || null });
+    }
   }
 }
 
@@ -773,6 +803,33 @@ let mainWindow = null;
 // 'web-contents-created'). The MCP write bridge forwards create_friend/update_friend into it via
 // executeJavaScript. Null until the webview attaches / after it's destroyed.
 let appViewContents = null;
+
+/**
+ * Forward a product-analytics milestone observed in the SHELL into the app view's ONE analytics
+ * pipeline, by calling the `window.__dunbarCaptureEvent` hook that `DesktopAnalyticsBridge` registers
+ * in the embedded app. This is how desktop-only flows (the pairing funnel) become measurable WITHOUT a
+ * second, shell-side PostHog client: the app view owns the consent-gated, deduped, batched SDK, and
+ * everything forwarded here inherits its global props (is_desktop:true, platform:'web', OTA identity)
+ * so the desktop funnel lines up with the app's own events.
+ *
+ * Best-effort by construction: a null/destroyed guest, an embedded app bundle too old to expose the
+ * hook (the `&&` guard), or an opted-out user (captureEvent is itself a silent no-op) all resolve to
+ * "capture nothing". Never throws — a rejected executeJavaScript is swallowed — so an analytics
+ * forward can never disturb the pairing/sync path it observes. `void` keeps the injected script's
+ * return synchronous (captureEvent is async) so nothing crosses the boundary to be cloned.
+ */
+function captureAppViewEvent(event, properties = {}) {
+  if (!appViewContents || appViewContents.isDestroyed()) return;
+  try {
+    appViewContents
+      .executeJavaScript(
+        `void (window.__dunbarCaptureEvent && window.__dunbarCaptureEvent(${JSON.stringify(event)}, ${JSON.stringify(properties)}));`,
+      )
+      .catch(() => {});
+  } catch {
+    // executeJavaScript can throw synchronously if the guest went away between the guard and the call.
+  }
+}
 // The last in-app theme preference applied to the chrome (via setChromeTheme). Also used to resolve
 // the color scheme forced onto the embedded app <webview> (see applyAppViewColorScheme). Undefined
 // until the first setChromeTheme call, which means "follow the OS".
@@ -5723,6 +5780,12 @@ ipcMain.handle('sync-devices-serve', async () => {
   // received in the next few minutes announces its completion (confirming the pair), while routine
   // background reconciles outside this window stay silent. See `isPairingSessionActive`.
   lastPairDevicesOverlayAt = Date.now();
+  // Desktop pairing funnel (intent): the user opened the dedicated Pair-devices overlay and is being
+  // shown the QR. This is the first step of the desktop funnel (app_opened → here → sync_started →
+  // paired). The always-on Connect-sources QR (`connect-sync-serve`) is deliberately NOT counted — it
+  // renders eagerly at boot, so it isn't a reliable "the user is pairing right now" signal, the same
+  // reason it doesn't arm `isPairingSessionActive`.
+  captureAppViewEvent('desktop_pair_qr_shown');
   const started = await ensureReusableSyncServer();
   return reusableSyncQrPayload(started);
 });
