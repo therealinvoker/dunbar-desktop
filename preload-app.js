@@ -127,10 +127,40 @@ globalThis.__dunbarMessages = {
   // Access and scopes to the user's own contacts.
   recentDirections(params) {
     try {
-      return ipcRenderer.invoke('messages-recent-directions', params || {});
+      // [perf] stamp send-time so main can log the renderer→main IPC queue latency (Date.now() is the
+      // SAME wall clock in the guest and main on one machine). This localizes Inbox-open lag to the IPC
+      // hop vs main-side work when the app's `[perf] inbox recentDirections IPC` round-trip is large.
+      return ipcRenderer.invoke('messages-recent-directions', { ...(params || {}), sentAt: Date.now() });
     } catch (err) {
       return Promise.resolve({ available: false, directions: [], unmatched: [], error: String(err) });
     }
+  },
+  // Subscribe to main's PUSH of the latest recentDirections scan — the SAME snapshot the dock badge is
+  // computed from. Main emits on boot / focus / resume / its 30s tick, so the Today inbox can update
+  // live WITHOUT running its own chat.db poll (the heavy scan happens once, in main, for both). Returns
+  // an unsubscribe. Only newer desktop builds expose it; the app falls back to polling `recentDirections`
+  // (now cache-served, so cheap) when it's absent.
+  onRecentDirections(callback) {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, payload) => {
+      try {
+        callback(payload);
+      } catch {
+        /* a listener throw must never break the ipc channel */
+      }
+    };
+    try {
+      ipcRenderer.on('desktop-recent-directions', handler);
+    } catch {
+      return () => {};
+    }
+    return () => {
+      try {
+        ipcRenderer.removeListener('desktop-recent-directions', handler);
+      } catch {
+        /* already torn down */
+      }
+    };
   },
   // Bring a tapped GROUP thread's native app (Messages / WhatsApp) to the foreground — we can't
   // deep-link to a specific group, so this is the reliable "take me there" for a group row. Always

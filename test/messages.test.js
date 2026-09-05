@@ -191,6 +191,30 @@ test('getThread merges Messages + WhatsApp into one ascending timeline from inje
   assert.equal(result.items[0].text, 'coffee?');
 });
 
+test('getThreadAsync returns exactly what getThread returns (it only parallelizes the transcodes)', async () => {
+  const args = {
+    contacts: CONTACTS,
+    personId: 'p1',
+    db: makeThreadChatDb(),
+    waDb: makeThreadWaDb(),
+    whatsappAvailable: true,
+  };
+
+  assert.deepEqual(await messages.getThreadAsync({ ...args }), messages.getThread({ ...args }));
+});
+
+test('getThreadAsync degrades to the same typed envelope when the read throws', async () => {
+  const boom = () => {
+    throw new Error('database is locked');
+  };
+  const args = { contacts: CONTACTS, personId: 'p1', db: { prepare: boom }, whatsappAvailable: false };
+
+  const asyncResult = await messages.getThreadAsync({ ...args });
+  assert.deepEqual(asyncResult, messages.getThread({ ...args }));
+  assert.equal(asyncResult.available, false);
+  assert.match(asyncResult.error, /database is locked/);
+});
+
 test('getThread shows Messages only (available, whatsappAvailable:false) when WhatsApp is unavailable', () => {
   const result = messages.getThread({
     contacts: CONTACTS,

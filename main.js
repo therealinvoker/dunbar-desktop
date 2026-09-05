@@ -128,6 +128,7 @@ const MAIL_ENABLED_SETTING = 'assistant_mail_enabled';
 const MAIL_TOUCHPOINTS_ENABLED_SETTING = 'mail_touchpoints_enabled';
 const messages = require('./lib/messages');
 const messagesSend = require('./lib/messagesSend');
+const outboundTarget = require('./lib/outboundTarget');
 const whatsappSend = require('./lib/whatsappSend');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
@@ -1849,6 +1850,35 @@ function applyChromeThemeFromDb() {
 let unreadBadgeTimer = null;
 let lastDockBadge = -1;
 const UNREAD_BADGE_POLL_MS = 30 * 1000;
+
+// ── recentDirections scan coalescing + contacts cache (Inbox-lag fix, Phase 1) ──────────────────────
+// The badge refresher runs a FULL 8.3k-contact + chat.db/WhatsApp scan SYNCHRONOUSLY on the main thread
+// on boot / every focus / 30s / resume. While one runs, the Today inbox's cache-first
+// `messages-recent-directions` IPC can't be serviced — measured ~3.6s queued behind the boot flurry
+// (boot + the focus that fires as the window appears stacking back-to-back), and ~1.2s when an interval
+// / focus scan overlaps an Inbox interaction. Two cheap guards cut that main-thread occupancy without
+// changing what the badge shows:
+//   1) COALESCE — skip a scan whose result would be near-identical to one that JUST ran (the boot+focus
+//      double-fire, rapid chrome↔webview focus). The 30s interval still guarantees freshness.
+//   2) CONTACTS CACHE — the ~8.3k-row `listContactsForSearch()` is reloaded on every scan; cache it on a
+//      short TTL so back-to-back scans reuse it. Contacts change rarely mid-session and the badge
+//      tolerates brief staleness. (Phase 2 moves the scan itself off-thread; this trims it meanwhile.)
+let lastBadgeScanAt = 0;
+// Below the 30s interval, above a focus/boot burst — long enough to drop stacked triggers, short enough
+// that a genuine return-to-app (focus after being away) still refreshes.
+const BADGE_SCAN_COALESCE_MS = 5 * 1000;
+let contactsForScanCache = null; // { at: number, list: object[] } | null
+const CONTACTS_SCAN_CACHE_TTL_MS = 60 * 1000;
+/** Search-contacts list for the recency scans, cached on a short TTL to spare the main thread the ~8.3k-row reload every scan. */
+function getContactsForScan() {
+  const now = Date.now();
+  if (contactsForScanCache && now - contactsForScanCache.at < CONTACTS_SCAN_CACHE_TTL_MS) {
+    return contactsForScanCache.list;
+  }
+  const list = appdb.listContactsForSearch();
+  contactsForScanCache = { at: now, list };
+  return list;
+}
 // Mirror of CONVERSATION_WINDOW_MS in dunbar-app's TodayStream.tsx: how far back the inbox draws
 // conversations. The badge must use the SAME window as the list, or it reports unread threads too old
 // to be rendered anywhere. Change both together.
@@ -2068,6 +2098,34 @@ function readInboxOverlay(key) {
   }
 }
 
+// ── Today inbox recency cache (shared with the dock-badge scan) ─────────────────────────────────────
+// The dock-badge refresher (refreshUnreadBadge) already runs the FULL chat.db + WhatsApp
+// `recentDirections` scan on boot / focus / resume / every 30s, then keeps only the unread count. We
+// cache its full result here so the Today inbox's `messages-recent-directions` IPC can answer from a
+// WARM snapshot — an instant first paint instead of the cold scan it used to kick the moment the tab
+// opened — and PUSH each refresh into the app view so an open inbox updates live without its own poll.
+// The scan is computed with ALL contacts, so the cache is a SUPERSET of any subset the renderer asks
+// for (the renderer maps by personId, so extra rows are inert). See the IPC handler + emitRecentDirections.
+let recentDirectionsCache = null; // { at: number, result: object } | null
+// How long the inbox IPC serves the cached snapshot without recomputing. Comfortably longer than the
+// 30s badge cadence so a first open is a cache hit, short enough that a manual IPC miss is never stale.
+const RECENT_DIRECTIONS_CACHE_TTL_MS = 45 * 1000;
+
+/**
+ * Push the latest recentDirections snapshot into the app <webview> guest so an open Today inbox updates
+ * live (P2: main-driven push replaces the app's own chat.db poll). Fire-and-forget; a torn-down guest
+ * or a send failure is harmless — the next refresh repaints and the app still has its cache-first fetch.
+ */
+function emitRecentDirections(result) {
+  try {
+    if (appViewContents && !appViewContents.isDestroyed()) {
+      appViewContents.send('desktop-recent-directions', result);
+    }
+  } catch {
+    /* guest gone mid-send / non-serializable — the next badge tick re-pushes */
+  }
+}
+
 /**
  * Recompute the unread count straight from chat.db (+ WhatsApp) via the SAME reader the Today inbox
  * uses, so the badge matches the inbox: a genuinely UNREAD inbound 1:1 message (`is_read = 0`), whether
@@ -2080,18 +2138,40 @@ function refreshUnreadBadge(reason = 'poll') {
   // 30s 'interval' tick stays quiet unless the count actually changes, so it never spams the log.
   const verbose = reason !== 'interval';
   try {
+    // COALESCE: drop a scan whose data would duplicate one that just ran (boot+focus stacking on
+    // startup, rapid chrome↔webview focus). Keeps the main thread free for the Inbox IPC. 'boot' always
+    // runs (it warms the cache for the first Inbox open); the 30s interval guarantees eventual freshness.
+    const nowStart = Date.now();
+    if (reason !== 'boot' && nowStart - lastBadgeScanAt < BADGE_SCAN_COALESCE_MS) {
+      dlog(`[perf] recentDirections scan (${reason}): coalesced (last scan ${nowStart - lastBadgeScanAt}ms ago)`);
+      return;
+    }
     if (!probeFullDiskAccess().granted) {
       if (verbose) console.log(`[dunbar] unread badge (${reason}): 0 — Full Disk Access not granted`);
       paintUnreadBadge(0);
       return;
     }
-    const contacts = appdb.listContactsForSearch();
+    const contacts = getContactsForScan();
+    const scanStart = Date.now();
     const res = messages.recentDirections({ contacts });
+    lastBadgeScanAt = Date.now();
+    // [perf] the background scan that WARMS the inbox cache. Its cadence (boot / focus / resume / 30s)
+    // is what makes a later inbox open a cache hit — so this is the number that must land before the
+    // user first clicks Inbox. Gated on DUNBAR_DEBUG via dlog.
+    dlog(
+      `[perf] recentDirections scan (${reason}): ${Date.now() - scanStart}ms ` +
+        `(contacts ${contacts.length}, dirs ${res?.directions?.length ?? 0})`,
+    );
     if (!res || res.available === false) {
       if (verbose) console.log(`[dunbar] unread badge (${reason}): 0 — Messages store unavailable`);
       paintUnreadBadge(0);
       return;
     }
+    // Share this full scan with the Today inbox (P1 cache + P2 push): the badge and the inbox now run
+    // ONE scan between them instead of each opening chat.db separately. Cache it for the cache-first IPC
+    // and push it to the app so an already-open inbox reorders live without polling.
+    recentDirectionsCache = { at: Date.now(), result: res };
+    emitRecentDirections(res);
     // Count BOTH tiers the inbox renders, so the badge equals what the user can see there:
     //   • `directions` — saved contacts whose latest inbound message is unread.
     //   • `unmatched`  — unsaved handles (unknown numbers, shortcodes, businesses) with an unread
@@ -2205,6 +2285,11 @@ app.whenReady().then(async () => {
   // Point the per-message text-back extraction cache at its desktop-local JSON file (Mac-only, never
   // synced). This memoizes the LLM `extractModel` so an unactioned ask isn't re-modeled every sweep.
   infoExtractCache.configure(path.join(app.getPath('userData'), 'info-extract-cache.json'));
+  // Persist HEIC→JPEG thread-photo transcodes under userData rather than the OS temp dir, so they
+  // survive a relaunch. Each one is a ~356ms synchronous `sips` spawn on main, and the inbox restores
+  // its selected conversation at launch: a startup profile put 1797ms (27% of main's busy boot) inside
+  // these spawns, which is what delayed the app view's first recentDirections invoke by ~3.6s.
+  messages.configureAttachmentCache(path.join(app.getPath('userData'), 'attachment-cache'));
   // Now that the shared DB is up, match the chrome to the app's saved in-app theme preference (the DB
   // may already carry a light/dark choice from a prior run or a sync). Live toggles update it later
   // over the `set-chrome-theme` IPC.
@@ -3121,6 +3206,9 @@ async function resolveAutoOutboundActive() {
 // The app offers the text-back option only when all three are true. Always resolves (never throws): a
 // provider-probe failure maps llm→false so the flow degrades cleanly to link-only. This is the
 // app-view counterpart of the chrome's `check-fda` + `assistant-check-provider`.
+// Last `[assistant] capabilities:` line emitted, so the change-gated dlog below fires once per real
+// transition instead of once per probe (the rail poll + app-view re-checks hit this handler constantly).
+let lastCapabilitiesLogLine = null;
 ipcMain.handle('app-capabilities', async () => {
   const fda = Boolean(probeFullDiskAccess().granted);
   const textBackEnabled = appdb.getSetting(ASSISTANT_TEXTBACK_ENABLED_KEY) !== 'false';
@@ -3138,10 +3226,16 @@ ipcMain.handle('app-capabilities', async () => {
   }
   // Non-PII gate snapshot — this is the SINGLE line that explains why a sweep does/doesn't run (the
   // chrome renderer pre-gates on exactly these values, and its console is not forwarded here).
-  dlog(
+  // CHANGE-GATED: the rail poll + every app-view re-evaluation calls this handler, so logging on each
+  // hit spammed the same line dozens of times. The values almost never change, so we only emit when the
+  // snapshot actually differs from the last one logged — one line per real transition, not per probe.
+  const capsLine =
     `[assistant] capabilities: fda=${fda} llm=${llm} provider=${providerId}` +
-      `${llmReason ? ` (${llmReason})` : ''} textBackEnabled=${textBackEnabled}`,
-  );
+    `${llmReason ? ` (${llmReason})` : ''} textBackEnabled=${textBackEnabled}`;
+  if (capsLine !== lastCapabilitiesLogLine) {
+    lastCapabilitiesLogLine = capsLine;
+    dlog(capsLine);
+  }
   return { fda, llm, textBackEnabled };
 });
 
@@ -3637,7 +3731,14 @@ async function maybeAcknowledgeInfoAnswer({ token, personId, appliedFields, repl
       return { sent: false, reason: 'nothing-to-say' };
     }
 
-    const res = await messagesSend.sendMessage({ handle, body });
+    // Route to the handle/service the live conversation is actually on — the SAME resolver the manual
+    // compose bar uses (resolveComposeTarget → lib/outboundTarget). Without this the ack sent with the
+    // raw handle and NO service, so Messages tried iMessage-first: on a TEXT-ONLY (SMS) thread — a
+    // green-bubble conversation like Harry's — that put out a blue iMessage that silently went "Not
+    // Delivered". Falls back to the given handle + default service when nothing resolves (no FDA / no
+    // chat.db history), so it only ever narrows to a better target, never blocks the ack.
+    const { handle: ackHandle, service } = resolveComposeTarget(handle);
+    const res = await messagesSend.sendMessage({ handle: ackHandle, body, service });
     if (!res || res.ok !== true) {
       // A transient Messages/Automation failure must not permanently consume the one-shot.
       appdb.releaseAutoOutbox('ack', token);
@@ -5071,7 +5172,9 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
     beforeMacSeconds,
     limit,
   } = params || {};
-  return messages.getThread({
+  // Async variant: the page's un-converted HEIC photos transcode in PARALLEL, and main's event loop
+  // stays free to answer other invokes while `sips` runs instead of blocking on each one in turn.
+  return messages.getThreadAsync({
     personId,
     handle,
     contacts,
@@ -5091,14 +5194,40 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
 // other chat.db readers: with no FDA we return `available:false, needsFullDiskAccess:true` and never
 // touch the DB. `personIds` narrows the appdb contact scope so we only resolve the people on screen.
 ipcMain.handle('messages-recent-directions', async (_event, params = {}) => {
+  // [perf] renderer→main IPC latency: the guest stamps `sentAt` (same wall clock on one machine), so this
+  // delta is the time the invoke spent in transit + queued behind main's work BEFORE the handler ran. A
+  // large value here (with a small serve time below) means the lag is main being busy when the invoke
+  // arrives — NOT the scan and NOT the renderer. Gated on DUNBAR_DEBUG via dlog.
+  if (typeof params.sentAt === 'number') {
+    dlog(`[perf] messages-recent-directions IPC: received (queue ${Date.now() - params.sentAt}ms)`);
+  }
   const fda = probeFullDiskAccess();
   if (!fda.granted) return { available: false, directions: [], unmatched: [], needsFullDiskAccess: true };
-  const ids = Array.isArray(params.personIds)
-    ? new Set(params.personIds.filter((id) => typeof id === 'string' && id))
-    : null;
-  const all = appdb.listContactsForSearch();
-  const contacts = ids ? all.filter((c) => c && ids.has(c.personId)) : all;
+  // Cache-first (P1): the dock-badge refresher keeps a warm FULL scan in `recentDirectionsCache` (boot /
+  // focus / resume / 30s), so the FIRST open of the Inbox is an instant cache hit instead of a cold
+  // chat.db + WhatsApp scan. `personIds` is intentionally IGNORED on a hit — the cached result is
+  // computed with ALL contacts, a superset the renderer maps by personId (extra rows are inert, and
+  // `unmatched` is actually MORE accurate for being resolved against every contact, not just the subset
+  // on screen). On a miss/stale entry we compute once and cache it; the next badge tick keeps it warm.
+  const cached = recentDirectionsCache;
+  if (cached && Date.now() - cached.at < RECENT_DIRECTIONS_CACHE_TTL_MS) {
+    // [perf] cache hit → the Inbox first-paint should be near-instant (see the app's [perf] inbox logs).
+    dlog(`[perf] messages-recent-directions IPC: cache hit (age ${Date.now() - cached.at}ms)`);
+    return cached.result;
+  }
+  const contacts = getContactsForScan();
+  const t0 = Date.now();
   const result = messages.recentDirections({ contacts });
+  lastBadgeScanAt = Date.now();
+  // [perf] cache MISS → this call paid the full chat.db + WhatsApp scan. If the Inbox feels slow to
+  // open and this is large, the badge pre-warm didn't land first — check its cadence, not the renderer.
+  dlog(
+    `[perf] messages-recent-directions IPC: cache miss → scan ${Date.now() - t0}ms ` +
+      `(contacts ${contacts.length}, dirs ${result?.directions?.length ?? 0}, unmatched ${result?.unmatched?.length ?? 0})`,
+  );
+  if (result && result.available !== false) {
+    recentDirectionsCache = { at: Date.now(), result };
+  }
   // Diagnostic (only when there ARE unsaved recent threads to file): confirms the "mirror Messages
   // inbox" reader is live and shows which handles the app will auto-file into the intake circle.
   if (result && Array.isArray(result.unmatched) && result.unmatched.length > 0) {
@@ -5122,6 +5251,51 @@ ipcMain.handle('messages-recent-directions', async (_event, params = {}) => {
 // temp file for `send (POSIX file …)` and delete it right after. Always resolves (never throws) with a
 // structured result: { ok:true, via } on send, or { ok:false, code, error, needsAutomationPermission? }
 // (code:'denied' when Automation isn't authorized). See lib/messagesSend.js.
+// Normalize a handle for equality: emails lowercased; phones reduced to their trailing 10 digits, so
+// `+14379973912`, `4379973912`, and `(437) 997-3912` all compare equal. Empty when not handle-shaped.
+function normalizeHandleKey(value) {
+  const v = typeof value === 'string' ? value.trim() : '';
+  if (!v) return '';
+  if (v.includes('@')) return v.toLowerCase();
+  const digits = v.replace(/[^0-9]/g, '');
+  return digits.length >= 7 ? digits.slice(-10) : '';
+}
+
+// Resolve WHERE an inbox/compose Messages send should ACTUALLY go. The composer addresses the friend's
+// STORED handle, which can be a number the live conversation isn't on — and may not even be iMessage-
+// deliverable, in which case Messages accepts the AppleEvent (we report success) and the blue bubble
+// then silently goes "Not Delivered" (Daniel Dubois: primary +1 437… bounced, real thread on +1 647…).
+// We expand the given handle to the friend's full set of numbers/emails and ask chat.db which one their
+// most-recent DELIVERED message is on, over which service — the number that demonstrably reaches them.
+// FDA-gated (it reads chat.db); on anything unresolved we keep the given handle + default service, so
+// this only ever narrows to a BETTER target, never blocks a send. See lib/outboundTarget.js.
+function resolveComposeTarget(handle) {
+  const fallback = { handle, service: '' };
+  try {
+    if (!handle || !probeFullDiskAccess().granted) return fallback;
+    const key = normalizeHandleKey(handle);
+    let candidates = [handle];
+    if (key) {
+      const owner = appdb
+        .listContactsForSearch()
+        .find((c) => Array.isArray(c.values) && c.values.some((v) => normalizeHandleKey(v) === key));
+      if (owner && Array.isArray(owner.values) && owner.values.length > 0) candidates = owner.values;
+    }
+    const target = outboundTarget.resolveOutboundTarget({ handles: candidates });
+    if (target && target.handle) {
+      if (normalizeHandleKey(target.handle) !== key || target.service === 'sms') {
+        console.log(
+          `[messages-send] routed to live thread: ${handle} → ${target.handle} via ${target.service}`,
+        );
+      }
+      return { handle: target.handle, service: target.service || '' };
+    }
+  } catch (err) {
+    console.warn(`[messages-send] target resolution skipped: ${describeError(err)}`);
+  }
+  return fallback;
+}
+
 ipcMain.handle('messages-send', async (_event, params = {}) => {
   const handle = typeof params.handle === 'string' ? params.handle : '';
   const body = typeof params.body === 'string' ? params.body : '';
@@ -5138,7 +5312,10 @@ ipcMain.handle('messages-send', async (_event, params = {}) => {
       });
       attachmentPath = tempPath;
     }
-    return await messagesSend.sendMessage({ handle, body, attachmentPath });
+    // Route to the handle/service the live conversation is on (fixes wrong-number + force-iMessage
+    // "Not Delivered"); falls back to the given handle when nothing resolves.
+    const { handle: sendHandle, service } = resolveComposeTarget(handle);
+    return await messagesSend.sendMessage({ handle: sendHandle, body, attachmentPath, service });
   } catch (err) {
     return { ok: false, code: 'failed', error: err && err.message ? err.message : String(err) };
   } finally {

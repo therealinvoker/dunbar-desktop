@@ -6891,6 +6891,25 @@ renderSectionFromCache();
     const js = `window.dispatchEvent(new CustomEvent('dunbar:navigate', { detail: ${JSON.stringify(route)} }));`;
     appWebview.executeJavaScript(js).catch(() => {});
   }
+
+  // Hand keyboard/click focus to the app <webview> guest. A CHROME-driven navigation (a top-bar tab
+  // click, a nudge deep link) leaves focus on the chrome element that triggered it, so the guest is
+  // UNFOCUSED. Electron then spends the user's FIRST click inside the guest transferring focus to the
+  // webview rather than landing on the clicked element — most visibly, clicking straight into the
+  // Inbox message field does nothing until a second click. Focusing the guest here pre-empts that so
+  // the first click lands on the field. Deferred a frame so it follows the route dispatch and any
+  // Assistant-chrome teardown (which can briefly toggle the webview's visibility). Safe/no-op when the
+  // webview isn't ready or is occluded (a hidden element can't take focus). Never throws.
+  function focusAppWebview() {
+    requestAnimationFrame(() => {
+      if (!appWebview || !appWebviewReady) return;
+      try {
+        appWebview.focus();
+      } catch {
+        /* webview not focusable yet — the next click will still transfer focus */
+      }
+    });
+  }
   // Expose to the module-scope review flow so a suggestion row can open the friend's card
   // (openPersonCardFromReview → /person/<id>) through the SAME dunbar:navigate bridge the tabs use.
   window.__dunbarNavigateApp = navigateApp;
@@ -6915,6 +6934,9 @@ renderSectionFromCache();
       optimisticNavFromPath = currentPath;
       closeAssistant();
       navigateApp(tab.dataset.route);
+      // Restore guest focus so the first click in the newly-shown tab (e.g. the Inbox message field)
+      // lands on the element instead of being spent focusing the webview. See focusAppWebview().
+      focusAppWebview();
     });
   });
 
@@ -6929,6 +6951,8 @@ renderSectionFromCache();
     optimisticNavFromPath = currentPath;
     closeAssistant();
     navigateApp(route);
+    // A nudge deep link is also chrome-driven → hand focus to the guest (see focusAppWebview()).
+    focusAppWebview();
   });
 
   // Highlight the active tab from the webview's current route (group-stripped, e.g. "/circles") OR

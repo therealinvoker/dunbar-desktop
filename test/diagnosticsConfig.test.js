@@ -49,6 +49,21 @@ test('numeric knobs default when absent and are honoured when valid', () => {
   assert.equal(tuned.keepSessions, 2);
 });
 
+test('the boot capture is off unless DUNBAR_PROFILE_BOOT_MS asks for it', () => {
+  // Off by default even with diagnostics on: a boot profile is an explicit opt-in, since it runs the
+  // profiler alongside startup rather than waiting for a sustained-CPU breach.
+  assert.equal(parseDiagnosticsConfig({ DUNBAR_PROFILE: '1' }).bootProfileMs, 0);
+  assert.equal(
+    parseDiagnosticsConfig({ DUNBAR_PROFILE: '1', DUNBAR_PROFILE_BOOT_MS: '8000' }).bootProfileMs,
+    8000,
+  );
+  // Garbage falls back to off rather than profiling for a surprise length.
+  assert.equal(
+    parseDiagnosticsConfig({ DUNBAR_PROFILE: '1', DUNBAR_PROFILE_BOOT_MS: 'yes' }).bootProfileMs,
+    DEFAULTS.bootProfileMs,
+  );
+});
+
 test('garbage and out-of-range numeric overrides fall back to the default', () => {
   const cfg = parseDiagnosticsConfig({
     DUNBAR_PROFILE: '1',

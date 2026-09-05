@@ -57,9 +57,10 @@ test('sendMessage: success returns { ok:true, via:"imessage" } and passes handle
 
   assert.deepStrictEqual(result, { ok: true, via: 'imessage' });
   assert.strictEqual(captured.cmd, 'osascript');
-  // `-` (script on stdin), then handle + body + (empty) attachment path as argv — NEVER interpolated
-  // into the script. A body-only send passes '' for the attachment path so the script skips the file.
-  assert.deepStrictEqual(captured.args, ['-', '+15551234567', body, '']);
+  // `-` (script on stdin), then handle + body + (empty) attachment path + (empty) service as argv —
+  // NEVER interpolated into the script. A body-only send passes '' for the attachment path so the
+  // script skips the file; an empty service keeps the iMessage-first, SMS-fallback behaviour.
+  assert.deepStrictEqual(captured.args, ['-', '+15551234567', body, '', '']);
   assert.strictEqual(captured.stdin, messagesSend.SEND_SCRIPT);
   // The unsafe characters live only in argv, not in the script source we fed on stdin.
   assert.ok(!captured.stdin.includes('thedunbar.app'), 'body must not be interpolated into the script');
@@ -164,8 +165,38 @@ test('sendMessage: passes a validated attachment path as the third argv item (bo
   );
 
   assert.deepStrictEqual(result, { ok: true, via: 'imessage' });
-  assert.deepStrictEqual(captured.args, ['-', '+15551234567', 'Look at this', '/tmp/dunbar/photo.jpg']);
+  assert.deepStrictEqual(captured.args, ['-', '+15551234567', 'Look at this', '/tmp/dunbar/photo.jpg', '']);
   assert.strictEqual(captured.stdin, messagesSend.SEND_SCRIPT);
+});
+
+// ── Service selection (argv item 4) ───────────────────────────────────────────────────────────────
+// When a caller resolves the friend's live thread to SMS, it pins the SMS account: item 4 is "sms" so
+// the script never attempts iMessage (which is what silently queued an undeliverable blue bubble).
+test('sendMessage: service:"sms" passes "sms" as the fourth argv item', async () => {
+  const captured = {};
+  const spawnImpl = makeFakeSpawn({ stdout: 'sms\n', code: 0 }, captured);
+
+  const result = await messagesSend.sendMessage(
+    { handle: '+15551234567', body: 'hi', service: 'sms' },
+    { spawnImpl },
+  );
+
+  assert.deepStrictEqual(result, { ok: true, via: 'sms' });
+  assert.deepStrictEqual(captured.args, ['-', '+15551234567', 'hi', '', 'sms']);
+});
+
+test('sendMessage: service:"imessage" is NOT a directive — item 4 stays empty (iMessage-first path)', async () => {
+  const captured = {};
+  const spawnImpl = makeFakeSpawn({ stdout: 'imessage\n', code: 0 }, captured);
+
+  const result = await messagesSend.sendMessage(
+    { handle: '+15551234567', body: 'hi', service: 'imessage' },
+    { spawnImpl },
+  );
+
+  assert.deepStrictEqual(result, { ok: true, via: 'imessage' });
+  // Only "sms" pins a service; anything else keeps the historical iMessage-first behaviour (item 4 '').
+  assert.deepStrictEqual(captured.args, ['-', '+15551234567', 'hi', '', '']);
 });
 
 test('sendMessage: allows an attachment-only send (no body) with a validated path', async () => {
@@ -179,8 +210,8 @@ test('sendMessage: allows an attachment-only send (no body) with a validated pat
   );
 
   assert.deepStrictEqual(result, { ok: true, via: 'imessage' });
-  // Empty body argv → the script skips the text send and only sends the file.
-  assert.deepStrictEqual(captured.args, ['-', '+15551234567', '', '/tmp/dunbar/clip.mov']);
+  // Empty body argv → the script skips the text send and only sends the file. Trailing '' = default service.
+  assert.deepStrictEqual(captured.args, ['-', '+15551234567', '', '/tmp/dunbar/clip.mov', '']);
 });
 
 test('sendMessage: a missing attachment file maps to not-found and never spawns', async () => {
