@@ -22,11 +22,6 @@ const {
   sharedUpdateSentence,
   reviewToastTargetPersonId,
   computeReviewToast,
-  updatedFriendLine,
-  updatedFriendsSummary,
-  sortUpdatedFriendsNewestFirst,
-  updatedFriendKey,
-  mergeUpdatedFriend,
 } = require('../renderer/infoReview');
 const { proposalFieldSignatures } = require('../lib/infoHandledSignature');
 
@@ -191,82 +186,6 @@ test('computeReviewToast shows when proposals are pending', () => {
   assert.equal(decision.cleared, false);
   assert.equal(decision.pending.length, 1);
   assert.equal(decision.title, 'Address update from Sam');
-});
-
-test('updatedFriendLine: name + which field(s) they updated (no values)', () => {
-  const one = updatedFriendLine(proposal({ name: 'Sam' }));
-  assert.equal(one, 'Sam updated their address');
-
-  const many = updatedFriendLine(
-    proposal({
-      name: 'Sam',
-      fields: ['mailing_address', 'birthday'],
-      answers: { mailing_address: '1 New Rd', birthday: { month: 3, day: 4 } },
-    }),
-  );
-  assert.equal(many, 'Sam updated their address and birthday');
-});
-
-test('updatedFriendLine: falls back to the handle then a neutral noun', () => {
-  const byHandle = updatedFriendLine({ reply: { handle: '+14155550100' }, fields: ['email'] });
-  assert.equal(byHandle, '+14155550100 updated their email');
-
-  const noFields = updatedFriendLine({ name: 'Ada', fields: [] });
-  assert.equal(noFields, 'Ada updated their details');
-});
-
-test('updatedFriendsSummary: singular vs plural count', () => {
-  assert.equal(updatedFriendsSummary([]), '0 friends');
-  assert.equal(updatedFriendsSummary([{ at: 1 }]), '1 friend');
-  assert.equal(updatedFriendsSummary([{ at: 1 }, { at: 2 }]), '2 friends');
-});
-
-test('sortUpdatedFriendsNewestFirst: newest `at` first, missing timestamps last, non-mutating', () => {
-  const input = [
-    { name: 'Old', at: 100 },
-    { name: 'New', at: 300 },
-    { name: 'None' },
-    { name: 'Mid', at: 200 },
-  ];
-  const sorted = sortUpdatedFriendsNewestFirst(input);
-
-  assert.deepEqual(sorted.map((e) => e.name), ['New', 'Mid', 'Old', 'None']);
-  assert.equal(input[0].name, 'Old', 'the original array is not reordered');
-});
-
-test('updatedFriendKey: same friend + fields + day collides; personId beats name', () => {
-  const day = Date.UTC(2026, 7, 6, 12, 0, 0); // noon UTC → same bucket regardless of a few hours
-  const later = day + 3 * 3600000;
-  const a = { personId: 'p1', name: 'Sam', fields: ['mailing_address'], at: day };
-  const b = { personId: 'p1', name: 'Samuel', fields: ['mailing_address'], at: later };
-  assert.equal(updatedFriendKey(a), updatedFriendKey(b), 'same personId+field+day → one key (name ignored)');
-
-  const reordered = { personId: 'p1', fields: ['birthday', 'mailing_address'], at: day };
-  const sameFields = { personId: 'p1', fields: ['mailing_address', 'birthday'], at: day };
-  assert.equal(updatedFriendKey(reordered), updatedFriendKey(sameFields), 'field order does not matter');
-
-  const nextDay = { personId: 'p1', fields: ['mailing_address'], at: day + 86400000 };
-  assert.notEqual(updatedFriendKey(a), updatedFriendKey(nextDay), 'a later day is a distinct entry');
-});
-
-test('mergeUpdatedFriend: de-dupes the double-record (chrome row + broadcast), keeps newest, non-mutating', () => {
-  const day = Date.UTC(2026, 7, 6, 12, 0, 0);
-  const fromRow = { personId: 'p1', name: 'Sam', fields: ['mailing_address'], at: day };
-  const list = mergeUpdatedFriend([], fromRow);
-  assert.equal(list.length, 1);
-
-  // The main→chrome broadcast for the SAME accept arrives moments later → must NOT double-count.
-  const fromBroadcast = { personId: 'p1', name: 'Sam', fields: ['mailing_address'], at: day + 500 };
-  const merged = mergeUpdatedFriend(list, fromBroadcast);
-  assert.equal(merged.length, 1, 'still one entry');
-  assert.equal(merged[0].at, day + 500, 'newest timestamp wins and is prepended');
-  assert.equal(list.length, 1, 'the input list is not mutated');
-
-  // A different friend, and a different field for the same friend, are both distinct entries.
-  const other = mergeUpdatedFriend(merged, { personId: 'p2', name: 'Ada', fields: ['email'], at: day + 1000 });
-  assert.equal(other.length, 2);
-  const another = mergeUpdatedFriend(other, { personId: 'p1', name: 'Sam', fields: ['birthday'], at: day + 2000 });
-  assert.equal(another.length, 3);
 });
 
 test('computeReviewToast suppresses a manually-dismissed set but re-shows a grown one', () => {

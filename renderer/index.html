@@ -667,29 +667,6 @@
                   role="group"
                   aria-labelledby="assistant-textback-heading"
                 ></div>
-
-                <!-- Updated friends footer: friends who RESPONDED and had their details SAVED (accepted
-                     suggested-updates), living INSIDE the Suggested updates card. The "updated friends"
-                     link toggles an expandable list — name + which field(s) they updated, newest first.
-                     Hidden until there's at least one; when nothing is pending the card stays visible
-                     for this history alone (the heading/summary/list above collapse). Populated by
-                     renderUpdatedFriends() from durable chrome storage (on view open, after each accept,
-                     and on the main 'info-update-applied' broadcast). -->
-                <div class="assistant-updated-friends" id="assistant-updated-friends" hidden>
-                  <p class="assistant-updated-friends-intro">
-                    <span
-                      id="assistant-updated-friends-label"
-                      class="assistant-updated-friends-label"
-                    >updated friends</span>
-                    <span id="assistant-updated-friends-count" class="assistant-updated-friends-count"></span>
-                  </p>
-                  <div
-                    id="assistant-updated-friends-list"
-                    class="assistant-textback-list assistant-updated-friends-list"
-                    role="group"
-                    aria-labelledby="assistant-updated-friends-label"
-                  ></div>
-                </div>
               </section>
 
               <!-- Recently updated. Friends whose stored info was updated by a COMPLETED Assistant

@@ -285,67 +285,6 @@
     return { show: !suppressed, cleared: false, key, title: copy.title, body: copy.body, pending };
   }
 
-  /**
-   * One line for the "updated friends" list: a friend who RESPONDED and had their details SAVED via the
-   * review flow (an accepted suggested-update). Reads "Sam updated their address and birthday"; when no
-   * fields are known it degrades to "Sam updated their details". `entry` is proposal-shaped (carries
-   * `name`/`reply.handle` for displayName and `fields` for the phrase), so this reuses displayName +
-   * fieldsPhrase — no values are ever shown, only which field(s) changed.
-   */
-  function updatedFriendLine(entry) {
-    const name = displayName(entry);
-    const phrase = fieldsPhrase(entry);
-    return phrase ? `${name} updated their ${phrase}` : `${name} updated their details`;
-  }
-
-  /** "1 friend" / "N friends" — the count-aware summary for the "updated friends" link/aria-label. */
-  function updatedFriendsSummary(entries) {
-    const n = Array.isArray(entries) ? entries.length : 0;
-    return `${n} ${n === 1 ? 'friend' : 'friends'}`;
-  }
-
-  /** A newest-first copy of the updated-friends entries (by their `at` timestamp; missing → oldest). */
-  function sortUpdatedFriendsNewestFirst(entries) {
-    return [...(Array.isArray(entries) ? entries : [])].sort(
-      (a, b) => (Number(b && b.at) || 0) - (Number(a && a.at) || 0),
-    );
-  }
-
-  /** The UTC day (YYYY-MM-DD) of a timestamp, or '' when absent — the coarse bucket for de-duping. */
-  function dayBucket(at) {
-    const ts = Number(at) || 0;
-    if (!ts) return '';
-    try {
-      return new Date(ts).toISOString().slice(0, 10);
-    } catch {
-      return '';
-    }
-  }
-
-  /**
-   * A collision key for an updated-friend entry so the SAME accept arriving via BOTH the chrome review
-   * row (optimistic record) AND the main→chrome `info-update-applied` broadcast doesn't double-count.
-   * Keyed on the friend (personId, else the lowercased name), the SORTED field keys, and the day — so a
-   * genuine re-update of the same field on a LATER day still counts as a fresh entry.
-   */
-  function updatedFriendKey(entry) {
-    const who = String((entry && entry.personId) || (entry && entry.name) || '').trim().toLowerCase();
-    const fields = Array.isArray(entry && entry.fields) ? [...entry.fields].map(String).sort() : [];
-    return `${who}::${fields.join(',')}::${dayBucket(entry && entry.at)}`;
-  }
-
-  /**
-   * Merge one freshly-applied entry into the stored list, de-duping by `updatedFriendKey`: any existing
-   * entry with the same key is dropped and the new one is prepended (so the newest timestamp wins and
-   * stays at the front). Returns a NEW array; never mutates the input.
-   */
-  function mergeUpdatedFriend(entries, entry) {
-    const list = Array.isArray(entries) ? entries : [];
-    if (!entry) return [...list];
-    const key = updatedFriendKey(entry);
-    return [entry, ...list.filter((e) => updatedFriendKey(e) !== key)];
-  }
-
   return {
     INFO_FIELD_NOUN,
     serializeAnswer,
@@ -364,10 +303,5 @@
     reviewToastCopy,
     reviewToastTargetPersonId,
     computeReviewToast,
-    updatedFriendLine,
-    updatedFriendsSummary,
-    sortUpdatedFriendsNewestFirst,
-    updatedFriendKey,
-    mergeUpdatedFriend,
   };
 });

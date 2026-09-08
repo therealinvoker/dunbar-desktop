@@ -97,8 +97,8 @@
 
   /**
    * A friendly relative time for a "recently updated" row ("Just now", "3 hours ago", "2 days ago", else
-   * a date). Matches the "updated friends" footer's formatUpdatedFriendWhen wording so the two lists read
-   * as one family. `now` is a parameter so the copy is deterministic under test.
+   * a date), matching the review surface's wording. `now` is a parameter so the copy is deterministic
+   * under test.
    */
   function formatUpdatedWhen(at, now) {
     const ts = Number(at) || 0;

@@ -332,9 +332,6 @@ const els = {
   assistantTextbackSummary: document.getElementById('assistant-textback-summary'),
   assistantTextbackList: document.getElementById('assistant-textback-list'),
   // "Updated friends": the running list of friends who responded + had their details saved (accepted).
-  assistantUpdatedFriends: document.getElementById('assistant-updated-friends'),
-  assistantUpdatedFriendsCount: document.getElementById('assistant-updated-friends-count'),
-  assistantUpdatedFriendsList: document.getElementById('assistant-updated-friends-list'),
   // Assistant "Recently updated": friends whose info_updated_at was stamped by a completed friend-update.
   assistantRecentlyUpdated: document.getElementById('assistant-recently-updated'),
   assistantRecentlyUpdatedSummary: document.getElementById('assistant-recently-updated-summary'),
@@ -5256,28 +5253,23 @@ function updateTextbackSummary() {
     : `${n} friends shared updated info. Open each to review and accept the ones that look right.`;
 }
 
-/** Empty the pending review list (gate miss or all handled). The card itself stays visible if there is
- *  "updated friends" history to show (see refreshTextbackCardVisibility). */
+/** Empty the pending review list (gate miss or all handled), then hide the card if nothing's pending. */
 function hideInfoTextback() {
   if (els.assistantTextbackList) els.assistantTextbackList.replaceChildren();
   refreshTextbackCardVisibility();
 }
 
 /**
- * Reconcile the "Suggested updates" card's visibility with BOTH its pending list AND the updated-friends
- * footer. The card now hosts the "updated friends" history, so it must stay visible for history even
- * when nothing is pending — in that case the heading/summary/pending-list collapse and only the footer
- * shows. The card hides only when there's neither pending nor history.
+ * Reconcile the "Suggested updates" card's visibility with its pending review list: the card (and its
+ * heading/summary/list) shows only while there is at least one proposal to review, and collapses
+ * entirely once every proposal is handled.
  */
 function refreshTextbackCardVisibility() {
-  const pending = els.assistantTextbackList ? els.assistantTextbackList.children.length : 0;
-  const hasHistory = loadUpdatedFriends().length > 0;
-  if (els.assistantTextbackHeading) els.assistantTextbackHeading.hidden = pending === 0;
-  if (els.assistantTextbackSummary) els.assistantTextbackSummary.hidden = pending === 0;
-  if (els.assistantTextbackList) els.assistantTextbackList.hidden = pending === 0;
-  if (els.assistantTextback) els.assistantTextback.hidden = pending === 0 && !hasHistory;
-  // Drop the footer's separator/spacing when it's the ONLY content (no pending list above it).
-  if (els.assistantUpdatedFriends) els.assistantUpdatedFriends.classList.toggle('is-solo', pending === 0);
+  const show = (els.assistantTextbackList ? els.assistantTextbackList.children.length : 0) > 0;
+  if (els.assistantTextbackHeading) els.assistantTextbackHeading.hidden = !show;
+  if (els.assistantTextbackSummary) els.assistantTextbackSummary.hidden = !show;
+  if (els.assistantTextbackList) els.assistantTextbackList.hidden = !show;
+  if (els.assistantTextback) els.assistantTextback.hidden = !show;
 }
 
 // The persistent "Suggested updates" review toast. Reuses the SAME chrome toast as the Discover
@@ -5584,9 +5576,8 @@ async function acceptInfoTextback(proposal, itemEl) {
     return;
   }
   rememberTextbackHandled(proposal);
-  // The friend responded AND their details were saved → record them for the "updated friends" list.
-  recordUpdatedFriend(proposal);
-  renderUpdatedFriends();
+  // The friend responded AND their details were saved → its `info_updated_at` stamp surfaces them in
+  // the DB-backed "Recently updated" section (repainted on the main `info-update-applied` broadcast).
   removeTextbackItem(itemEl);
   showToast({
     key: 'assistant',
@@ -5601,160 +5592,15 @@ function dismissInfoTextback(proposal, itemEl) {
   removeTextbackItem(itemEl);
 }
 
-// ── "Updated friends" (WS-F follow-on): friends who RESPONDED and had their details SAVED ────────────
-// The "updated friends" link surfaces a running history of accepted suggested-updates — friends who
-// texted/shared an answer that the user then accepted through the review flow (acceptInfoTextback →
-// info-textback-apply). Persisted in the STABLE chrome-origin localStorage (durable here, same store as
-// the dismissed set). We keep it minimal + privacy-preserving: personId, display name, the FIELD KEYS
-// that changed, and a timestamp — never the values (the list mirrors the review rows: name + which
-// field(s), newest first). This captures the chrome-side row Accept; a per-field accept done inside the
-// friend card (app view) applies through main directly and is not mirrored here (see report/follow-up).
-const UPDATED_FRIENDS_KEY = 'dunbar.updatedFriends';
-const UPDATED_FRIENDS_MAX = 50;
-
-/** The stored updated-friends entries (array; newest-first order is applied at render time). */
-function loadUpdatedFriends() {
-  try {
-    const raw = window.localStorage.getItem(UPDATED_FRIENDS_KEY);
-    const arr = raw ? JSON.parse(raw) : [];
-    return Array.isArray(arr) ? arr : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Persist the updated-friends list (best-effort), capped to the most recent UPDATED_FRIENDS_MAX. */
-function saveUpdatedFriends(list) {
-  try {
-    window.localStorage.setItem(UPDATED_FRIENDS_KEY, JSON.stringify((list || []).slice(0, UPDATED_FRIENDS_MAX)));
-  } catch {
-    /* best-effort */
-  }
-}
-
-/** Record an ACCEPTED proposal as an "updated friend" (prepended, newest-first, de-duped). Stores only
- *  the friend's identity/name + which FIELD KEYS changed + a timestamp — never the extracted values.
- *  De-dupes via DunbarInfoReview.mergeUpdatedFriend so the same accept can't double-count when it also
- *  arrives on the main→chrome `info-update-applied` broadcast. */
-function recordUpdatedFriend(proposal) {
-  if (!proposal) return;
-  const entry = {
-    personId: proposal.personId || null,
-    name: window.DunbarInfoReview.displayName(proposal),
-    fields: Array.isArray(proposal.fields) ? [...proposal.fields] : [],
-    at: Date.now(),
-  };
-  saveUpdatedFriends(window.DunbarInfoReview.mergeUpdatedFriend(loadUpdatedFriends(), entry));
-}
-
 /**
- * Handle the main→chrome `info-update-applied` broadcast: an info update was applied through main (the
- * review-row accept via `info-textback-apply`, or the vCard photo auto-fill). Record it into the SAME
- * durable "updated friends" store, de-duped so it can't double-count with the chrome row's optimistic
- * record. Resolves the friend's name from the desktop mirror when main couldn't (same fallback the
- * review flow uses), then repaints the list.
+ * Handle the main→chrome `info-update-applied` broadcast: an info update was applied through main (a
+ * review-row accept via `info-textback-apply`, a vCard photo auto-fill, or an undo/revert). That apply
+ * stamped `people.info_updated_at`, so the friend now surfaces in the DB-backed "Recently updated"
+ * section — repaint it (a no-op paint unless the Assistant view is on screen). Best-effort.
  */
-async function onInfoUpdateApplied(payload) {
+function onInfoUpdateApplied(payload) {
   if (!payload) return;
-  const personId = payload.personId || null;
-  const fields = Array.isArray(payload.fields) ? payload.fields.filter((f) => typeof f === 'string' && f) : [];
-  if (!personId && !fields.length) return;
-  let name = String(payload.name || '').trim();
-  if (!name && personId && window.dunbar && typeof window.dunbar.getContactName === 'function') {
-    try {
-      const res = await window.dunbar.getContactName(personId);
-      name = res && res.name ? String(res.name).trim() : '';
-    } catch {
-      /* best-effort — the neutral fallback still labels the row */
-    }
-  }
-  const entry = {
-    personId,
-    name: name || 'A friend',
-    fields,
-    at: Number(payload.ts) || Date.now(),
-  };
-  saveUpdatedFriends(window.DunbarInfoReview.mergeUpdatedFriend(loadUpdatedFriends(), entry));
-  renderUpdatedFriends();
-  // An applied update also stamped `info_updated_at`, so refresh the DB-backed "Recently updated"
-  // section (only repaints the Assistant list when it's on screen). Best-effort.
   renderRecentlyUpdated();
-}
-
-/** A friendly relative time for an updated-friend row ("Just now", "3 hours ago", else a date). */
-function formatUpdatedFriendWhen(at) {
-  const ts = Number(at) || 0;
-  if (!ts) return '';
-  const diff = Date.now() - ts;
-  const minute = 60000;
-  const hour = 3600000;
-  const day = 86400000;
-  if (diff < minute) return 'Just now';
-  if (diff < hour) { const m = Math.floor(diff / minute); return `${m} minute${m === 1 ? '' : 's'} ago`; }
-  if (diff < day) { const h = Math.floor(diff / hour); return `${h} hour${h === 1 ? '' : 's'} ago`; }
-  if (diff < 7 * day) { const d = Math.floor(diff / day); return `${d} day${d === 1 ? '' : 's'} ago`; }
-  try {
-    return new Date(ts).toLocaleDateString();
-  } catch {
-    return '';
-  }
-}
-
-/** Build ONE updated-friend row: avatar + "<Name> updated their <field(s)>." + a relative time. Reuses
- *  the review row shell (.assistant-textback-item family) so the two lists read as one family. */
-function buildUpdatedFriendItem(entry) {
-  const item = document.createElement('div');
-  item.className = 'assistant-textback-item assistant-updated-friend-item';
-  const label = window.DunbarInfoReview.displayName(entry);
-  const personId = (entry && entry.personId) || null;
-  item.setAttribute('role', 'group');
-  item.setAttribute('aria-label', window.DunbarInfoReview.updatedFriendLine(entry));
-  item.append(buildContactAvatar({ personId }, label));
-
-  const body = document.createElement('div');
-  body.className = 'assistant-textback-body';
-  const primary = document.createElement('p');
-  primary.className = 'assistant-textback-primary';
-  const name = document.createElement('span');
-  name.className = 'assistant-textback-name';
-  name.textContent = label;
-  const phrase = window.DunbarInfoReview.fieldsPhrase(entry);
-  primary.append(name, document.createTextNode(phrase ? ` updated their ${phrase}.` : ' updated their details.'));
-  body.append(primary);
-
-  const when = formatUpdatedFriendWhen(entry && entry.at);
-  if (when) {
-    const meta = document.createElement('p');
-    meta.className = 'assistant-textback-value assistant-updated-friend-when';
-    meta.textContent = when;
-    body.append(meta);
-  }
-  item.append(body);
-  return item;
-}
-
-/** Paint the "updated friends" section from the persisted history (newest-first). The whole section is
- *  hidden until there is at least one accepted update; the list itself is always shown (it's a plain,
- *  non-interactive label + list now, not a collapsible link). */
-function renderUpdatedFriends() {
-  const section = els.assistantUpdatedFriends;
-  const listEl = els.assistantUpdatedFriendsList;
-  if (!section || !listEl) return;
-  const entries = window.DunbarInfoReview.sortUpdatedFriendsNewestFirst(loadUpdatedFriends());
-  if (!entries.length) {
-    section.hidden = true;
-    listEl.replaceChildren();
-    refreshTextbackCardVisibility();
-    return;
-  }
-  section.hidden = false;
-  listEl.replaceChildren(...entries.map(buildUpdatedFriendItem));
-  // The label reads "updated friends"; the muted count sits beside it as "(N)" to avoid repeating the
-  // word "friends".
-  if (els.assistantUpdatedFriendsCount) els.assistantUpdatedFriendsCount.textContent = `(${entries.length})`;
-  // The card hosts this footer, so a first-ever accepted update must make the (otherwise-hidden) card
-  // appear even when nothing is pending.
-  refreshTextbackCardVisibility();
 }
 
 // ── "Recently updated" (Assistant page): friends whose info was updated by a COMPLETED friend-update ──
@@ -7221,6 +7067,87 @@ renderSectionFromCache();
   function setAppViewOccluded(occluded) {
     if (viewApp) viewApp.classList.toggle('occluded-by-chrome', occluded);
   }
+
+  // ── Assistant screen-DWELL ────────────────────────────────────────────────────────
+  // The Assistant is the one "main tab" that is NOT an app route, so the app view's own `screen_time`
+  // series (dunbar-app `@/lib/analytics`) structurally can't see it. We time it HERE, in the chrome, and
+  // forward it INTO the app view's one consent-gated PostHog pipeline through the same
+  // `__dunbarCaptureEvent` hook the pairing funnel uses — so it lands as a `screen_time` row beside the
+  // other tabs, inheriting is_desktop/platform. While the Assistant is open the app webview is occluded,
+  // so we also PAUSE the underlying tab's clock (`__dunbarSetDwellActive(false)`); otherwise that tab
+  // would keep counting the time actually spent in the Assistant. Mirrors the app view's rule: pause
+  // while the window is hidden and after 60s idle, and drop a sub-second or >1h (missed-pause) session.
+  const ASSISTANT_DWELL_IDLE_MS = 60_000;
+  const ASSISTANT_DWELL_MAX_SECONDS = 60 * 60;
+  let assistantDwellMs = 0;
+  let assistantDwellSegStart = null; // ms timestamp while actively counting, else null
+  let assistantDwellIdleTimer = null;
+  function assistantDwellAccrue() {
+    if (assistantDwellSegStart !== null) {
+      assistantDwellMs += Math.max(0, Date.now() - assistantDwellSegStart);
+      assistantDwellSegStart = null;
+    }
+  }
+  function assistantDwellResume() {
+    if (openChromeView === 'assistant' && assistantDwellSegStart === null && !document.hidden) {
+      assistantDwellSegStart = Date.now();
+    }
+  }
+  function assistantDwellArmIdle() {
+    if (assistantDwellIdleTimer) clearTimeout(assistantDwellIdleTimer);
+    assistantDwellIdleTimer = setTimeout(assistantDwellAccrue, ASSISTANT_DWELL_IDLE_MS);
+  }
+  function assistantDwellStart() {
+    assistantDwellMs = 0;
+    assistantDwellSegStart = Date.now();
+    assistantDwellArmIdle();
+  }
+  function assistantDwellStop() {
+    assistantDwellAccrue();
+    if (assistantDwellIdleTimer) {
+      clearTimeout(assistantDwellIdleTimer);
+      assistantDwellIdleTimer = null;
+    }
+    const seconds = Math.round(assistantDwellMs / 1000);
+    assistantDwellMs = 0;
+    if (seconds >= 1 && seconds <= ASSISTANT_DWELL_MAX_SECONDS && appWebview && appWebviewReady) {
+      const props = JSON.stringify({
+        screen: '/assistant',
+        $screen_name: 'Assistant',
+        seconds,
+        surface: 'assistant',
+      });
+      appWebview
+        .executeJavaScript(
+          `window.__dunbarCaptureEvent && window.__dunbarCaptureEvent('screen_time', ${props})`,
+        )
+        .catch(() => {});
+    }
+  }
+  // Tell the app view to pause/resume the (occluded) tab's clock while the Assistant is fronted.
+  function setAppDwellActive(active) {
+    if (!appWebview || !appWebviewReady) return;
+    appWebview
+      .executeJavaScript(
+        `window.__dunbarSetDwellActive && window.__dunbarSetDwellActive(${active ? 'true' : 'false'})`,
+      )
+      .catch(() => {});
+  }
+  // Activity + visibility drive the idle/hidden pauses, but only while the Assistant view is open.
+  function assistantDwellOnActivity() {
+    if (openChromeView !== 'assistant') return;
+    assistantDwellResume();
+    assistantDwellArmIdle();
+  }
+  for (const evt of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll']) {
+    document.addEventListener(evt, assistantDwellOnActivity, { passive: true });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (openChromeView !== 'assistant') return;
+    if (document.hidden) assistantDwellAccrue();
+    else assistantDwellResume();
+  });
+
   function openAssistant() {
     if (!els.assistantView) return;
     els.assistantView.hidden = false;
@@ -7244,11 +7171,12 @@ renderSectionFromCache();
     // Surface any texted-back answers on the SAME view-open cadence as the prereq re-probe (no new
     // timer). It self-gates on Path-2 capabilities.
     runInfoTextbackSweep('assistant-open');
-    // Paint the "updated friends" history (accepted suggested-updates) from durable storage.
-    renderUpdatedFriends();
     // Paint the "Recently updated" section — friends whose info_updated_at was stamped by a completed
     // friend-update — read fresh from the app DB mirror so it reflects the live DB every open.
     renderRecentlyUpdated();
+    // Screen-dwell: pause the now-occluded app tab's clock and start timing the Assistant.
+    setAppDwellActive(false);
+    assistantDwellStart();
   }
   function closeAssistant() {
     if (!els.assistantView) return;
@@ -7259,6 +7187,9 @@ renderSectionFromCache();
     els.assistantView.hidden = true;
     setAppViewOccluded(false);
     if (openChromeView === 'assistant') openChromeView = null;
+    // Screen-dwell: emit the Assistant's time-on-tab, then resume the app view's underlying tab clock.
+    assistantDwellStop();
+    setAppDwellActive(true);
     // Re-light the app tab for the current route now that the chrome view is gone.
     highlightActive(currentPath);
   }

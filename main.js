@@ -3944,11 +3944,12 @@ async function requestAutoInfoForNewContacts() {
 }
 
 /**
- * Broadcast a just-applied info update to the CHROME renderer (`info-update-applied`) so its "updated
- * friends" list records the friend from ANY main-mediated apply path — the review-row accept (via
- * `info-textback-apply`) OR the vCard photo auto-fill. Carries only identity + which field KEYS changed
- * + a timestamp (never the values); the name is resolved from the desktop mirror when available (the
- * chrome resolves it otherwise). The chrome de-dupes this against its own optimistic record. Best-effort.
+ * Broadcast a just-applied info update to the CHROME renderer (`info-update-applied`) so it repaints the
+ * DB-backed "Recently updated" section after ANY main-mediated apply path — the review-row accept (via
+ * `info-textback-apply`), the vCard photo auto-fill, or an undo/revert — since each stamps
+ * `people.info_updated_at`. Carries only identity + which field KEYS changed + a timestamp (never the
+ * values); the payload is advisory (the chrome re-reads the DB mirror), so it stays PII-light.
+ * Best-effort.
  */
 function broadcastInfoUpdateApplied({ personId, fields } = {}) {
   try {
@@ -4092,8 +4093,8 @@ ipcMain.handle('info-undo-auto-applied', async (_event, payload = {}) => {
     else failed.push({ signature, reason: (res && res.reason) || 'error' });
   }
   if (reverted.length) {
-    // Repaint the same surfaces the apply notified, so the friend card and the updated-friends list
-    // reflect the reverted values without a relaunch.
+    // Repaint the same surfaces the apply notified, so the friend card and the "Recently updated"
+    // section reflect the reverted values without a relaunch.
     broadcastInfoUpdateApplied({ personId: (payload && payload.personId) || '', fields: reverted });
     dlog(`[textback] undo: reverted ${reverted.length} auto-applied field(s)`);
   }
