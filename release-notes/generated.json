@@ -1,18 +1,33 @@
 {
-  "version": "1.5.6",
-  "date": "2026-09-05",
+  "version": "1.5.7",
+  "date": "2026-09-08",
   "platforms": [
     "desktop"
   ],
   "highlights": [
     {
+      "type": "new",
+      "text": "Suggested friends: when an unknown number introduces themselves in a message — signing off with their name, or opening with \"it's Dan\" — Dunbar now suggests adding them under that name. One click to save them as a contact, or dismiss to keep them as a plain number",
+      "platform": "desktop"
+    },
+    {
+      "type": "fixed",
+      "text": "WhatsApp conversations that use WhatsApp's newer privacy identifiers — including some international numbers — now appear in your inbox instead of quietly going missing",
+      "platform": "desktop"
+    },
+    {
+      "type": "fixed",
+      "text": "Fixed a rare startup hang that could occur while the app was loading your data",
+      "platform": "desktop"
+    },
+    {
       "type": "improved",
-      "text": "Small behind-the-scenes improvements",
+      "text": "Tidied the Assistant's updates area by removing the redundant \"Updated friends\" list, leaving the single \"Recently updated\" view",
       "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.5.6",
-  "notesText": "Improved\n• Small behind-the-scenes improvements",
+  "url": "https://thedunbar.app/releases#1.5.7",
+  "notesText": "New\n• Suggested friends: when an unknown number introduces themselves in a message — signing off with their name, or opening with \"it's Dan\" — Dunbar now suggests adding them under that name. One click to save them as a contact, or dismiss to keep them as a plain number\n\nImproved\n• Tidied the Assistant's updates area by removing the redundant \"Updated friends\" list, leaving the single \"Recently updated\" view\n\nFixed\n• WhatsApp conversations that use WhatsApp's newer privacy identifiers — including some international numbers — now appear in your inbox instead of quietly going missing\n• Fixed a rare startup hang that could occur while the app was loading your data",
   "source": "curated",
-  "generatedAt": "2026-09-05T14:11:04.286Z"
+  "generatedAt": "2026-09-08T23:48:52.740Z"
 }
