@@ -1,33 +1,18 @@
 {
-  "version": "1.5.7",
+  "version": "1.5.8",
   "date": "2026-09-08",
   "platforms": [
     "desktop"
   ],
   "highlights": [
     {
-      "type": "new",
-      "text": "Suggested friends: when an unknown number introduces themselves in a message — signing off with their name, or opening with \"it's Dan\" — Dunbar now suggests adding them under that name. One click to save them as a contact, or dismiss to keep them as a plain number",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "WhatsApp conversations that use WhatsApp's newer privacy identifiers — including some international numbers — now appear in your inbox instead of quietly going missing",
-      "platform": "desktop"
-    },
-    {
-      "type": "fixed",
-      "text": "Fixed a rare startup hang that could occur while the app was loading your data",
-      "platform": "desktop"
-    },
-    {
       "type": "improved",
-      "text": "Tidied the Assistant's updates area by removing the redundant \"Updated friends\" list, leaving the single \"Recently updated\" view",
+      "text": "Suggested friends now works for iMessage and SMS too: when an unknown number introduces themselves in a text — signing off with their name, or opening with \"it's Dan\" — Dunbar suggests adding them under that name, the same way it already does for WhatsApp",
       "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.5.7",
-  "notesText": "New\n• Suggested friends: when an unknown number introduces themselves in a message — signing off with their name, or opening with \"it's Dan\" — Dunbar now suggests adding them under that name. One click to save them as a contact, or dismiss to keep them as a plain number\n\nImproved\n• Tidied the Assistant's updates area by removing the redundant \"Updated friends\" list, leaving the single \"Recently updated\" view\n\nFixed\n• WhatsApp conversations that use WhatsApp's newer privacy identifiers — including some international numbers — now appear in your inbox instead of quietly going missing\n• Fixed a rare startup hang that could occur while the app was loading your data",
+  "url": "https://thedunbar.app/releases#1.5.8",
+  "notesText": "Improved\n• Suggested friends now works for iMessage and SMS too: when an unknown number introduces themselves in a text — signing off with their name, or opening with \"it's Dan\" — Dunbar suggests adding them under that name, the same way it already does for WhatsApp",
   "source": "curated",
-  "generatedAt": "2026-09-08T23:48:52.740Z"
+  "generatedAt": "2026-09-09T00:29:11.373Z"
 }
