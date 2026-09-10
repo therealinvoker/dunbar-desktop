@@ -107,6 +107,9 @@ const {
   fdaDecision,
   probeFullDiskAccess,
 } = require('./lib/fda');
+// Once-per-launch latches for the two desktop ACTIVATION milestones (FDA granted, first thread read)
+// that complete the funnel the pairing funnel couldn't measure. Emitted via captureAppViewEvent below.
+const activationFunnel = require('./lib/activationFunnel');
 const appdb = require('./lib/appdb');
 const fmHelper = require('./lib/fmHelper');
 const modelProviders = require('./lib/modelProviders');
@@ -2207,6 +2210,12 @@ function refreshUnreadBadge(reason = 'poll') {
       if (verbose) console.log(`[dunbar] unread badge (${reason}): 0 — Full Disk Access not granted`);
       paintUnreadBadge(0);
       return;
+    }
+    // Desktop activation funnel: FDA is granted. This poller runs on boot/focus/resume/interval, so
+    // this fires as soon as the grant is observed — even mid-session right after the user flips it in
+    // System Settings. Latched to emit once per launch (the funnel dedupes per person anyway).
+    if (activationFunnel.noteFdaGranted()) {
+      captureAppViewEvent(activationFunnel.EVENT_FDA_GRANTED, { reason });
     }
     const contacts = getContactsForScan();
     const scanStart = Date.now();
@@ -5232,7 +5241,7 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
   } = params || {};
   // Async variant: the page's un-converted HEIC photos transcode in PARALLEL, and main's event loop
   // stays free to answer other invokes while `sips` runs instead of blocking on each one in turn.
-  return messages.getThreadAsync({
+  const thread = await messages.getThreadAsync({
     personId,
     handle,
     contacts,
@@ -5243,6 +5252,14 @@ ipcMain.handle('messages-thread', async (_event, params = {}) => {
     beforeMacSeconds,
     limit,
   });
+  // Desktop activation funnel: the user opened a conversation and we served it (FDA already passed
+  // above; `available !== false` means a real read, not a degraded stub). This is the "aha" step —
+  // real messages on screen. Latched to emit once per launch; background badge scans use
+  // `recentDirections`, not this handler, so they never trip it.
+  if (thread && thread.available !== false && activationFunnel.noteThreadOpened()) {
+    captureAppViewEvent(activationFunnel.EVENT_THREAD_OPENED);
+  }
+  return thread;
 });
 
 // Latest-message DIRECTION for a batch of people, so the Today unified inbox can order conversations
