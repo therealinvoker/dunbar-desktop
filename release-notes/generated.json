@@ -1,18 +1,24 @@
 {
-  "version": "1.5.8",
-  "date": "2026-09-08",
+  "version": "1.5.9",
+  "date": "2026-09-12",
   "platforms": [
+    "iphone",
     "desktop"
   ],
   "highlights": [
     {
-      "type": "improved",
-      "text": "Suggested friends now works for iMessage and SMS too: when an unknown number introduces themselves in a text — signing off with their name, or opening with \"it's Dan\" — Dunbar suggests adding them under that name, the same way it already does for WhatsApp",
+      "type": "fixed",
+      "text": "Attribute useDbValue runaway reports to the writer's stack",
+      "platform": "iphone"
+    },
+    {
+      "type": "new",
+      "text": "Instrument desktop activation funnel (FDA granted + first thread read)",
       "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.5.8",
-  "notesText": "Improved\n• Suggested friends now works for iMessage and SMS too: when an unknown number introduces themselves in a text — signing off with their name, or opening with \"it's Dan\" — Dunbar suggests adding them under that name, the same way it already does for WhatsApp",
-  "source": "curated",
-  "generatedAt": "2026-09-09T00:29:11.373Z"
+  "url": "https://thedunbar.app/releases#1.5.9",
+  "notesText": "New\n• Instrument desktop activation funnel (FDA granted + first thread read)\n\nFixed\n• Attribute useDbValue runaway reports to the writer's stack",
+  "source": "auto",
+  "generatedAt": "2026-09-12T14:59:13.125Z"
 }
