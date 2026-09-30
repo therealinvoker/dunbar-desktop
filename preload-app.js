@@ -13,6 +13,7 @@
 
 const { ipcRenderer } = require('electron');
 const { isMailComposeUrl } = require('./lib/mailCompose');
+const { isExternalHttpUrl } = require('./lib/externalUrl');
 
 function call(op, sql, params) {
   return ipcRenderer.sendSync('sqljs', { op, sql, params: params || [] });
@@ -427,17 +428,24 @@ globalThis.__dunbarNotifyHost = function notifyHost(message) {
 // nothing. We run with contextIsolation:false, so this preload's `window` IS the app's window; we
 // override window.open to catch OS-handled schemes and forward them to main (→ shell.openExternal),
 // which launches the real macOS app (Messages / dialer / Mail / Maps). A capture-phase click handler
-// covers any real <a href="sms:…"> anchors too. In-app http(s)/localhost navigation is untouched.
+// covers any real <a href="sms:…"> anchors too. In-app (loopback / same-origin) navigation is untouched.
 const EXTERNAL_SCHEME_RE =
   /^(sms|imessage|whatsapp|tel|facetime|facetime-audio|mailto|maps|geo|x-apple\.systempreferences):/i;
 
 function handOffExternal(rawUrl, via) {
   const url = String(rawUrl || '').trim();
-  // Forward custom OS schemes (sms:/imessage:/mailto:/…) AND the narrow set of Gmail/Outlook
-  // WEB-COMPOSE URLs the email picker opens on desktop — those are http(s), so a <webview> without
-  // `allowpopups` would otherwise DROP the window.open before main's setWindowOpenHandler ever sees
-  // it. Everything else (normal in-app http(s) navigation) is left to the browser/app as usual.
-  if (!EXTERNAL_SCHEME_RE.test(url) && !isMailComposeUrl(url)) return false;
+  // Forward, for opening via the OS (→ shell.openExternal), three cases:
+  //  1. custom OS schemes (sms:/imessage:/mailto:/…),
+  //  2. the narrow Gmail/Outlook WEB-COMPOSE allowlist (http(s), but must reach the OS browser), and
+  //  3. any EXTERNAL http(s) link (a link a friend put in a message, a link-preview card) — its host
+  //     isn't our loopback app origin, so it's a real web link, not in-app navigation.
+  // All three are http(s)/scheme URLs a popup-less <webview> would otherwise DROP (window.open returns
+  // null, setWindowOpenHandler never fires) → the click silently no-ops. In-app navigation never uses
+  // window.open, and loopback / same-origin http(s) is excluded, so genuine app routing is untouched.
+  const appOrigin = (globalThis.location && globalThis.location.origin) || null;
+  if (!EXTERNAL_SCHEME_RE.test(url) && !isMailComposeUrl(url) && !isExternalHttpUrl(url, appOrigin)) {
+    return false;
+  }
   console.log(`[dunbar] external url (${via}) ->`, url);
   try {
     ipcRenderer.send('dunbar-open-external', url);

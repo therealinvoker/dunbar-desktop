@@ -166,6 +166,7 @@ const { pairedFromSnapshotNames } = require('./lib/pairingState');
 const windowState = require('./lib/windowState');
 const { isRailPreviewCombo } = require('./lib/railPreviewShortcut');
 const { isMailComposeUrl } = require('./lib/mailCompose');
+const { isExternalHttpUrl } = require('./lib/externalUrl');
 const { performRelayFetch } = require('./lib/relayFetch');
 const { forwardGeocode } = require('./lib/forwardGeocode');
 const { reverseGeocode } = require('./lib/reverseGeocode');
@@ -2396,12 +2397,15 @@ app.whenReady().then(async () => {
     }
   });
 
-  // The embedded app view (preload-app.js) forwards OS-handled URL schemes here. This is the PRIMARY
-  // path for the "Text" button: react-native-web opens `sms:` via window.open, which a <webview>
-  // without `allowpopups` drops before any main-process navigation hook fires — so the guest preload
-  // intercepts window.open and sends the URL over this channel to reach macOS via shell.openExternal.
+  // The embedded app view (preload-app.js) forwards OS-handled URLs here. This is the PRIMARY path for
+  // the "Text" button (react-native-web opens `sms:` via window.open, which a <webview> without
+  // `allowpopups` drops before any main-process navigation hook fires) AND for plain external http(s)
+  // links a friend put in a message / a link-preview card — same drop, same silent no-op. The guest
+  // preload intercepts window.open + anchor clicks and sends the URL over this channel to reach macOS
+  // via shell.openExternal (custom scheme → the native app; http(s) → the default browser). Loopback /
+  // same-origin http(s) is filtered out guest-side and rejected here too, so in-app nav never leaks.
   ipcMain.on('dunbar-open-external', (_event, url) => {
-    if (typeof url === 'string' && (isExternalScheme(url) || isMailComposeUrl(url))) {
+    if (typeof url === 'string' && (isExternalScheme(url) || isMailComposeUrl(url) || isExternalHttpUrl(url))) {
       console.log('[dunbar] external url (ipc from app view) ->', url);
       openExternally(url);
     } else {
