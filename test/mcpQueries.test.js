@@ -137,7 +137,7 @@ test('getPerson: returns detail + recent touchpoints; unknown ⇒ found:false', 
   assert.strictEqual(missing.found, false);
 });
 
-test('searchPeople: substring match on name/email/phone', async () => {
+test('searchPeople: substring match on name/email/phone/mailing-address', async () => {
   await seed();
   const byName = q.searchPeople(appdb, { query: 'turing' }, NOW);
   assert.deepStrictEqual(byName.people.map((p) => p.id), ['p-alan']);
@@ -148,7 +148,81 @@ test('searchPeople: substring match on name/email/phone', async () => {
   const byPhone = q.searchPeople(appdb, { query: '5550001' }, NOW);
   assert.deepStrictEqual(byPhone.people.map((p) => p.id), ['p-ada']);
 
+  // Mailing address is now part of the substring surface (so "who's in Vancouver?" no longer
+  // falls through to an email-domain match).
+  run("UPDATE people SET mailing_address = ? WHERE id = 'p-ada'", ['123 Main St, Vancouver, BC']);
+  const byAddress = q.searchPeople(appdb, { query: 'vancouver' }, NOW);
+  assert.deepStrictEqual(byAddress.people.map((p) => p.id), ['p-ada']);
+
   assert.strictEqual(q.searchPeople(appdb, { query: '' }, NOW).count, 0);
+});
+
+test('findPeopleByLocation: matches home address, home-city tag, meeting guess, and met-here', async () => {
+  await seed();
+
+  // p-ada → lives in Vancouver (mailing address).
+  run("UPDATE people SET mailing_address = ? WHERE id = 'p-ada'", ['500 Burrard St, Vancouver, BC']);
+  // p-grace → Vancouver home-city tag (manual Where group, source 'location').
+  run(
+    'INSERT INTO person_tags (id, person_id, tag, normalized_key, source, created_at) VALUES (?,?,?,?,?,?)',
+    ['pt-grace-van', 'p-grace', 'Vancouver', 'vancouver', 'location', NOW],
+  );
+  // p-alan → Vancouver only as a low-confidence meeting-city guess.
+  run(
+    'INSERT INTO person_tags (id, person_id, tag, normalized_key, source, created_at) VALUES (?,?,?,?,?,?)',
+    ['pt-alan-van', 'p-alan', 'Vancouver', 'vancouver', 'meeting-guess', NOW],
+  );
+  // p-new → never lives there, but we met up there once (touchpoint location).
+  run(
+    "INSERT INTO touchpoints (id, person_id, kind, detail, occurred_at, source, location) VALUES (?,?,?,?,?,?,?)",
+    ['tp-van', 'p-new', 'Met up', 'conf', NOW - 20 * DAY_MS, 'calendar', 'Vancouver Convention Centre'],
+  );
+  // Hidden person with a matching address must stay excluded.
+  run("UPDATE people SET mailing_address = ? WHERE id = 'p-hidden'", ['Vancouver']);
+
+  const res = q.findPeopleByLocation(appdb, { query: 'vancouver' }, NOW);
+  const ids = res.people.map((p) => p.id);
+
+  assert.ok(!ids.includes('p-hidden'), 'hidden person excluded');
+  assert.deepStrictEqual(
+    [...ids].sort(),
+    ['p-ada', 'p-alan', 'p-grace', 'p-new'],
+    'all four location signals surface',
+  );
+
+  // Strongest signals (real home: address or non-guess city tag) sort ahead of guess / met-here.
+  assert.deepStrictEqual(ids.slice(0, 2).sort(), ['p-ada', 'p-grace'], 'real-home people first');
+
+  const byId = Object.fromEntries(res.people.map((p) => [p.id, p]));
+  assert.deepStrictEqual(byId['p-ada'].locationMatches, [
+    { via: 'home_address', value: '500 Burrard St, Vancouver, BC' },
+  ]);
+  assert.deepStrictEqual(byId['p-grace'].locationMatches, [
+    { via: 'home_city', value: 'Vancouver', source: 'location' },
+  ]);
+  assert.deepStrictEqual(byId['p-alan'].locationMatches, [
+    { via: 'meeting_city_guess', value: 'Vancouver', source: 'meeting-guess' },
+  ]);
+  assert.deepStrictEqual(byId['p-new'].locationMatches, [
+    { via: 'met_here', value: 'Vancouver Convention Centre' },
+  ]);
+
+  // A complete (un-clipped) result reports the full total and truncated:false.
+  assert.strictEqual(res.total, 4);
+  assert.strictEqual(res.count, 4);
+  assert.strictEqual(res.truncated, false);
+
+  // With a small limit it clips, keeps the strongest signals, and flags truncation + the true total.
+  const clipped = q.findPeopleByLocation(appdb, { query: 'vancouver', limit: 2 }, NOW);
+  assert.strictEqual(clipped.total, 4);
+  assert.strictEqual(clipped.count, 2);
+  assert.strictEqual(clipped.truncated, true);
+  assert.deepStrictEqual(clipped.people.map((p) => p.id).sort(), ['p-ada', 'p-grace'], 'keeps real-home people');
+
+  const empty = q.findPeopleByLocation(appdb, { query: '' }, NOW);
+  assert.strictEqual(empty.count, 0);
+  assert.strictEqual(empty.truncated, false);
+  assert.strictEqual(q.findPeopleByLocation(appdb, { query: 'atlantis' }, NOW).count, 0);
 });
 
 test('listCircles: registry order with per-circle non-hidden counts', async () => {

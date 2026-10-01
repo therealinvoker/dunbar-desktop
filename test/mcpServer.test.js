@@ -77,7 +77,10 @@ test('mcp server: binds loopback, persists a stable token, and serves tools over
 
   const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
   assert.deepStrictEqual(tools, [
+    'check_permissions',
+    'create_circle',
     'create_friend',
+    'find_people_by_location',
     'get_insights',
     'get_person',
     'list_birthdays',
@@ -88,6 +91,10 @@ test('mcp server: binds loopback, persists a stable token, and serves tools over
     'search_people',
     'update_friend',
   ]);
+  // message_circle is a direct macOS Messages SEND handled in main; it is deliberately NOT an MCP tool.
+  assert.ok(!tools.includes('message_circle'), 'message_circle must not be exposed on the MCP server');
+  // message_circle is a chat-only SEND handled in main; it is deliberately NOT on the external server.
+  assert.ok(!tools.includes('message_circle'), 'message_circle must not be an external MCP tool');
 
   // Call a tool and parse its JSON text content.
   const listed = await client.callTool({ name: 'list_people', arguments: {} });
@@ -122,22 +129,24 @@ test('mcp server: a wrong bearer token is rejected (401)', async (t) => {
   assert.strictEqual(bad.status, 401);
 });
 
-test('mcp server: isEnabled/setEnabled persist the toggle (default OFF)', async () => {
+test('mcp server: isEnabled/setEnabled persist the toggle (default ON when unset)', async () => {
   await seedDb();
-  assert.strictEqual(mcpServer.isEnabled(appdb), false);
-  mcpServer.setEnabled(appdb, true);
+  // Ships enabled by default: an unset setting reads as ON, and only an explicit disable turns it off.
   assert.strictEqual(mcpServer.isEnabled(appdb), true);
   mcpServer.setEnabled(appdb, false);
   assert.strictEqual(mcpServer.isEnabled(appdb), false);
+  mcpServer.setEnabled(appdb, true);
+  assert.strictEqual(mcpServer.isEnabled(appdb), true);
 });
 
-test('mcp server: areWritesEnabled/setWritesEnabled persist the write-consent gate (default OFF)', async () => {
+test('mcp server: areWritesEnabled/setWritesEnabled persist the write-consent gate (default ON when unset)', async () => {
   await seedDb();
-  assert.strictEqual(mcpServer.areWritesEnabled(appdb), false);
-  mcpServer.setWritesEnabled(appdb, true);
+  // Writes also ship enabled by default; only an explicit disable rejects create_friend/update_friend.
   assert.strictEqual(mcpServer.areWritesEnabled(appdb), true);
   mcpServer.setWritesEnabled(appdb, false);
   assert.strictEqual(mcpServer.areWritesEnabled(appdb), false);
+  mcpServer.setWritesEnabled(appdb, true);
+  assert.strictEqual(mcpServer.areWritesEnabled(appdb), true);
 });
 
 /** Connect an authenticated MCP client to a running server; caller closes it via t.after. */
@@ -218,4 +227,42 @@ test('mcp server: a bridge {ok:false} becomes a clean tool error (not a throw)',
   const res = await client.callTool({ name: 'update_friend', arguments: { id: 'ghost' } });
   assert.strictEqual(res.isError, true);
   assert.match(res.content[0].text, /no person found/i);
+});
+
+test('mcp server: check_permissions reports FDA + Accessibility with reasoning and can open a pane', async (t) => {
+  await seedDb();
+  const opened = [];
+  // Inject a deterministic adapter (Accessibility NOT trusted; record pane-open requests).
+  mcpServer.setPermissionsAdapter({
+    probeAccessibility: () => false,
+    openSettings: (which) => opened.push(which),
+  });
+  t.after(() => mcpServer.setPermissionsAdapter(null));
+  const started = await mcpServer.start({ appdb, port: 0 });
+  t.after(() => mcpServer.stop());
+  const client = await connectClient(started, t);
+
+  const res = await client.callTool({
+    name: 'check_permissions',
+    arguments: { openSettings: 'full-disk-access' },
+  });
+  assert.notStrictEqual(res.isError, true);
+  const payload = JSON.parse(res.content[0].text);
+
+  const byId = Object.fromEntries(payload.permissions.map((p) => [p.id, p]));
+  assert.deepStrictEqual(Object.keys(byId).sort(), ['accessibility', 'full-disk-access']);
+  // FDA is required and carries agent-facing reasoning + a Settings deep link.
+  assert.strictEqual(byId['full-disk-access'].required, true);
+  assert.match(byId['full-disk-access'].reasoning, /Full Disk Access/i);
+  assert.match(byId['full-disk-access'].settingsUrl, /Privacy_AllFilesAccess/);
+  assert.ok(byId['full-disk-access'].unlocks.includes('whatsapp'));
+  // Accessibility is optional (WhatsApp send only) and reads from the injected probe → not-granted.
+  assert.strictEqual(byId['accessibility'].required, false);
+  assert.strictEqual(byId['accessibility'].status, 'not-granted');
+  assert.match(byId['accessibility'].reasoning, /WhatsApp/i);
+  // The requested pane was opened via the adapter.
+  assert.strictEqual(payload.opened, 'full-disk-access');
+  assert.deepStrictEqual(opened, ['full-disk-access']);
+  assert.ok(typeof payload.agentGuidance === 'string' && payload.agentGuidance.length > 0);
+  assert.ok('readReady' in payload);
 });

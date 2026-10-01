@@ -602,6 +602,55 @@ contextBridge.exposeInMainWorld('dunbar', {
    */
   mcpSetWritesEnabled: (enabled) => ipcRenderer.invoke('mcp-set-writes-enabled', enabled),
 
+  // ── In-app agent chat (lib/agentChat) ──
+  /**
+   * Whether the assistant chat can run right now → { available, providerId?, cloud?, reason?, detail? }.
+   * reason is 'no-model' (no local server + no cloud key) or 'needs-consent' (only a cloud model, and
+   * the egress warning hasn't been accepted yet).
+   */
+  agentChatCapabilities: () => ipcRenderer.invoke('agent-chat-capabilities'),
+
+  /** Accept (or revoke) the cloud-egress consent for the chat → { cloudOk }. */
+  agentChatSetCloudOk: (ok) => ipcRenderer.invoke('agent-chat-set-cloud-ok', ok),
+
+  /** Conversation summaries, most-recent first → [{ id, title, updatedAt, messageCount }]. */
+  agentChatList: () => ipcRenderer.invoke('agent-chat-list'),
+
+  /** One full conversation (with messages) → conversation | null. */
+  agentChatGet: (id) => ipcRenderer.invoke('agent-chat-get', id),
+
+  /** Create a new empty conversation → conversation. */
+  agentChatNew: () => ipcRenderer.invoke('agent-chat-new'),
+
+  /** Delete a conversation → { removed }. */
+  agentChatDelete: (id) => ipcRenderer.invoke('agent-chat-delete', id),
+
+  /**
+   * Send a user message. Runs the tool-calling loop; progress streams via onAgentChatEvent. Resolves
+   * { status:'final', message, conversationId } | { status:'proposal', proposal, conversationId }
+   * (a write awaiting confirmation) | { status:'needs-consent', providerId } | { status:'error', error }.
+   * @param {{ conversationId?:string, text:string, cloudOk?:boolean }} payload
+   */
+  agentChatSend: (payload) => ipcRenderer.invoke('agent-chat-send', payload),
+
+  /**
+   * Resolve a pending write proposal from a prior agentChatSend. `decision` is 'confirm' | 'reject';
+   * on confirm the write is applied (mcpWriteBridge) and the loop resumes. Same resolve shape as send.
+   * @param {{ conversationId:string, decision:'confirm'|'reject' }} payload
+   */
+  agentChatResolveWrite: (payload) => ipcRenderer.invoke('agent-chat-resolve-write', payload),
+
+  /**
+   * Subscribe to streaming chat events for the live trace: { conversationId, type, ... } where type is
+   * 'thinking' | 'tool' | 'tool-result' | 'proposal' | 'writing' | 'write-result' | 'final' | 'error'.
+   * Returns an unsubscribe function.
+   */
+  onAgentChatEvent: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('agent-chat-event', listener);
+    return () => ipcRenderer.removeListener('agent-chat-event', listener);
+  },
+
   /**
    * Subscribe to handoff completion ('fetched' once the phone pulls the CSV, or 'timeout').
    * Returns an unsubscribe function.

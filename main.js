@@ -132,6 +132,7 @@ const MAIL_TOUCHPOINTS_ENABLED_SETTING = 'mail_touchpoints_enabled';
 const messages = require('./lib/messages');
 const messagesSend = require('./lib/messagesSend');
 const outboundTarget = require('./lib/outboundTarget');
+const circleBroadcast = require('./lib/circleBroadcast');
 const whatsappSend = require('./lib/whatsappSend');
 const { startAppServer } = require('./lib/appServer');
 const dbSync = require('./lib/dbSync');
@@ -147,6 +148,9 @@ const syncNotify = require('./lib/syncNotify');
 const mcpServer = require('./lib/mcpServer');
 const mcpClientConfig = require('./lib/mcpClientConfig');
 const mcpWriteBridge = require('./lib/mcpWriteBridge');
+const agentChatEngine = require('./lib/agentChat/engine');
+const agentChatProtocol = require('./lib/agentChat/protocol');
+const agentChatStoreFactory = require('./lib/agentChat/store');
 const infoReplySweep = require('./lib/infoReplySweep');
 const infoAnswerModel = require('./lib/infoAnswerModel');
 const infoExtractCache = require('./lib/infoExtractCache');
@@ -800,6 +804,23 @@ async function openFullDiskAccessPane() {
     }
   }
   return null;
+}
+
+/**
+ * Open the System Settings privacy pane the MCP `check_permissions` tool asked for (injected into
+ * mcpServer via setPermissionsAdapter). macOS can't grant these programmatically — this just lands the
+ * user on the right switch. 'accessibility' → the Accessibility pane; anything else → Full Disk Access.
+ */
+async function openPermissionPane(which) {
+  try {
+    if (which === 'accessibility') {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+      return;
+    }
+    await openFullDiskAccessPane();
+  } catch (err) {
+    console.warn('[mcp] openPermissionPane failed:', describeError(err));
+  }
 }
 
 let mainWindow = null;
@@ -1613,15 +1634,21 @@ function closeFullDbMirrorServer() {
 const MCP_BRIDGE_PATH = path.join(__dirname, 'bin', 'dunbar-mcp-bridge.js');
 
 /**
- * Start the MCP server iff the persisted enable setting is on (default OFF). Never fatal: a failure
- * to start MCP must not take the app down, so we log + surface it and carry on. Rebuilds the app
- * menu afterward so its MCP state/labels reflect reality.
+ * Start the MCP server iff the persisted enable setting is on (default ON — only an explicit disable
+ * keeps it off). Never fatal: a failure to start MCP must not take the app down, so we log + surface
+ * it and carry on. Rebuilds the app menu afterward so its MCP state/labels reflect reality.
  */
 async function maybeStartMcpServer() {
   // Wire the write bridge so the (consent-gated) create_friend/update_friend tools can forward into the
   // app view. `writeBridge` is registered even when the server is off, so it's ready on later enable.
   mcpWriteBridge.configure({ getAppViewContents: () => appViewContents });
   mcpServer.setWriteBridge(mcpWriteBridge.forwardWrite);
+  // Wire the permissions adapter for the check_permissions tool: FDA is probed by the server itself
+  // (lib/fda is pure), but Accessibility status and opening a System Settings pane need Electron.
+  mcpServer.setPermissionsAdapter({
+    probeAccessibility: isAccessibilityTrusted,
+    openSettings: openPermissionPane,
+  });
   if (!mcpServer.isEnabled(appdb)) return;
   try {
     const status = await mcpServer.start({ appdb, writeBridge: mcpWriteBridge.forwardWrite });
@@ -1764,8 +1791,8 @@ function buildAppMenu() {
           click: (item) => setMcpEnabled(item.checked),
         },
         {
-          // SEPARATE write-consent gate (default OFF). Distinct from the read-enable toggle above —
-          // create_friend/update_friend stay rejected until this is on.
+          // SEPARATE write-consent gate (default ON). Distinct from the read-enable toggle above —
+          // create_friend/update_friend are permitted unless this is explicitly turned off.
           id: 'mcp-writes',
           label: 'Enable Writes (add/update friends)',
           type: 'checkbox',
@@ -2811,8 +2838,8 @@ ipcMain.handle('mcp-set-enabled', async (_event, enabled) => {
   };
 });
 
-// Toggle the SEPARATE write-consent gate (persisted; default OFF). Independent of the read-enable
-// toggle — the MCP server can be on while writes stay rejected until this is turned on.
+// Toggle the SEPARATE write-consent gate (persisted; default ON). Independent of the read-enable
+// toggle — the MCP server can be on while writes are turned off (or vice versa).
 ipcMain.handle('mcp-set-writes-enabled', async (_event, enabled) => {
   mcpServer.setWritesEnabled(appdb, Boolean(enabled));
   buildAppMenu();
@@ -3207,6 +3234,318 @@ ipcMain.handle('assistant-cancel-download', async () => {
     return { cancelled: true };
   }
   return { cancelled: false };
+});
+
+// ── In-app agent chat (lib/agentChat) ──────────────────────────────────────────────────────────────
+// A local-first assistant chat over a provider-agnostic JSON tool-protocol (lib/agentChat/*). READ
+// tools resolve inline against appdb; WRITE tools (create/update friend) PAUSE for the user's
+// confirmation and, when confirmed, forward through mcpWriteBridge — the SAME app-view repository path
+// the MCP write tools use (so chat writes are normalized + audited identically). Cloud models are
+// opt-in behind an egress warning; a configured local BYO server is preferred when present. History is
+// device-local (userData/agent-chat.json), never synced.
+const AGENT_CHAT_CLOUD_OK_KEY = 'agent_chat_cloud_ok';
+
+let agentChatStore = null;
+function getAgentChatStore() {
+  if (!agentChatStore) {
+    agentChatStore = agentChatStoreFactory.createStore({
+      filePath: path.join(app.getPath('userData'), 'agent-chat.json'),
+    });
+  }
+  return agentChatStore;
+}
+
+// Working state for a turn PAUSED on a write proposal, keyed by conversationId: the full protocol
+// transcript, the chosen provider, the system prompt, the proposal, and where to resume.
+const agentChatPending = new Map();
+
+/** Whether the user has accepted the cloud-egress warning for the chat. */
+function agentChatCloudAccepted() {
+  return appdb.getSetting(AGENT_CHAT_CLOUD_OK_KEY) === 'true';
+}
+
+/** Providers that implement chat() — the extract-only apple-fm / mlx are excluded. */
+const CHAT_CAPABLE_PROVIDERS = new Set(['byo', 'openai', 'anthropic']);
+
+/**
+ * Resolve the provider for Ask Dunbar. HONORS the user's SELECTED model (the `assistant_model_provider`
+ * setting the Assistant settings card writes — the same one Discover uses) whenever it can chat and is
+ * configured: a selected local server (BYO) or a selected cloud model (OpenAI / Claude) with a key on
+ * this Mac. Cloud still passes through the one-time egress consent. When the selection can't chat
+ * (Apple Intelligence / MLX are extract-only) or isn't configured, it FALLS BACK local-first: a
+ * configured BYO endpoint, then a found cloud key. Returns { provider, id, cloud } or a { none } /
+ * { needsConsent } signal.
+ */
+function resolveChatProvider({ cloudOk } = {}) {
+  const selected = appdb.getSetting(ASSISTANT_PROVIDER_KEY) || modelProviders.DEFAULT_PROVIDER_ID;
+  const scan = getAiKeyScan();
+  const hasKey = (id) => (id === 'openai'
+    ? Boolean(scan.openai && scan.openai.key)
+    : Boolean(scan.anthropic && scan.anthropic.key));
+  const cloudOkNow = Boolean(cloudOk || agentChatCloudAccepted());
+
+  // Resolve one chat-capable provider by id: a resolution, a { needsConsent } signal (cloud key present
+  // but the egress warning not yet accepted), or null when this id can't be used right now (BYO with no
+  // endpoint, cloud with no key, or an extract-only provider) so the caller can fall back.
+  //
+  // `explicit` = the user actively SELECTED this provider in Assistant settings. Picking a cloud model
+  // there is itself the cloud-egress decision (the settings card warns when you choose one), so an
+  // explicit cloud selection needs NO second chat-specific consent. A cloud provider reached only via
+  // the local-first FALLBACK is not something the user chose, so it still asks once.
+  const tryProvider = (id, { explicit = false } = {}) => {
+    if (id === 'byo') {
+      return appdb.getSetting(ASSISTANT_BYO_ENDPOINT_KEY)
+        ? { id: 'byo', cloud: false, provider: modelProviders.getProvider('byo', buildProviderConfig('byo')) }
+        : null;
+    }
+    if (id === 'openai' || id === 'anthropic') {
+      if (!hasKey(id)) return null;
+      if (!explicit && !cloudOkNow) return { needsConsent: true, cloud: true, id };
+      return { id, cloud: true, provider: modelProviders.getProvider(id, buildProviderConfig(id)) };
+    }
+    return null; // apple-fm / mlx are extract-only
+  };
+
+  // 1) The user's explicit selection wins when it can chat and is ready (an explicit cloud pick is its
+  //    own egress consent — no extra prompt).
+  if (CHAT_CAPABLE_PROVIDERS.has(selected)) {
+    const picked = tryProvider(selected, { explicit: true });
+    if (picked) return picked;
+  }
+
+  // 2) FALLBACK — local-first: a configured BYO endpoint, then a found cloud key (OpenAI, then Claude).
+  const fallback = tryProvider('byo') || tryProvider('openai') || tryProvider('anthropic');
+  return fallback || { none: true };
+}
+
+/** The account owner's display name for the chat system prompt (empty when unknown). */
+function agentChatOwnerName() {
+  try {
+    const profile = appdb.getUserProfile && appdb.getUserProfile();
+    return (profile && (profile.displayName || profile.name)) || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Stream one chat event to the renderer (best-effort). */
+function pushAgentChatEvent(conversationId, event) {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('agent-chat-event', { conversationId, ...event });
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Build the protocol transcript from a conversation's persisted user/assistant messages. */
+function agentChatTranscript(convo) {
+  const out = [];
+  const msgs = convo && Array.isArray(convo.messages) ? convo.messages : [];
+  for (const m of msgs) {
+    if (m.role === 'user' || m.role === 'assistant') out.push({ role: m.role, content: m.content });
+  }
+  return out;
+}
+
+/** Persist the loop outcome + shape the renderer reply; stash working state on a pending proposal. */
+function finalizeAgentChat(store, conversationId, system, resolved, result) {
+  if (result.status === 'final') {
+    store.append(conversationId, { role: 'assistant', content: result.message });
+    agentChatPending.delete(conversationId);
+    return { status: 'final', message: result.message, conversationId };
+  }
+  if (result.status === 'proposal') {
+    agentChatPending.set(conversationId, {
+      transcript: result.transcript,
+      system,
+      resolved,
+      proposal: result.proposal,
+      nextStep: result.nextStep,
+    });
+    return { status: 'proposal', proposal: result.proposal, conversationId };
+  }
+  if (result.status === 'error') return { status: 'error', error: result.error, conversationId };
+  return { status: result.status || 'error', conversationId };
+}
+
+ipcMain.handle('agent-chat-capabilities', async () => {
+  const r = resolveChatProvider({});
+  if (r.none) {
+    return {
+      available: false,
+      reason: 'no-model',
+      detail:
+        'To chat, add a local model server (Ollama / LM Studio) in Assistant settings, or set an '
+        + 'OpenAI/Claude API key on this Mac.',
+    };
+  }
+  if (r.needsConsent) {
+    return {
+      available: false,
+      reason: 'needs-consent',
+      cloud: true,
+      providerId: r.id,
+      detail:
+        'This chat would use a cloud model, which sends your message text off your Mac. Turn it on to continue.',
+    };
+  }
+  return { available: true, providerId: r.id, cloud: Boolean(r.cloud) };
+});
+
+ipcMain.handle('agent-chat-set-cloud-ok', async (_event, ok) => {
+  appdb.setSetting(AGENT_CHAT_CLOUD_OK_KEY, ok ? 'true' : 'false');
+  return { cloudOk: agentChatCloudAccepted() };
+});
+
+ipcMain.handle('agent-chat-list', async () => getAgentChatStore().list());
+ipcMain.handle('agent-chat-get', async (_event, id) => getAgentChatStore().get(id));
+ipcMain.handle('agent-chat-new', async () => getAgentChatStore().create());
+ipcMain.handle('agent-chat-delete', async (_event, id) => ({ removed: getAgentChatStore().remove(id) }));
+
+ipcMain.handle('agent-chat-send', async (_event, { conversationId, text, cloudOk } = {}) => {
+  const message = String(text || '').trim();
+  if (!message) return { status: 'error', error: 'empty message' };
+
+  // Resolve the model BEFORE persisting, so a needs-consent / no-model turn doesn't leave a dangling
+  // user message the renderer has to reconcile.
+  const resolved = resolveChatProvider({ cloudOk });
+  if (resolved.none) {
+    return { status: 'error', error: 'no chat-capable model configured' };
+  }
+  if (resolved.needsConsent) {
+    return { status: 'needs-consent', providerId: resolved.id };
+  }
+
+  const store = getAgentChatStore();
+  let convo = conversationId ? store.get(conversationId) : null;
+  if (!convo) convo = store.create();
+  store.append(convo.id, { role: 'user', content: message });
+
+  const system = agentChatProtocol.buildSystemPrompt({ ownerName: agentChatOwnerName(), today: new Date() });
+  const transcript = agentChatTranscript(store.get(convo.id));
+
+  const result = await agentChatEngine.runLoop({
+    provider: resolved.provider,
+    appdb,
+    system,
+    transcript,
+    onEvent: (e) => pushAgentChatEvent(convo.id, e),
+  });
+  // Log a failed turn so "check logs" surfaces the real reason (the error text carries the provider's
+  // detail, e.g. an Anthropic/OpenAI 400 body). The chosen provider + model give the context to fix it.
+  if (result && result.status === 'error') {
+    const chatModel = (buildProviderConfig(resolved.id) || {}).model || '(provider default)';
+    console.warn(`[agent-chat] turn failed — provider=${resolved.id} cloud=${Boolean(resolved.cloud)} model=${chatModel}: ${result.error}`);
+  }
+  return finalizeAgentChat(store, convo.id, system, resolved, result);
+});
+
+// Resolve the agent's `personIds` into text recipients (id + name + phone), preserving the agent's
+// order and silently dropping unknown/hidden ids. Read-only against the live appdb handle.
+function resolveBroadcastRecipients(personIds) {
+  const ids = Array.isArray(personIds) ? personIds.filter((x) => typeof x === 'string' && x) : [];
+  if (ids.length === 0) return [];
+  const placeholders = ids.map(() => '?').join(',');
+  const res = appdb.handle({
+    op: 'all',
+    sql: `SELECT id, name, phone FROM people WHERE hidden = 0 AND id IN (${placeholders})`,
+    params: ids,
+  });
+  if (res && res.error) throw new Error(res.error);
+  const byId = new Map((res && res.rows ? res.rows : []).map((r) => [r.id, r]));
+  return ids
+    .map((id) => byId.get(id))
+    .filter(Boolean)
+    .map((r) => ({ id: r.id, name: r.name, phone: r.phone || '' }));
+}
+
+// Execute a confirmed `message_circle`: TRUE background-send a personalized text to each person via
+// macOS Messages (same path as the single-friend send), then log a reach-out touchpoint on everyone we
+// texted. Returns a serializable summary the chat engine turns into a plain-language result. Never the
+// app-view bridge — the send lives in main (lib/messagesSend); only the touchpoint log is forwarded.
+async function runMessageCircleBroadcast(args = {}) {
+  const body = typeof args.body === 'string' ? args.body : '';
+  if (!body.trim()) return { ok: false, error: 'the message body was empty.' };
+  const recipients = resolveBroadcastRecipients(args.personIds);
+  if (recipients.length === 0) return { ok: false, error: 'none of those people were found.' };
+
+  const outcome = await circleBroadcast.runCircleBroadcast({
+    recipients,
+    body,
+    send: async ({ handle, body: msg }) => {
+      const { handle: sendHandle, service } = resolveComposeTarget(handle);
+      return messagesSend.sendMessage({ handle: sendHandle, body: msg, service });
+    },
+  });
+
+  if (outcome.sentIds.length > 0) {
+    // Best-effort: a failed touchpoint log must not fail the send that already went out.
+    try {
+      await mcpWriteBridge.forwardWrite('addTouchpoints', { ids: outcome.sentIds, channel: 'text' });
+    } catch (err) {
+      console.warn(`[message-circle] touchpoint log failed: ${describeError(err)}`);
+    }
+  }
+
+  const sentCount = outcome.sent.length;
+  const ok = sentCount > 0;
+  const summary = {
+    ok,
+    sentCount,
+    sentTo: outcome.sent.map((s) => s.name),
+    skippedNoPhone: outcome.skippedNoPhone.map((s) => s.name),
+    failedCount: outcome.failed.length,
+    failed: outcome.failed.map((f) => ({ name: f.name, error: f.error })),
+    needsAutomationPermission: outcome.needsAutomationPermission,
+    total: outcome.total,
+  };
+  if (!ok) {
+    summary.error = outcome.needsAutomationPermission
+      ? 'macOS blocked the send — grant Dunbar permission to control Messages (System Settings → Privacy & Security → Automation), then try again.'
+      : outcome.skippedNoPhone.length === outcome.total
+        ? 'none of those people have a phone number on file, so there was no one to text.'
+        : 'no messages could be sent.';
+  }
+  return summary;
+}
+
+ipcMain.handle('agent-chat-resolve-write', async (_event, { conversationId, decision } = {}) => {
+  const pending = agentChatPending.get(conversationId);
+  if (!pending) return { status: 'error', error: 'no pending write to resolve' };
+  const store = getAgentChatStore();
+
+  let writeResult = null;
+  if (decision === 'confirm') {
+    if (!mcpServer.areWritesEnabled(appdb)) {
+      writeResult = { ok: false, error: 'Writes are turned off — enable them in the Assistant MCP panel or the MCP menu.' };
+    } else {
+      const { tool, op, arguments: args } = pending.proposal;
+      pushAgentChatEvent(conversationId, { type: 'writing', op });
+      try {
+        // message_circle is a SEND (macOS Messages), run in main; every other write forwards into the
+        // app view's real repository through the bridge.
+        writeResult = tool === 'message_circle'
+          ? await runMessageCircleBroadcast(args || {})
+          : await mcpWriteBridge.forwardWrite(op, args || {});
+      } catch (err) {
+        writeResult = { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+      pushAgentChatEvent(conversationId, { type: 'write-result', ok: Boolean(writeResult && writeResult.ok) });
+    }
+  }
+
+  const result = await agentChatEngine.resumeAfterWrite({
+    provider: pending.resolved.provider,
+    appdb,
+    system: pending.system,
+    transcript: pending.transcript,
+    decision,
+    writeResult,
+    nextStep: pending.nextStep,
+    onEvent: (e) => pushAgentChatEvent(conversationId, e),
+  });
+  return finalizeAgentChat(store, conversationId, pending.system, pending.resolved, result);
 });
 
 // ── Assistant background Discover job (WS-E) ───────────────────────────────────────────────────────

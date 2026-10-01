@@ -50,9 +50,11 @@ test('a single-card apply is distinguished from the scan-wide applying state', (
 test('the global "Saving your changes…" panel is scoped to the scan, not a single-card apply', () => {
   const body = functionBody('renderAssistantJob');
 
+  // The panel still follows globalApplying (never a bare applying) — the leading `inScanPhase ||`
+  // additionally keeps it folded during the pure scan phase, when the corner toast carries progress.
   assert.match(
     body,
-    /assistantProgressPanel\.hidden = !\(running \|\| globalApplying\)/,
+    /assistantProgressPanel\.hidden = inScanPhase \|\| !\(running \|\| globalApplying\)/,
     'the progress panel should follow globalApplying, never a bare applying',
   );
   assert.match(body, /if \(running \|\| globalApplying\) updateAssistantScanProgress\(snap\)/);

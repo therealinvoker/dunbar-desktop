@@ -283,9 +283,20 @@ const els = {
   assistantSettingsAccordion: document.getElementById('assistant-settings-accordion'),
   assistantSettingsToggle: document.getElementById('assistant-settings-toggle'),
   assistantSettingsBody: document.getElementById('assistant-settings-body'),
+  // Connect an AI client (MCP) card: a click-to-expand disclosure, MINIMIZED by default.
+  assistantMcp: document.getElementById('assistant-mcp'),
+  assistantMcpToggle: document.getElementById('assistant-mcp-toggle'),
+  assistantMcpCollapse: document.getElementById('assistant-mcp-collapse'),
+  // The former Search/Request description cards were removed; these ids no longer exist in the DOM
+  // (getElementById → null). Every read is guarded with `if (els.assistantDiscover)` etc., so the
+  // legacy gating/job code no-ops safely. The Search PILL below is now the live entry point + gate
+  // surface (see setSearchPillGate / updateAssistantDiscoverGate).
   assistantDiscover: document.getElementById('assistant-discover'),
   assistantDiscoverHint: document.getElementById('assistant-discover-hint'),
   assistantRequestInfo: document.getElementById('assistant-request-info'),
+  // Quick-action pills beside the chat input (the real Search/Request entry points).
+  assistantChatToolSearch: document.getElementById('assistant-chat-tool-search'),
+  assistantChatToolRequest: document.getElementById('assistant-chat-tool-request'),
   // Provider sub-UI (WS-D): MLX one-click download + BYO local-endpoint config.
   assistantMlxStatus: document.getElementById('assistant-mlx-status'),
   assistantMlxDetail: document.getElementById('assistant-mlx-detail'),
@@ -314,6 +325,9 @@ const els = {
   assistantHouseholdSetup: document.getElementById('assistant-household-setup'),
   assistantHouseholdSkip: document.getElementById('assistant-household-skip'),
   assistantProgressTitle: document.getElementById('assistant-progress-title'),
+  // The inline Discover progress bar + count label were removed from the results card (the persistent
+  // progress toast already carries them), so these three ids no longer exist in the DOM (→ null). Every
+  // read in updateAssistantScanProgress is guarded with `if (…)`, so those updates safely no-op.
   assistantScanProgressBar: document.getElementById('assistant-scan-progress-bar'),
   assistantScanProgressFill: document.getElementById('assistant-scan-progress-fill'),
   assistantScanProgressLabel: document.getElementById('assistant-scan-progress-label'),
@@ -326,6 +340,8 @@ const els = {
   assistantReviewList: document.getElementById('assistant-review-list'),
   assistantReviewEmpty: document.getElementById('assistant-review-empty'),
   assistantClearScan: document.getElementById('assistant-clear-scan'),
+  // X dismiss in the review-panel header — clears the staged run (→ idle) so the results collapse.
+  assistantReviewDismiss: document.getElementById('assistant-review-dismiss'),
   // Text-back review (WS-F): the confirm-then-apply card surfacing answers friends texted back.
   assistantTextback: document.getElementById('assistant-textback'),
   assistantTextbackHeading: document.getElementById('assistant-textback-heading'),
@@ -2639,6 +2655,26 @@ async function refreshAssistantPrereqs() {
   await refreshAssistantProviderUi();
 }
 
+// The live gate for the Search pill: whether Discover can run, and (when it can't) the reason to show.
+// updateAssistantDiscoverGate owns the prereq math; renderAssistantJob also calls setSearchPillGate to
+// disable it mid-run. The pill's click handler reads these to decide run-vs-explain.
+let assistantSearchGateEnabled = false;
+let assistantSearchGateReason = 'Assistant Search unlocks once Full Disk Access is granted and your selected model is ready in Settings.';
+
+/**
+ * Reflect the Search pill's gate: enable/disable it, keep the stored reason in sync for the click
+ * handler + the hover tooltip's title, and toggle a muted `.is-disabled` look. Safe before the pill
+ * exists (guarded). `reason` is only meaningful when disabled.
+ */
+function setSearchPillGate(enabled, reason) {
+  assistantSearchGateEnabled = Boolean(enabled);
+  if (!enabled && reason) assistantSearchGateReason = reason;
+  const pill = els.assistantChatToolSearch;
+  if (!pill) return;
+  pill.classList.toggle('is-disabled', !enabled);
+  pill.setAttribute('aria-disabled', enabled ? 'false' : 'true');
+}
+
 // Discover unlocks when Full Disk Access is granted AND the selected model provider is available
 // (Apple FM ready / MLX downloaded + runner present / BYO endpoint reachable).
 function updateAssistantDiscoverGate() {
@@ -2649,6 +2685,11 @@ function updateAssistantDiscoverGate() {
       ? ''
       : 'Discover unlocks once Full Disk Access is granted and your selected model is ready above.';
   }
+  // Mirror the gate onto the Search pill (the real entry point now).
+  setSearchPillGate(
+    discoverEnabled,
+    'Assistant Search unlocks once Full Disk Access is granted and your selected model is ready in Settings.',
+  );
   // The automatic-request row's active/inert state follows the SAME model availability.
   updateAssistantAutoRequestUi();
 }
@@ -3421,12 +3462,13 @@ function storedAssistantSettingsOpen() {
 }
 
 /**
- * Expand/collapse the Assistant settings accordion. The "Let Dunbar fill in the gaps" heading + intro
- * copy stay visible as the card's summary; only the requirement rows + selector fields (the body) fold
- * away. Keeps aria-expanded and the body's `hidden` attribute in step so keyboard + screen-reader users
- * see the same state as the gear affordance, and PERSISTS the choice (localStorage) so it survives
- * navigation + restart. Collapse fires on the user's gear toggle AND when a Discover run STARTS; it
- * deliberately does NOT auto-collapse/expand on a run completing, failing, or cancelling.
+ * Expand/collapse the Assistant settings. The compact gear control (⚙ "Assistant settings") stays
+ * visible above the Ask Dunbar chat; only the requirement rows + selector fields (the body) fold away,
+ * and the chevron rotates to track the state. Keeps aria-expanded and the body's `hidden` attribute in
+ * step so keyboard + screen-reader users see the same state as the gear affordance, and PERSISTS the
+ * choice (localStorage) so it survives navigation + restart. Collapse fires on the user's gear toggle
+ * AND when a Discover run STARTS; it deliberately does NOT auto-collapse/expand on a run completing,
+ * failing, or cancelling.
  */
 function setAssistantSettingsOpen(open) {
   if (els.assistantSettingsAccordion) els.assistantSettingsAccordion.classList.toggle('open', open);
@@ -3434,6 +3476,37 @@ function setAssistantSettingsOpen(open) {
   if (els.assistantSettingsBody) els.assistantSettingsBody.hidden = !open;
   try {
     window.localStorage.setItem(ASSISTANT_SETTINGS_OPEN_KEY, String(open));
+  } catch {
+    // Persistence is best-effort; the in-DOM state above is still correct for this session.
+  }
+}
+
+const ASSISTANT_MCP_OPEN_KEY = 'dunbar.assistantMcpOpen';
+
+/** The persisted MCP-card open state: true/false, or null when nothing stored yet (default MINIMIZED). */
+function storedAssistantMcpOpen() {
+  try {
+    const raw = window.localStorage.getItem(ASSISTANT_MCP_OPEN_KEY);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // Private mode / disabled storage → behave as "no stored value" (default minimized).
+  }
+  return null;
+}
+
+/**
+ * Expand/collapse the "Connect an AI client" (MCP) card. MINIMIZED by default — most users never wire an
+ * external client — so the whole card folds behind its heading until opened. Mirrors
+ * setAssistantSettingsOpen: keeps the `.open` class (rotates the chevron), aria-expanded, and the
+ * collapse body's `hidden` attr in lockstep, and PERSISTS the choice so it survives navigation + restart.
+ */
+function setAssistantMcpOpen(open) {
+  if (els.assistantMcp) els.assistantMcp.classList.toggle('open', open);
+  if (els.assistantMcpToggle) els.assistantMcpToggle.setAttribute('aria-expanded', String(open));
+  if (els.assistantMcpCollapse) els.assistantMcpCollapse.hidden = !open;
+  try {
+    window.localStorage.setItem(ASSISTANT_MCP_OPEN_KEY, String(open));
   } catch {
     // Persistence is best-effort; the in-DOM state above is still correct for this session.
   }
@@ -3499,16 +3572,29 @@ function renderAssistantJob(snap) {
   updateAssistantProgressToast(snap, { suppressApplying: contactApply });
   if (running || globalApplying) assistantToastArmed = true;
 
+  // During the pure SCAN phase (reading Messages, before the model surfaces any findings) the inline
+  // card is redundant — the persistent bottom-right progress toast already shows "Scanning your
+  // messages…" + Cancel — so keep the whole results section (and its progress panel below) HIDDEN until
+  // extraction starts streaming findings or there's something to review. Avoids a near-empty card.
+  const inScanPhase = st === 'scanning' && !hasContacts;
   // Keep the results container open whenever there's something to show — including a cancelled scan
   // that already surfaced findings (idle + contacts), so they aren't wiped from view.
-  if (els.assistantResults) els.assistantResults.hidden = st === 'idle' && !hasContacts;
+  if (els.assistantResults) els.assistantResults.hidden = inScanPhase || (st === 'idle' && !hasContacts);
   // Keep Discover disabled while a job is in flight (re-gated by prereqs otherwise).
+  const discoverBusy = running || applying;
+  const discoverBlocked = discoverBusy || !(assistantFdaGranted && assistantSelectedProviderAvailable);
   if (els.assistantDiscover) {
-    els.assistantDiscover.disabled = running || applying
-      || !(assistantFdaGranted && assistantSelectedProviderAvailable);
+    els.assistantDiscover.disabled = discoverBlocked;
   }
+  // Mirror onto the Search pill: disable it while a scan is in flight too, with a "running" reason.
+  setSearchPillGate(
+    !discoverBlocked,
+    discoverBusy
+      ? 'Assistant Search is already running — hang tight.'
+      : 'Assistant Search unlocks once Full Disk Access is granted and your selected model is ready in Settings.',
+  );
 
-  if (els.assistantProgressPanel) els.assistantProgressPanel.hidden = !(running || globalApplying);
+  if (els.assistantProgressPanel) els.assistantProgressPanel.hidden = inScanPhase || !(running || globalApplying);
   if (running || globalApplying) updateAssistantScanProgress(snap);
 
   // The review list can show DURING extraction (live streaming) and after a mid-scan cancel, not just
@@ -5117,6 +5203,8 @@ async function startAssistantDiscover() {
   if (els.assistantReviewPanel) els.assistantReviewPanel.hidden = true;
   if (els.assistantProgressPanel) els.assistantProgressPanel.hidden = false;
   if (els.assistantDiscover) els.assistantDiscover.disabled = true;
+  // Immediate pill feedback (events/renderAssistantJob will keep it in sync as the job progresses).
+  setSearchPillGate(false, 'Assistant Search is already running — hang tight.');
   updateAssistantScanProgress({ state: 'scanning', indeterminate: true, counts: {} });
   try {
     // Resolves when the run is UNDERWAY, not when it finishes — so an { ok:false } here is a genuine
@@ -5979,24 +6067,18 @@ function dismissRecentlyUpdated(entry, itemEl) {
   renderRecentlyUpdated();
 }
 
-/** Read the app DB mirror, apply the pure recency window + cap, and paint the "Recently updated" section
- *  (most-recent first). Hidden when there are no recent updates. Best-effort — a bridge miss leaves the
- *  section hidden rather than surfacing an error. */
+/** Paint the Assistant "Possible duplicates" section (merge suggestions only). Hidden when there are
+ *  none. Best-effort — a bridge miss leaves it hidden rather than surfacing an error.
+ *
+ *  "Recently updated" friends used to render here too, but that tier MOVED to the app's Inbox (Today)
+ *  where it shows as a reminder row like birthdays (dunbar-app TodayStream `recentlyUpdated`). So this
+ *  surface is now merge-only, the Assistant badge counts merges only, and the recently-updated fetch +
+ *  row builders below are left dormant (never invoked). */
 async function renderRecentlyUpdated() {
   const section = els.assistantRecentlyUpdated;
   const listEl = els.assistantRecentlyUpdatedList;
-  const RU = window.DunbarRecentlyUpdated;
-  if (!section || !listEl || !RU) return;
-  let people = [];
+  if (!section || !listEl) return;
   let suggestions = [];
-  try {
-    if (window.dunbar && typeof window.dunbar.listRecentlyUpdated === 'function') {
-      const res = await window.dunbar.listRecentlyUpdated();
-      people = (res && Array.isArray(res.people)) ? res.people : [];
-    }
-  } catch {
-    people = [];
-  }
   try {
     if (window.dunbar && typeof window.dunbar.listMergeSuggestions === 'function') {
       const res = await window.dunbar.listMergeSuggestions();
@@ -6005,40 +6087,27 @@ async function renderRecentlyUpdated() {
   } catch {
     suggestions = [];
   }
-  const now = Date.now();
-  const dismissed = loadRecentlyUpdatedDismissed();
-  const entries = RU.selectRecentlyUpdated(people, now, undefined, undefined, (p) =>
-    dismissed.has(RU.dismissalSignature(p)),
-  );
   const mergeDismissed = loadMergeDismissed();
   const merges = suggestions.filter(
     (s) => s && s.intakeId && s.matchId && !mergeDismissed.has(mergeSignature(s)),
   );
 
-  // Feed the Assistant nav-tab badge (merge suggestions + recently-updated; review findings arrive via
-  // renderAssistantJob). Do this BEFORE the early return so the badge clears to 0 when nothing's left.
-  assistantRecentlyUpdatedCount = entries.length;
+  // The Assistant nav-tab badge now counts merge suggestions only — recently-updated moved to the
+  // Inbox. Clear the recently-updated contribution to 0 so a stale count never lingers on the badge.
+  assistantRecentlyUpdatedCount = 0;
   assistantMergeSuggestionCount = merges.length;
   paintAssistantBadge();
 
-  if (!entries.length && !merges.length) {
+  if (!merges.length) {
     section.hidden = true;
     listEl.replaceChildren();
     return;
   }
   section.hidden = false;
-  // Merge suggestions lead (they're the actionable "is this a dupe?" prompt); recently-updated follow.
-  listEl.replaceChildren(
-    ...merges.map((e) => buildMergeSuggestionItem(e)),
-    ...entries.map((e) => buildRecentlyUpdatedItem(e, now)),
-  );
+  listEl.replaceChildren(...merges.map((e) => buildMergeSuggestionItem(e)));
   if (els.assistantRecentlyUpdatedSummary) {
-    const parts = [];
-    if (merges.length) {
-      parts.push(`${merges.length} possible ${merges.length === 1 ? 'match' : 'matches'} to review`);
-    }
-    if (entries.length) parts.push(RU.recentlyUpdatedSummary(entries));
-    els.assistantRecentlyUpdatedSummary.textContent = parts.join(' · ') || RU.recentlyUpdatedSummary(entries);
+    els.assistantRecentlyUpdatedSummary.textContent =
+      `${merges.length} possible ${merges.length === 1 ? 'match' : 'matches'} to review`;
   }
 }
 
@@ -7148,6 +7217,469 @@ renderSectionFromCache();
     else assistantDwellResume();
   });
 
+  // ── Connect an AI client (MCP) panel ────────────────────────────────────────────────────────────
+  // Populates the Assistant page's MCP section from main (window.dunbar.mcpGetInfo) and wires its two
+  // consent toggles + the copy/reveal buttons. Listener wiring happens once (mcpPanelWired); the token
+  // is held only in-memory here and shown masked until the user reveals it.
+  let mcpPanelWired = false;
+  let mcpTokenValue = '';
+  function renderMcpInfo(info) {
+    if (!info) return;
+    const status = info.status || {};
+    const enabledEl = document.getElementById('assistant-mcp-enabled');
+    const writesEl = document.getElementById('assistant-mcp-writes');
+    const statusText = document.getElementById('assistant-mcp-status-text');
+    const urlEl = document.getElementById('assistant-mcp-url');
+    const tokenEl = document.getElementById('assistant-mcp-token');
+    const revealBtn = document.getElementById('assistant-mcp-token-reveal');
+    const cursorEl = document.getElementById('assistant-mcp-cursor');
+    const claudeEl = document.getElementById('assistant-mcp-claude');
+    const body = document.getElementById('assistant-mcp-body');
+    if (enabledEl) enabledEl.checked = Boolean(info.enabled);
+    if (writesEl) {
+      writesEl.checked = Boolean(info.writesEnabled);
+      writesEl.disabled = !info.enabled; // writes are moot while the server is off
+    }
+    if (body) body.classList.toggle('is-disabled', !info.enabled);
+    mcpTokenValue = status.token || '';
+    if (urlEl) urlEl.textContent = status.url || (info.enabled ? '(starting…)' : '(server off)');
+    if (tokenEl) {
+      tokenEl.dataset.revealed = '0';
+      tokenEl.textContent = mcpTokenValue ? '••••••••••••••••' : '(server off)';
+    }
+    if (revealBtn) revealBtn.textContent = 'Reveal';
+    if (cursorEl) cursorEl.textContent = (info.configs && info.configs.cursor) || '';
+    if (claudeEl) claudeEl.textContent = (info.configs && info.configs.claude) || '';
+    if (statusText) {
+      statusText.textContent = info.enabled
+        ? info.writesEnabled
+          ? 'On — AI clients can read and update your connections.'
+          : 'On — AI clients can read your connections (updates off).'
+        : 'Off — no AI client can connect.';
+    }
+  }
+  function wireMcpPanel() {
+    const enabledEl = document.getElementById('assistant-mcp-enabled');
+    const writesEl = document.getElementById('assistant-mcp-writes');
+    if (enabledEl) {
+      enabledEl.addEventListener('change', async () => {
+        try {
+          renderMcpInfo(await window.dunbar.mcpSetEnabled(enabledEl.checked));
+        } catch (_e) {
+          refreshMcpPanel();
+        }
+      });
+    }
+    if (writesEl) {
+      writesEl.addEventListener('change', async () => {
+        try {
+          renderMcpInfo(await window.dunbar.mcpSetWritesEnabled(writesEl.checked));
+        } catch (_e) {
+          refreshMcpPanel();
+        }
+      });
+    }
+    const tokenEl = document.getElementById('assistant-mcp-token');
+    const reveal = document.getElementById('assistant-mcp-token-reveal');
+    if (reveal && tokenEl) {
+      reveal.addEventListener('click', () => {
+        if (!mcpTokenValue) return;
+        const shown = tokenEl.dataset.revealed === '1';
+        tokenEl.dataset.revealed = shown ? '0' : '1';
+        tokenEl.textContent = shown ? '••••••••••••••••' : mcpTokenValue;
+        reveal.textContent = shown ? 'Reveal' : 'Hide';
+      });
+    }
+    const copySpecs = [
+      ['assistant-mcp-url-copy', () => document.getElementById('assistant-mcp-url').textContent],
+      ['assistant-mcp-token-copy', () => mcpTokenValue],
+      ['assistant-mcp-cursor-copy', () => document.getElementById('assistant-mcp-cursor').textContent],
+      ['assistant-mcp-claude-copy', () => document.getElementById('assistant-mcp-claude').textContent],
+    ];
+    for (const [id, getText] of copySpecs) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.addEventListener('click', async () => {
+        const text = getText() || '';
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch (_e) {
+          return;
+        }
+        const prev = btn.textContent;
+        btn.textContent = 'Copied';
+        setTimeout(() => {
+          btn.textContent = prev;
+        }, 1200);
+      });
+    }
+
+    // The three large brand buttons (Claude / OpenAI / Grok). Each copies the config its client needs:
+    // Claude + OpenAI use the stdio Claude-Desktop config, Grok (HTTP) uses the Cursor/HTTP config.
+    // These carry an SVG logo + a name span, so feedback flips the NAME span (not the button's
+    // textContent, which would wipe the logo) to "Copied ✓" briefly.
+    const clientSpecs = [
+      ['assistant-mcp-connect-claude', 'assistant-mcp-claude'],
+      ['assistant-mcp-connect-openai', 'assistant-mcp-claude'],
+      ['assistant-mcp-connect-grok', 'assistant-mcp-cursor'],
+    ];
+    for (const [id, srcId] of clientSpecs) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.addEventListener('click', async () => {
+        // Clicking any brand logo also EXPANDS the Connect card, so the endpoint/token/config it just
+        // copied (and the connect steps) are revealed rather than staying folded behind the heading.
+        setAssistantMcpOpen(true);
+        const srcEl = document.getElementById(srcId);
+        const text = (srcEl && srcEl.textContent) || '';
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch (_e) {
+          return;
+        }
+        const nameEl = btn.querySelector('.assistant-mcp-client-name');
+        const prev = nameEl ? nameEl.textContent : '';
+        // Confirm the copy with a toast ("<Client> agent install instructions copied") plus a brief
+        // inline flip of the name span, so the feedback is visible whether the user's eye is on the
+        // button or elsewhere on screen.
+        const client = (prev && prev.trim()) || 'Agent';
+        showToast({
+          kind: 'success',
+          key: 'mcp-client-copy',
+          title: `${client} agent install instructions copied`,
+          body: 'Paste it into the client to finish connecting Dunbar.',
+        });
+        if (!nameEl) return;
+        nameEl.textContent = 'Copied ✓';
+        btn.classList.add('is-copied');
+        setTimeout(() => {
+          nameEl.textContent = prev;
+          btn.classList.remove('is-copied');
+        }, 1300);
+      });
+    }
+  }
+  async function refreshMcpPanel() {
+    if (!document.getElementById('assistant-mcp')) return;
+    if (!mcpPanelWired) {
+      mcpPanelWired = true;
+      wireMcpPanel();
+    }
+    try {
+      renderMcpInfo(await window.dunbar.mcpGetInfo());
+    } catch (_e) {
+      /* leave the panel as-is on a transient IPC error */
+    }
+  }
+
+  // ── Ask Dunbar (agent chat) panel ───────────────────────────────────────────────────────────────
+  // The in-app assistant chat. Sends a message via window.dunbar.agentChatSend (a tool-calling loop in
+  // main), streams a live "thinking/looking up…" trace via onAgentChatEvent, renders the final answer,
+  // and surfaces a confirmation card for any write (add/update friend) which resolves via
+  // agentChatResolveWrite. Local model preferred; a cloud model needs the one-time egress consent.
+  let chatPanelWired = false;
+  let chatConversationId = null;
+  let chatBusy = false;
+  let chatCloudOk = false;
+  let chatEventUnsub = null;
+  let chatTraceEl = null; // the transient "thinking/tool" trace bubble for the in-flight turn
+
+  function chatLogEl() {
+    return document.getElementById('assistant-chat-log');
+  }
+
+  function appendChatBubble(role, text, opts = {}) {
+    const log = chatLogEl();
+    if (!log) return null;
+    const row = document.createElement('div');
+    row.className = `chat-msg chat-msg--${role === 'assistant' ? 'assistant' : 'user'}`;
+    if (opts.kind) row.dataset.kind = opts.kind;
+    const bubble = document.createElement('div');
+    bubble.className = 'chat-bubble';
+    bubble.textContent = text == null ? '' : String(text);
+    row.appendChild(bubble);
+    log.appendChild(row);
+    log.scrollTop = log.scrollHeight;
+    return { row, bubble };
+  }
+
+  function renderChatHistory(convo) {
+    const log = chatLogEl();
+    if (!log) return;
+    chatTraceEl = null;
+    log.textContent = '';
+    const msgs = (convo && convo.messages) || [];
+    if (msgs.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'chat-empty';
+      empty.textContent = 'Ask a question to get started.';
+      log.appendChild(empty);
+      return;
+    }
+    for (const m of msgs) {
+      appendChatBubble(m.role === 'assistant' ? 'assistant' : 'user', m.content, { kind: m.meta && m.meta.kind });
+    }
+  }
+
+  function setChatTrace(text) {
+    const log = chatLogEl();
+    if (!log) return;
+    if (!chatTraceEl) {
+      const row = document.createElement('div');
+      row.className = 'chat-msg chat-msg--assistant chat-trace';
+      const bubble = document.createElement('div');
+      bubble.className = 'chat-bubble chat-bubble--trace';
+      row.appendChild(bubble);
+      log.appendChild(row);
+      chatTraceEl = { row, bubble };
+    }
+    chatTraceEl.bubble.textContent = text;
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function clearChatTrace() {
+    if (chatTraceEl && chatTraceEl.row && chatTraceEl.row.parentNode) {
+      chatTraceEl.row.parentNode.removeChild(chatTraceEl.row);
+    }
+    chatTraceEl = null;
+  }
+
+  function renderWriteProposal(proposal) {
+    const log = chatLogEl();
+    if (!log || !proposal) return;
+    const row = document.createElement('div');
+    row.className = 'chat-msg chat-msg--assistant chat-proposal';
+    const bubble = document.createElement('div');
+    bubble.className = 'chat-bubble chat-bubble--proposal';
+    const p = document.createElement('p');
+    p.className = 'chat-proposal-text';
+    p.textContent = proposal.summary || 'Apply this change?';
+    bubble.appendChild(p);
+    const actions = document.createElement('div');
+    actions.className = 'chat-proposal-actions';
+    const yes = document.createElement('button');
+    yes.className = 'btn small primary';
+    yes.type = 'button';
+    yes.textContent = proposal.op === 'create' ? 'Add friend' : 'Apply update';
+    const no = document.createElement('button');
+    no.className = 'btn small secondary';
+    no.type = 'button';
+    no.textContent = 'Not now';
+    actions.appendChild(yes);
+    actions.appendChild(no);
+    bubble.appendChild(actions);
+    row.appendChild(bubble);
+    log.appendChild(row);
+    log.scrollTop = log.scrollHeight;
+
+    const resolve = async (decision) => {
+      yes.disabled = true;
+      no.disabled = true;
+      row.classList.add('is-resolved');
+      p.textContent = `${proposal.summary || 'Change'} — ${decision === 'confirm' ? 'applying…' : 'skipped.'}`;
+      chatBusy = true;
+      if (decision === 'confirm') setChatTrace('Applying the change…');
+      try {
+        const res = await window.dunbar.agentChatResolveWrite({ conversationId: chatConversationId, decision });
+        handleChatResult(res);
+      } catch (_e) {
+        clearChatTrace();
+        appendChatBubble('assistant', 'Something went wrong applying that change.');
+      } finally {
+        chatBusy = false;
+      }
+    };
+    yes.addEventListener('click', () => resolve('confirm'));
+    no.addEventListener('click', () => resolve('reject'));
+  }
+
+  function handleChatResult(res) {
+    clearChatTrace();
+    if (!res) return;
+    if (res.status === 'final') {
+      appendChatBubble('assistant', res.message || '');
+    } else if (res.status === 'proposal') {
+      renderWriteProposal(res.proposal);
+    } else if (res.status === 'needs-consent') {
+      showChatConsent(true);
+    } else if (res.status === 'error') {
+      appendChatBubble('assistant', res.error ? `Sorry — ${res.error}` : 'Sorry, something went wrong.');
+    }
+  }
+
+  function labelForChatEvent(e) {
+    switch (e.type) {
+      case 'thinking':
+        return 'Thinking…';
+      case 'tool':
+        return e.label ? `${e.label}…` : 'Looking things up…';
+      case 'writing':
+        return 'Applying the change…';
+      default:
+        return null; // tool-result / write-result keep the prior label
+    }
+  }
+
+  function ensureChatEventSub() {
+    if (chatEventUnsub || !window.dunbar.onAgentChatEvent) return;
+    chatEventUnsub = window.dunbar.onAgentChatEvent((data) => {
+      if (!data || data.conversationId !== chatConversationId) return;
+      // final / error / proposal are handled by the awaited invoke result (avoids double-render).
+      if (data.type === 'final' || data.type === 'error' || data.type === 'proposal') return;
+      const label = labelForChatEvent(data);
+      if (label) setChatTrace(label);
+    });
+  }
+
+  function showChatConsent(show) {
+    const consent = document.getElementById('assistant-chat-consent');
+    if (consent) consent.hidden = !show;
+  }
+
+  async function sendChat(text) {
+    if (chatBusy) return;
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return;
+    chatBusy = true;
+    const log = chatLogEl();
+    const empty = log && log.querySelector('.chat-empty');
+    if (empty) empty.remove();
+    appendChatBubble('user', trimmed);
+    ensureChatEventSub();
+    setChatTrace('Thinking…');
+    try {
+      const res = await window.dunbar.agentChatSend({ conversationId: chatConversationId, text: trimmed, cloudOk: chatCloudOk });
+      if (res && res.conversationId) chatConversationId = res.conversationId;
+      handleChatResult(res);
+    } catch (_e) {
+      clearChatTrace();
+      appendChatBubble('assistant', 'Sorry, something went wrong.');
+    } finally {
+      chatBusy = false;
+    }
+  }
+
+  function wireChatPanel() {
+    const form = document.getElementById('assistant-chat-form');
+    const input = document.getElementById('assistant-chat-input');
+    const newBtn = document.getElementById('assistant-chat-new');
+    const consentBtn = document.getElementById('assistant-chat-consent-btn');
+    if (form && input) {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = input.value;
+        input.value = '';
+        input.style.height = 'auto';
+        sendChat(text);
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          if (typeof form.requestSubmit === 'function') form.requestSubmit();
+          else sendChat(input.value), (input.value = '');
+        }
+      });
+      input.addEventListener('input', () => {
+        input.style.height = 'auto';
+        input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
+      });
+    }
+    if (newBtn) {
+      newBtn.addEventListener('click', async () => {
+        try {
+          const convo = await window.dunbar.agentChatNew();
+          chatConversationId = (convo && convo.id) || null;
+        } catch (_e) {
+          chatConversationId = null;
+        }
+        clearChatTrace();
+        renderChatHistory(null);
+        if (input) input.focus();
+      });
+    }
+    // Quick-action pills beside the input: the two Assistant capabilities (Search = Discover, Request =
+    // the request-info drawer). Search mirrors Discover's gate (FDA + selected model, and not already
+    // running) via the module-level assistantSearchGate*; when blocked it surfaces the reason as a toast
+    // instead of silently doing nothing. (The old description cards are gone, so this is the sole entry.)
+    const searchPill = document.getElementById('assistant-chat-tool-search');
+    const requestPill = document.getElementById('assistant-chat-tool-request');
+    if (searchPill) {
+      searchPill.addEventListener('click', () => {
+        if (!assistantSearchGateEnabled) {
+          showToast({ key: 'assistant', title: 'Set up Assistant Search', body: assistantSearchGateReason });
+          return;
+        }
+        startAssistantDiscover();
+      });
+    }
+    if (requestPill) {
+      requestPill.addEventListener('click', () => {
+        openAssistantRequestInfo();
+      });
+    }
+    if (consentBtn) {
+      consentBtn.addEventListener('click', async () => {
+        try {
+          await window.dunbar.agentChatSetCloudOk(true);
+        } catch (_e) {
+          /* still let the user proceed this session */
+        }
+        chatCloudOk = true;
+        showChatConsent(false);
+        await refreshChatPanel();
+      });
+    }
+  }
+
+  async function refreshChatPanel() {
+    if (!document.getElementById('assistant-chat')) return;
+    if (!chatPanelWired) {
+      chatPanelWired = true;
+      wireChatPanel();
+    }
+    const modelEl = document.getElementById('assistant-chat-model');
+    const unavailable = document.getElementById('assistant-chat-unavailable');
+    const form = document.getElementById('assistant-chat-form');
+
+    let caps;
+    try {
+      caps = await window.dunbar.agentChatCapabilities();
+    } catch (_e) {
+      caps = { available: false, reason: 'error', detail: 'Chat is unavailable right now.' };
+    }
+
+    showChatConsent(false);
+    if (unavailable) unavailable.hidden = true;
+    if (form) form.hidden = false;
+
+    if (caps.available) {
+      if (modelEl) modelEl.textContent = caps.cloud ? `Cloud · ${caps.providerId}` : `Local · ${caps.providerId}`;
+    } else if (caps.reason === 'needs-consent') {
+      showChatConsent(true);
+      if (modelEl) modelEl.textContent = '';
+    } else {
+      if (modelEl) modelEl.textContent = '';
+      if (unavailable) {
+        unavailable.hidden = false;
+        unavailable.textContent = caps.detail || 'Add a local model or an API key to chat.';
+      }
+      if (form) form.hidden = true;
+    }
+
+    try {
+      if (!chatConversationId) {
+        const list = await window.dunbar.agentChatList();
+        if (list && list.length) chatConversationId = list[0].id;
+      }
+      const convo = chatConversationId ? await window.dunbar.agentChatGet(chatConversationId) : null;
+      renderChatHistory(convo);
+    } catch (_e) {
+      renderChatHistory(null);
+    }
+  }
+
   function openAssistant() {
     if (!els.assistantView) return;
     els.assistantView.hidden = false;
@@ -7174,6 +7706,13 @@ renderSectionFromCache();
     // Paint the "Recently updated" section — friends whose info_updated_at was stamped by a completed
     // friend-update — read fresh from the app DB mirror so it reflects the live DB every open.
     renderRecentlyUpdated();
+    // Populate the "Connect an AI client (MCP)" section (endpoint/token/config + consent toggles).
+    refreshMcpPanel();
+    // Restore the MCP card's disclosure state: MINIMIZED by default (null → collapsed); only an explicit
+    // stored `true` opens it. The user's toggle persists across navigation + restart.
+    setAssistantMcpOpen(storedAssistantMcpOpen() === true);
+    // Populate the "Ask Dunbar" chat (capabilities + most-recent conversation).
+    refreshChatPanel();
     // Screen-dwell: pause the now-occluded app tab's clock and start timing the Assistant.
     setAppDwellActive(false);
     assistantDwellStart();
@@ -7203,14 +7742,21 @@ renderSectionFromCache();
   // Load + persist the selector scaffolding once (provider / review mode / scan scope).
   initAssistantSelectors();
 
-  // Assistant settings accordion: the heading button folds the reqs + fields body away, leaving the
-  // "Let Dunbar fill in the gaps" summary + static gear visible. This user toggle is the ONLY thing
-  // that collapses/expands it. Open state is driven off the body's `hidden` attr so aria-expanded and
-  // the body stay in lockstep.
+  // Assistant settings: the compact gear control (⚙ "Assistant settings", above the chat) folds the
+  // reqs + fields body away. This user toggle is the ONLY thing that collapses/expands it. Open state
+  // is driven off the body's `hidden` attr so aria-expanded + the chevron stay in lockstep.
   if (els.assistantSettingsToggle) {
     els.assistantSettingsToggle.addEventListener('click', () => {
       const isOpen = els.assistantSettingsBody ? !els.assistantSettingsBody.hidden : true;
       setAssistantSettingsOpen(!isOpen);
+    });
+  }
+
+  // Connect an AI client (MCP) card: the heading button folds the whole card away (minimized by default).
+  if (els.assistantMcpToggle) {
+    els.assistantMcpToggle.addEventListener('click', () => {
+      const isOpen = els.assistantMcpCollapse ? !els.assistantMcpCollapse.hidden : false;
+      setAssistantMcpOpen(!isOpen);
     });
   }
 
@@ -7250,6 +7796,9 @@ renderSectionFromCache();
   };
   if (els.assistantClearScan) els.assistantClearScan.addEventListener('click', clearAssistantScan);
   if (els.assistantErrorClear) els.assistantErrorClear.addEventListener('click', clearAssistantScan);
+  // The review-panel header X dismisses the review the same way "Start over" does: clear → idle →
+  // the results panel collapses out of view.
+  if (els.assistantReviewDismiss) els.assistantReviewDismiss.addEventListener('click', clearAssistantScan);
   // Subscribe to background job progress so the view updates live even while it's open.
   ensureAssistantProgressSub();
 

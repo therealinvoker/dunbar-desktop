@@ -1977,6 +1977,12 @@ body {
   overflow: auto;
   max-width: none;
   margin: 0;
+  /* Column flex so section ORDER is controlled by `order` below (not source position): the compact
+     settings (gear) card, then the Ask Dunbar chat, then the Discover results ("Dunbar review") lifted
+     above the Connect-an-AI-client card, then the rest. Reordering here keeps the HTML/JS wiring
+     untouched. */
+  display: flex;
+  flex-direction: column;
   padding: var(--space-lg) var(--space-xl) var(--space-xxxl);
   /* OPTION-B FIX: the rail now overlays this page's left edge (see #view-assistant z-index above), so
      inset the scrolling content past the rail (rail width + the normal page gutter) — the eyebrow,
@@ -2006,6 +2012,22 @@ body {
   scrollbar-width: thin;
   scrollbar-color: var(--c-border-strong) transparent;
 }
+
+/* Section order for the Assistant page (see .assistant-app display:flex above). Every child is given
+   an explicit order so the layout is independent of source order. Header first, then the compact
+   settings (gear) card, then the Ask Dunbar chat. The Discover results ("Dunbar review") are lifted
+   ABOVE the Connect-an-AI-client (MCP) card so a just-run search surfaces its findings before the
+   connect card; the household pre-scan prompt sits with the search flow just above the results. The
+   remaining review sections (Suggested updates, Possible duplicates) follow the connect card. */
+.assistant-app > * { order: 5; }
+.assistant-app > .assistant-page-header { order: 0; }
+.assistant-app > #assistant-settings-accordion { order: 1; }
+.assistant-app > #assistant-chat { order: 2; }
+.assistant-app > #assistant-household-prompt { order: 3; }
+.assistant-app > #assistant-results { order: 4; }
+.assistant-app > #assistant-mcp { order: 5; }
+.assistant-app > #assistant-textback { order: 6; }
+.assistant-app > #assistant-recently-updated { order: 7; }
 
 /* WebKit scrollbar theming for the Assistant content scroll container (mirrors .overlay-body). */
 .assistant-app::-webkit-scrollbar {
@@ -2055,16 +2077,29 @@ body {
   color: var(--c-ink);
 }
 
-/* ── Assistant settings accordion ───────────────────────────────────────────────────────────────
-   The Assistant settings card is a click-to-expand disclosure: the "Let Dunbar fill in the gaps"
-   heading + intro copy stay visible as the summary, and the requirement rows + selector fields fold
-   into the body. A full-width transparent header button carries a STATIC gear icon (a settings cue —
-   deliberately NOT a chevron, so it never rotates or tracks open/closed). Scoped to the panel so it
-   matches the surrounding card — no extra hard borders. */
-.assistant-settings-heading {
-  margin: 0 0 var(--space-md);
+/* ── Unified Assistant section headings ──────────────────────────────────────────────────────────
+   Every panel title on the Assistant page reads as ONE style — a Newsreader serif section title in
+   sentence case — instead of the previous mix (an uppercase-tracked eyebrow on some cards, a sans-serif
+   bold summary on the settings card, a serif title on others). This overrides the generic `.panel h2`
+   eyebrow WITHIN the Assistant view, and also styles the settings card's title span (it lives inside a
+   toggle <button>, not a bare h2). Individual heading rules keep their own margins; this only governs
+   the type. */
+.assistant-app .panel h2,
+.assistant-app .assistant-settings-title {
+  font-family: var(--font-serif);
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--c-ink);
 }
 
+/* ── Assistant settings accordion ───────────────────────────────────────────────────────────────
+   The former "Let Dunbar fill in the gaps" card is gone; its setup now folds behind a compact gear
+   control above the Ask Dunbar chat. A full-width transparent toggle button carries a leading gear
+   glyph + a quiet "Assistant settings" label, with a chevron on the right that rotates to track
+   open/closed. Scoped to the panel so it matches the surrounding card — no extra hard borders. */
 .assistant-settings-toggle {
   display: flex;
   align-items: center;
@@ -2079,14 +2114,62 @@ body {
   color: inherit;
 }
 
-/* Gear pushed to the right edge — a static settings affordance (no rotation / open-state transform).
-   ~2× the header text so it reads clearly as a settings cue; line-height:1 + the toggle's
-   align-items:center keep it vertically centered without inflating the row. */
+/* The "Let Dunbar fill in the gaps" card was removed in favour of a compact settings affordance above
+   the Ask Dunbar chat: a leading gear glyph + a quiet "Assistant settings" label, with a chevron that
+   rotates to track open/closed (the body folds behind it). First-run defaults OPEN (openAssistant). */
 .assistant-settings-gear {
+  color: var(--c-muted);
+  font-size: 18px;
+  line-height: 1;
+}
+.assistant-settings-gear-text {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--c-ink-secondary, var(--c-muted));
+}
+.assistant-settings-chevron {
   margin-left: auto;
   color: var(--c-muted);
-  font-size: 30px;
+  font-size: 22px;
   line-height: 1;
+  transition: transform 0.15s ease;
+}
+.assistant-settings-accordion.open .assistant-settings-chevron {
+  transform: rotate(180deg);
+}
+/* Collapsed, the settings control is JUST the cog icon — no card chrome at all, left-aligned and
+   compact — so it reads as a quiet affordance above the chat. The label + chevron are hidden and the
+   toggle shrinks to the glyph. Expanding restores the full-width card (the default .panel) with the
+   label, chevron, and body. */
+/* Collapsed, the cog is lifted OUT OF FLOW to the page's top-right corner (the .assistant-app transform
+   is its containing block), so it tucks beside the "Assistant" header instead of taking its own row —
+   the Ask Dunbar chat then sits directly under the header with no empty band. Expanding drops it back
+   into normal flow as the full-width settings card (order 1, between header and chat). */
+.assistant-settings-accordion:not(.open) {
+  position: absolute;
+  top: var(--space-lg);
+  right: var(--space-xl);
+  z-index: 3;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+.assistant-settings-accordion:not(.open) .assistant-settings-toggle {
+  width: auto;
+  padding: 6px;
+  border-radius: var(--radius-md);
+}
+.assistant-settings-accordion:not(.open) .assistant-settings-toggle:hover {
+  background: var(--c-surface);
+}
+.assistant-settings-accordion:not(.open) .assistant-settings-gear {
+  font-size: 26px;
+}
+.assistant-settings-accordion:not(.open) .assistant-settings-gear-text,
+.assistant-settings-accordion:not(.open) .assistant-settings-chevron {
+  display: none;
 }
 
 /* The requirement rows share ONE card with the settings fields, so close the group with a divider
@@ -2520,6 +2603,36 @@ body {
    card's own margin-bottom (multi-column has no row gap), so gap moves onto .assistant-contact.
    Card internals (expand/collapse, relationship dropdown, apply controls) are untouched. New cards
    are appended via replaceChildren in renderer.js and reflow into the columns automatically. */
+/* Review-panel header: the "Review what Dunbar found" title on the left, an X dismiss on the right.
+   The h2 keeps its own bottom margin; the row aligns them on a shared baseline-ish center. */
+.assistant-review-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.assistant-review-dismiss {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--c-muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.assistant-review-dismiss:hover {
+  background: var(--c-surface);
+  color: var(--c-ink);
+}
+
 .assistant-review-list {
   columns: 2 340px;
   column-gap: var(--space-md);
@@ -3281,4 +3394,414 @@ body {
 .assistant-textback-dismiss:focus-visible {
   color: var(--c-danger);
   text-decoration: underline;
+}
+
+/* ── Connect an AI client (MCP) panel (Assistant view) ─────────────────────────────────────────── */
+.assistant-mcp-heading {
+  font-family: var(--font-serif);
+  font-size: 18px;
+  margin: 0 0 var(--space-xs);
+  color: var(--c-ink);
+}
+/* The MCP card is a click-to-expand disclosure (minimized by default). Unlike the settings card's
+   static gear, this uses a chevron that rotates to point up when the card is open, so the collapsed
+   vs expanded state reads at a glance. .open is toggled on the section by setAssistantMcpOpen(). */
+/* Client marks beside the "Connect Claude, OpenAI, Grok…" title. Muted so they read as a quiet accent
+   next to the heading rather than competing with it; the chevron still floats to the right. */
+.assistant-mcp-logos {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: var(--space-sm);
+  color: var(--c-muted);
+}
+.assistant-mcp-logo {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  opacity: 0.9;
+}
+.assistant-mcp-chevron {
+  margin-left: auto;
+  color: var(--c-muted);
+  font-size: 22px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+.assistant-mcp.open .assistant-mcp-chevron {
+  transform: rotate(180deg);
+}
+/* Numbered connect steps at the top of the MCP body. Compact, secondary-ink list that sits between
+   the intro and the on/off toggles. */
+.assistant-mcp-steps {
+  margin: 0 0 var(--space-md);
+  padding-left: 1.2em;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--c-ink-secondary, var(--c-muted));
+}
+.assistant-mcp-steps li {
+  margin-bottom: 4px;
+}
+.assistant-mcp-steps ul {
+  margin: 4px 0 0;
+  padding-left: 1.1em;
+  list-style: disc;
+}
+.assistant-mcp-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
+}
+.assistant-mcp-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+/* Three large, brand-coloured client buttons at the top of the MCP body — the primary connect action.
+   Equal-width across the row (wrap on narrow widths); each is a tall card with a brand logo above its
+   name. Clicking copies that client's config (handled in wireMcpPanel), briefly flipping the name to
+   "Copied ✓". */
+.assistant-mcp-clients {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+  margin-bottom: var(--space-sm);
+}
+.assistant-mcp-client {
+  flex: 1 1 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 84px;
+  padding: var(--space-md) var(--space-sm);
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--c-surface);
+  color: var(--c-ink);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.05s ease;
+}
+.assistant-mcp-client:hover {
+  border-color: var(--c-accent);
+  background: var(--c-surface-alt, var(--c-surface));
+}
+.assistant-mcp-client:active {
+  transform: translateY(1px);
+}
+.assistant-mcp-client.is-copied {
+  border-color: var(--c-accent);
+}
+.assistant-mcp-client-logo {
+  flex: 0 0 auto;
+}
+.assistant-mcp-client-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--c-ink);
+}
+/* Dim the endpoint/token/configs when the server is off — they carry no live value then. */
+.assistant-mcp-body.is-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.assistant-mcp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.assistant-mcp-field > label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--c-faint);
+}
+.assistant-mcp-copyrow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+.assistant-mcp-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--c-ink);
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm, 6px);
+  padding: 6px 8px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.assistant-mcp-config-details {
+  border-top: 1px solid var(--c-border);
+  padding-top: var(--space-sm);
+}
+.assistant-mcp-config-details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--c-accent);
+}
+.assistant-mcp-config {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: var(--space-xs) 0 0;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--c-ink);
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm, 6px);
+  padding: 8px 10px;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+/* ── Ask Dunbar (agent chat) panel (Assistant view) ────────────────────────────────────────────── */
+.assistant-chat-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.assistant-chat-heading {
+  font-family: var(--font-serif);
+  font-size: 18px;
+  margin: 0 0 var(--space-xs);
+  color: var(--c-ink);
+}
+.assistant-chat-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+.assistant-chat-model {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--c-faint);
+  white-space: nowrap;
+}
+.assistant-chat-consent {
+  border: 1px solid var(--c-accent-soft);
+  background: var(--c-accent-wash);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md);
+  margin-bottom: var(--space-sm);
+}
+.assistant-chat-consent p {
+  margin: 0 0 var(--space-sm);
+  font-size: 13px;
+  color: var(--c-ink);
+}
+.assistant-chat-unavailable {
+  font-size: 13px;
+  color: var(--c-muted);
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md);
+  margin: 0;
+}
+.assistant-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  max-height: 42vh;
+  overflow-y: auto;
+  padding: var(--space-sm) 0;
+  margin-bottom: var(--space-sm);
+}
+.chat-empty {
+  color: var(--c-faint);
+  font-size: 13px;
+  text-align: center;
+  margin: var(--space-md) 0;
+}
+.chat-msg {
+  display: flex;
+}
+.chat-msg--user {
+  justify-content: flex-end;
+}
+.chat-msg--assistant {
+  justify-content: flex-start;
+}
+.chat-bubble {
+  max-width: 84%;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.chat-msg--user .chat-bubble {
+  background: var(--c-accent);
+  color: #fff;
+  border-bottom-right-radius: 4px;
+}
+.chat-msg--assistant .chat-bubble {
+  background: var(--c-surface-alt);
+  color: var(--c-ink);
+  border: 1px solid var(--c-border);
+  border-bottom-left-radius: 4px;
+}
+.chat-bubble--trace {
+  color: var(--c-muted);
+  font-style: italic;
+  opacity: 0.85;
+}
+.chat-bubble--proposal {
+  border-color: var(--c-accent-soft);
+  background: var(--c-accent-wash);
+}
+.chat-proposal-text {
+  margin: 0 0 var(--space-sm);
+  color: var(--c-ink);
+  font-size: 13.5px;
+}
+.chat-proposal-actions {
+  display: flex;
+  gap: var(--space-sm);
+}
+.chat-proposal.is-resolved .chat-proposal-actions {
+  display: none;
+}
+.assistant-chat-form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-sm);
+}
+.assistant-chat-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  resize: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--c-ink);
+  /* --c-surface-alt (not --c-surface) so the field stands off the card it sits on: it reads a touch
+     LIGHTER than the panel in dark mode (#1F242D vs #171B22) and a touch DARKER in light mode
+     (#F4F6F9 vs #FFFFFF), giving the input a subtle affordance in both themes. */
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.assistant-chat-input:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
+}
+
+/* Narrower input: cap the compose row (input + Send) so the "Ask about your connections" field reads
+   as a focused, chat-sized box rather than spanning the full card width. The log above stays full
+   width. The tools row shares the same cap so the pills line up with the input's left edge. */
+.assistant-chat-form,
+.assistant-chat-tools {
+  max-width: 520px;
+}
+
+/* Quick-action pills beside the chat input (Assistant Search / Assistant Request). Small, pill-shaped
+   secondary buttons that echo the accent sparkle used on the full-size action buttons. */
+.assistant-chat-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
+}
+/* Each pill is wrapped so its hover/focus tooltip can anchor to it. */
+.assistant-chat-pill-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.assistant-chat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-accent);
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+.assistant-chat-pill svg {
+  flex: 0 0 auto;
+}
+.assistant-chat-pill:hover {
+  background: var(--c-surface);
+  border-color: var(--c-accent);
+}
+.assistant-chat-pill:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
+}
+/* Gated (prereqs unmet, or a scan already running). Still clickable so the click can explain why via
+   a toast — this is a muted look, not pointer-events:none. */
+.assistant-chat-pill.is-disabled {
+  opacity: 0.55;
+  color: var(--c-muted);
+}
+.assistant-chat-pill.is-disabled:hover {
+  background: var(--c-surface-alt);
+  border-color: var(--c-border);
+}
+
+/* Hover/focus tooltip explaining what each pill does. Hidden until the wrapper is hovered or holds
+   focus; a small floating card above the pill with a downward tail. */
+.assistant-chat-tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  width: max-content;
+  max-width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--c-ink-secondary, var(--c-ink));
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(2px);
+  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+  pointer-events: none;
+}
+.assistant-chat-tip strong {
+  color: var(--c-ink);
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.assistant-chat-tip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 16px;
+  border: 6px solid transparent;
+  border-top-color: var(--c-surface);
+}
+.assistant-chat-pill-wrap:hover .assistant-chat-tip,
+.assistant-chat-pill-wrap:focus-within .assistant-chat-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
