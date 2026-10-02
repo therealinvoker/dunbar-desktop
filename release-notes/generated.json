@@ -1,24 +1,47 @@
 {
-  "version": "1.5.9",
-  "date": "2026-09-12",
+  "version": "1.6.0",
+  "date": "2026-10-01",
   "platforms": [
     "iphone",
     "desktop"
   ],
   "highlights": [
     {
-      "type": "fixed",
-      "text": "Attribute useDbValue runaway reports to the writer's stack",
-      "platform": "iphone"
+      "type": "new",
+      "text": "Connect your AI assistant in one click — Claude, OpenAI, or Grok buttons copy the exact setup and open the Connect card",
+      "platform": "desktop"
     },
     {
       "type": "new",
-      "text": "Instrument desktop activation funnel (FDA granted + first thread read)",
+      "text": "Ask Dunbar: a built-in chat that reads and updates your connections for you",
+      "platform": "desktop"
+    },
+    {
+      "type": "new",
+      "text": "The Dunbar MCP server is on by default, so a connected assistant can help right away",
+      "platform": "desktop"
+    },
+    {
+      "type": "new",
+      "text": "New permissions check tells your assistant exactly which macOS access Dunbar needs, and why",
+      "platform": "desktop"
+    },
+    {
+      "type": "improved",
+      "text": "Recently-updated people now surface in your Inbox, alongside birthdays"
+    },
+    {
+      "type": "improved",
+      "text": "Assistant moved up in the sidebar, with a cleaner scanning and progress view"
+    },
+    {
+      "type": "fixed",
+      "text": "External links from the app now open in your default browser",
       "platform": "desktop"
     }
   ],
-  "url": "https://thedunbar.app/releases#1.5.9",
-  "notesText": "New\n• Instrument desktop activation funnel (FDA granted + first thread read)\n\nFixed\n• Attribute useDbValue runaway reports to the writer's stack",
-  "source": "auto",
-  "generatedAt": "2026-09-12T14:59:13.125Z"
+  "url": "https://thedunbar.app/releases#1.6.0",
+  "notesText": "New\n• Connect your AI assistant in one click — Claude, OpenAI, or Grok buttons copy the exact setup and open the Connect card\n• Ask Dunbar: a built-in chat that reads and updates your connections for you\n• The Dunbar MCP server is on by default, so a connected assistant can help right away\n• New permissions check tells your assistant exactly which macOS access Dunbar needs, and why\n\nImproved\n• Recently-updated people now surface in your Inbox, alongside birthdays\n• Assistant moved up in the sidebar, with a cleaner scanning and progress view\n\n…and more. See what's new at https://thedunbar.app/releases#1.6.0",
+  "source": "curated",
+  "generatedAt": "2026-10-02T02:23:51.058Z"
 }
