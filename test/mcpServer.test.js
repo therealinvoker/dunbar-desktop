@@ -88,13 +88,13 @@ test('mcp server: binds loopback, persists a stable token, and serves tools over
     'list_drifting',
     'list_due_today',
     'list_people',
+    'message_circle',
     'search_people',
     'update_friend',
   ]);
-  // message_circle is a direct macOS Messages SEND handled in main; it is deliberately NOT an MCP tool.
-  assert.ok(!tools.includes('message_circle'), 'message_circle must not be exposed on the MCP server');
-  // message_circle is a chat-only SEND handled in main; it is deliberately NOT on the external server.
-  assert.ok(!tools.includes('message_circle'), 'message_circle must not be an external MCP tool');
+  // message_circle IS exposed on the external MCP server (a consent-gated macOS Messages SEND, executed
+  // in main via the injected sender) — so a connected client can text a circle on the user's behalf.
+  assert.ok(tools.includes('message_circle'), 'message_circle must be exposed on the MCP server');
 
   // Call a tool and parse its JSON text content.
   const listed = await client.callTool({ name: 'list_people', arguments: {} });
@@ -250,12 +250,19 @@ test('mcp server: check_permissions reports FDA + Accessibility with reasoning a
   const payload = JSON.parse(res.content[0].text);
 
   const byId = Object.fromEntries(payload.permissions.map((p) => [p.id, p]));
-  assert.deepStrictEqual(Object.keys(byId).sort(), ['accessibility', 'full-disk-access']);
+  assert.deepStrictEqual(Object.keys(byId).sort(), ['accessibility', 'automation', 'full-disk-access']);
   // FDA is required and carries agent-facing reasoning + a Settings deep link.
   assert.strictEqual(byId['full-disk-access'].required, true);
   assert.match(byId['full-disk-access'].reasoning, /Full Disk Access/i);
   assert.match(byId['full-disk-access'].settingsUrl, /Privacy_AllFilesAccess/);
   assert.ok(byId['full-disk-access'].unlocks.includes('whatsapp'));
+  // Automation is optional (iMessage SEND only), can't be probed synchronously → unknown, and names the
+  // Automation Settings pane.
+  assert.strictEqual(byId['automation'].required, false);
+  assert.strictEqual(byId['automation'].status, 'unknown');
+  assert.ok(byId['automation'].unlocks.includes('imessage-send'));
+  assert.match(byId['automation'].reasoning, /Automation/i);
+  assert.match(byId['automation'].settingsUrl, /Privacy_Automation/);
   // Accessibility is optional (WhatsApp send only) and reads from the injected probe → not-granted.
   assert.strictEqual(byId['accessibility'].required, false);
   assert.strictEqual(byId['accessibility'].status, 'not-granted');
@@ -265,4 +272,71 @@ test('mcp server: check_permissions reports FDA + Accessibility with reasoning a
   assert.deepStrictEqual(opened, ['full-disk-access']);
   assert.ok(typeof payload.agentGuidance === 'string' && payload.agentGuidance.length > 0);
   assert.ok('readReady' in payload);
+});
+
+test('mcp server: check_permissions can open the Automation pane', async (t) => {
+  await seedDb();
+  const opened = [];
+  mcpServer.setPermissionsAdapter({ probeAccessibility: () => false, openSettings: (which) => opened.push(which) });
+  t.after(() => mcpServer.setPermissionsAdapter(null));
+  const started = await mcpServer.start({ appdb, port: 0 });
+  t.after(() => mcpServer.stop());
+  const client = await connectClient(started, t);
+
+  const res = await client.callTool({ name: 'check_permissions', arguments: { openSettings: 'automation' } });
+  const payload = JSON.parse(res.content[0].text);
+  assert.strictEqual(payload.opened, 'automation');
+  assert.deepStrictEqual(opened, ['automation']);
+});
+
+test('mcp server: message_circle sends via the injected sender when writes are ON, and returns the summary', async (t) => {
+  await seedDb();
+  mcpServer.setWritesEnabled(appdb, true);
+  const calls = [];
+  // Inject a deterministic sender (no real Messages send) that returns a partial-outcome summary.
+  mcpServer.setMessageCircleSender(async ({ personIds, body }) => {
+    calls.push({ personIds, body });
+    return {
+      ok: true,
+      total: 2,
+      sentCount: 1,
+      sentTo: ['Ada'],
+      skippedNoPhone: ['Bo'],
+      failedCount: 0,
+      failed: [],
+      needsAutomationPermission: false,
+    };
+  });
+  t.after(() => mcpServer.setMessageCircleSender(null));
+  const started = await mcpServer.start({ appdb, port: 0 });
+  t.after(() => mcpServer.stop());
+  const client = await connectClient(started, t);
+
+  const res = await client.callTool({
+    name: 'message_circle',
+    arguments: { personIds: ['p1', 'p2'], body: 'Hi {firstname}!' },
+  });
+  assert.notStrictEqual(res.isError, true);
+  const payload = JSON.parse(res.content[0].text);
+  assert.strictEqual(payload.sentCount, 1);
+  assert.deepStrictEqual(payload.skippedNoPhone, ['Bo']);
+  // The sender received the exact args, and the send is recorded in the audit log.
+  assert.deepStrictEqual(calls, [{ personIds: ['p1', 'p2'], body: 'Hi {firstname}!' }]);
+  assert.strictEqual(mcpServer.getWriteLog().slice(-1)[0].tool, 'message_circle');
+});
+
+test('mcp server: message_circle is rejected when the write-consent gate is OFF', async (t) => {
+  await seedDb();
+  mcpServer.setWritesEnabled(appdb, false);
+  let sent = false;
+  mcpServer.setMessageCircleSender(async () => { sent = true; return { ok: true }; });
+  t.after(() => mcpServer.setMessageCircleSender(null));
+  const started = await mcpServer.start({ appdb, port: 0 });
+  t.after(() => mcpServer.stop());
+  const client = await connectClient(started, t);
+
+  const res = await client.callTool({ name: 'message_circle', arguments: { personIds: ['p1'], body: 'hi' } });
+  assert.strictEqual(res.isError, true);
+  assert.match(res.content[0].text, /Enable Writes/i);
+  assert.strictEqual(sent, false, 'the sender must not run while write-consent is off');
 });

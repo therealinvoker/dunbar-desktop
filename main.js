@@ -817,6 +817,10 @@ async function openPermissionPane(which) {
       await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
       return;
     }
+    if (which === 'automation') {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Automation');
+      return;
+    }
     await openFullDiskAccessPane();
   } catch (err) {
     console.warn('[mcp] openPermissionPane failed:', describeError(err));
@@ -1649,6 +1653,10 @@ async function maybeStartMcpServer() {
     probeAccessibility: isAccessibilityTrusted,
     openSettings: openPermissionPane,
   });
+  // Wire the message_circle sender: the SEND lives in main (lib/messagesSend), not the app bridge, so
+  // the (consent-gated) MCP message_circle tool forwards to the same background-broadcast path the
+  // in-app Ask-Dunbar chat uses.
+  mcpServer.setMessageCircleSender((args) => runMessageCircleBroadcast(args || {}));
   if (!mcpServer.isEnabled(appdb)) return;
   try {
     const status = await mcpServer.start({ appdb, writeBridge: mcpWriteBridge.forwardWrite });

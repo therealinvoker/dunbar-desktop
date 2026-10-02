@@ -8,7 +8,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { buildPermissions, ACCESSIBILITY_SETTINGS_URL } = require('../lib/mcpPermissions');
+const { buildPermissions, ACCESSIBILITY_SETTINGS_URL, AUTOMATION_SETTINGS_URL } = require('../lib/mcpPermissions');
 
 function byId(report) {
   return Object.fromEntries(report.permissions.map((p) => [p.id, p]));
@@ -34,6 +34,22 @@ test('buildPermissions: FDA not granted → readReady false, FDA not-granted and
   assert.strictEqual(perms['accessibility'].status, 'not-granted');
   assert.strictEqual(perms['accessibility'].required, false);
   assert.match(report.summary, /NOT granted/i);
+});
+
+test('buildPermissions: Automation is optional, unlocks imessage-send, tri-states with its param', () => {
+  const base = { platform: 'darwin', fda: { granted: true } };
+  // Not probed → unknown + names the Automation Settings pane.
+  const unknown = byId(buildPermissions({ ...base }));
+  assert.strictEqual(unknown['automation'].required, false);
+  assert.strictEqual(unknown['automation'].status, 'unknown');
+  assert.deepStrictEqual(unknown['automation'].unlocks, ['imessage-send']);
+  assert.ok(unknown['automation'].reasoning.length > 20, 'Automation carries a shareable reason');
+  assert.strictEqual(unknown['automation'].settingsUrl, AUTOMATION_SETTINGS_URL);
+  // Explicit true/false flip the status.
+  assert.strictEqual(byId(buildPermissions({ ...base, automationTrusted: true }))['automation'].status, 'granted');
+  assert.strictEqual(byId(buildPermissions({ ...base, automationTrusted: false }))['automation'].status, 'not-granted');
+  // Off-platform → not-applicable.
+  assert.strictEqual(byId(buildPermissions({ platform: 'linux' }))['automation'].status, 'not-applicable');
 });
 
 test('buildPermissions: Accessibility unknown when not probed (null)', () => {
