@@ -7253,8 +7253,8 @@ renderSectionFromCache();
     if (statusText) {
       statusText.textContent = info.enabled
         ? info.writesEnabled
-          ? 'On — AI clients can read and update your connections.'
-          : 'On — AI clients can read your connections (updates off).'
+          ? 'On — AI clients can read, update, and message your connections.'
+          : 'On — AI clients can read your connections (updates & messaging off).'
         : 'Off — no AI client can connect.';
     }
   }

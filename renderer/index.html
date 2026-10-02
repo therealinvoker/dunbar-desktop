@@ -793,7 +793,7 @@
                 <!-- Connect instructions (mirrors the steps on dunbar's /mcp page) so users can wire a
                      client without leaving the app. Endpoint/token and per-client configs are below. -->
                 <ol class="assistant-mcp-steps">
-                  <li>Turn on <strong>“Allow AI clients to connect”</strong> below. Add update access only if you want the client to edit friends.</li>
+                  <li>Turn on <strong>“Allow AI clients to connect”</strong> below. Add write access only if you want the client to edit friends and message circles for you.</li>
                   <li>In your AI client, open its connectors / MCP settings:
                     <ul>
                       <li><strong>Claude Desktop</strong> &amp; <strong>ChatGPT</strong> — use the <em>Claude Desktop config (stdio)</em> block below.</li>
@@ -809,7 +809,7 @@
                   </label>
                   <label class="assistant-toggle" for="assistant-mcp-writes">
                     <input id="assistant-mcp-writes" type="checkbox" />
-                    <span>Also allow them to add &amp; update friends</span>
+                    <span>Also allow them to add &amp; update friends, and message circles</span>
                   </label>
                   <span class="assistant-field-hint" id="assistant-mcp-status-text"></span>
                 </div>
