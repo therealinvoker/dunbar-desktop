@@ -597,8 +597,9 @@ contextBridge.exposeInMainWorld('dunbar', {
   mcpSetEnabled: (enabled) => ipcRenderer.invoke('mcp-set-enabled', enabled),
 
   /**
-   * Toggle the SEPARATE write-consent gate on/off (persisted; default OFF). Independent of the
-   * read-enable toggle — writes stay rejected until this is on. Returns the same shape as `mcpGetInfo`.
+   * Toggle the SEPARATE write-consent gate on/off (persisted; default ON — unset reads as enabled).
+   * Independent of the read-enable toggle; when off, writes are rejected. Returns the same shape as
+   * `mcpGetInfo`.
    */
   mcpSetWritesEnabled: (enabled) => ipcRenderer.invoke('mcp-set-writes-enabled', enabled),
 
