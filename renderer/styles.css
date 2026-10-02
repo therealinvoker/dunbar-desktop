@@ -3509,6 +3509,31 @@ body {
   opacity: 0.5;
   pointer-events: none;
 }
+/* "Send circle emails from" picker — a labelled <select> that appears under the write toggle once write
+   access is on and the user's Mail accounts are readable. Indented to the toggle text column. */
+.assistant-mcp-mailfrom {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: calc(var(--space-sm) + 13px);
+}
+.assistant-mcp-mailfrom > label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--c-faint);
+}
+.assistant-mcp-mailfrom > select {
+  align-self: flex-start;
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--c-ink);
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm, 6px);
+  padding: 5px 8px;
+}
+
 .assistant-mcp-field {
   display: flex;
   flex-direction: column;

@@ -149,6 +149,15 @@ test('mcp server: areWritesEnabled/setWritesEnabled persist the write-consent ga
   assert.strictEqual(mcpServer.areWritesEnabled(appdb), true);
 });
 
+test('mcp server: getMailFromAccount/setMailFromAccount persist the circle-email sender ("" when unset)', async () => {
+  await seedDb();
+  assert.strictEqual(mcpServer.getMailFromAccount(appdb), ''); // unset → '' (main derives a default)
+  mcpServer.setMailFromAccount(appdb, 'mrholmes@gmail.com');
+  assert.strictEqual(mcpServer.getMailFromAccount(appdb), 'mrholmes@gmail.com');
+  mcpServer.setMailFromAccount(appdb, ''); // clearing it falls back to the derived default
+  assert.strictEqual(mcpServer.getMailFromAccount(appdb), '');
+});
+
 /** Connect an authenticated MCP client to a running server; caller closes it via t.after. */
 async function connectClient(started, t) {
   const transport = new StreamableHTTPClientTransport(new URL(started.url), {

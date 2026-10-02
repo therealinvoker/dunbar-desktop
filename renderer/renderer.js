@@ -3495,6 +3495,83 @@ function storedAssistantMcpOpen() {
   return null;
 }
 
+// ── "Send circle emails from" picker ─────────────────────────────────────────────────────────────
+// The sender account for message_circle emails. Only relevant once write access is ON, and listing the
+// user's Mail accounts needs Mail Automation (fires the one-time prompt + launches Mail), so we load it
+// LAZILY — only when the Connect card is open AND writes are on — and at most once per session.
+let mcpMailFromLoaded = false;
+let mcpMailFromWired = false;
+
+function mcpCardOpen() {
+  const el = document.getElementById('assistant-mcp');
+  return Boolean(el && el.classList.contains('open'));
+}
+function mcpWritesOn() {
+  const el = document.getElementById('assistant-mcp-writes');
+  return Boolean(el && el.checked);
+}
+
+async function loadMcpMailFrom() {
+  const row = document.getElementById('assistant-mcp-mail-from-row');
+  const select = document.getElementById('assistant-mcp-mail-from-select');
+  const hint = document.getElementById('assistant-mcp-mail-from-hint');
+  if (!row || !select) return;
+  if (mcpMailFromLoaded) {
+    row.hidden = false;
+    return;
+  }
+  mcpMailFromLoaded = true;
+  let info = null;
+  try {
+    info = await window.dunbar.mcpGetMailFrom();
+  } catch {
+    info = null;
+  }
+  const accounts = info && Array.isArray(info.accounts) ? info.accounts : [];
+  if (accounts.length === 0) {
+    // No Mail accounts readable (Mail Automation not granted, or no Mail) → nothing to pick; a send
+    // just uses Mail's own default account. Allow a later retry by clearing the once-guard.
+    row.hidden = true;
+    mcpMailFromLoaded = false;
+    return;
+  }
+  const chosen = info.selected && accounts.includes(info.selected)
+    ? info.selected
+    : info.effective && accounts.includes(info.effective)
+      ? info.effective
+      : accounts[0];
+  select.innerHTML = '';
+  for (const addr of accounts) {
+    const opt = document.createElement('option');
+    opt.value = addr;
+    opt.textContent = addr;
+    if (addr === chosen) opt.selected = true;
+    select.appendChild(opt);
+  }
+  if (hint) hint.textContent = 'Used for circle emails — e.g. people with no phone number.';
+  row.hidden = false;
+  if (!mcpMailFromWired) {
+    mcpMailFromWired = true;
+    select.addEventListener('change', async () => {
+      try {
+        await window.dunbar.mcpSetMailFrom(select.value);
+      } catch {
+        /* best-effort; the next open re-reads the persisted choice */
+      }
+    });
+  }
+}
+
+// Load the picker only when it's relevant (card open + writes on); otherwise keep the row hidden.
+function maybeLoadMcpMailFrom() {
+  const row = document.getElementById('assistant-mcp-mail-from-row');
+  if (!mcpCardOpen() || !mcpWritesOn()) {
+    if (row) row.hidden = true;
+    return;
+  }
+  loadMcpMailFrom();
+}
+
 /**
  * Expand/collapse the "Connect an AI client" (MCP) card. MINIMIZED by default — most users never wire an
  * external client — so the whole card folds behind its heading until opened. Mirrors
@@ -3505,6 +3582,7 @@ function setAssistantMcpOpen(open) {
   if (els.assistantMcp) els.assistantMcp.classList.toggle('open', open);
   if (els.assistantMcpToggle) els.assistantMcpToggle.setAttribute('aria-expanded', String(open));
   if (els.assistantMcpCollapse) els.assistantMcpCollapse.hidden = !open;
+  if (open) maybeLoadMcpMailFrom();
   try {
     window.localStorage.setItem(ASSISTANT_MCP_OPEN_KEY, String(open));
   } catch {
@@ -7257,6 +7335,9 @@ renderSectionFromCache();
           : 'On — AI clients can read your connections (updates & messaging off).'
         : 'Off — no AI client can connect.';
     }
+    // Show/hide (and lazily load) the "send circle emails from" picker — relevant only when the card is
+    // open and writes are on.
+    maybeLoadMcpMailFrom();
   }
   function wireMcpPanel() {
     const enabledEl = document.getElementById('assistant-mcp-enabled');

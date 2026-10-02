@@ -57,10 +57,24 @@ test('sendEmail: success returns { ok:true, via:"email" } and passes address+sub
 
   assert.deepStrictEqual(result, { ok: true, via: 'email' });
   assert.strictEqual(captured.cmd, 'osascript');
-  // `-` (script on stdin), then address + subject + body as argv — NEVER interpolated into the script.
-  assert.deepStrictEqual(captured.args, ['-', 'jane@example.com', subject, body]);
+  // `-` (script on stdin), then address + subject + body + (empty) fromAccount as argv — NEVER
+  // interpolated into the script. An empty fromAccount keeps Mail's default outgoing account.
+  assert.deepStrictEqual(captured.args, ['-', 'jane@example.com', subject, body, '']);
   assert.strictEqual(captured.stdin, mailSend.SEND_SCRIPT);
   assert.ok(!captured.stdin.includes('thedunbar.app'), 'body must not be interpolated into the script');
+});
+
+test('sendEmail: a fromAccount is passed as the 5th argv (the message sender), never interpolated', async () => {
+  const captured = {};
+  const spawnImpl = makeFakeSpawn({ stdout: 'mail\n', code: 0 }, captured);
+
+  const result = await mailSend.sendEmail(
+    { to: 'jane@example.com', subject: 's', body: 'hi', fromAccount: 'mrholmes@gmail.com' },
+    { spawnImpl },
+  );
+  assert.deepStrictEqual(result, { ok: true, via: 'email' });
+  assert.deepStrictEqual(captured.args, ['-', 'jane@example.com', 's', 'hi', 'mrholmes@gmail.com']);
+  assert.ok(!captured.stdin.includes('mrholmes@gmail.com'), 'sender must not be interpolated into the script');
 });
 
 test('sendEmail: the Automation-denied error number (-1743) maps to code:"denied" + needsMailAutomationPermission', async () => {

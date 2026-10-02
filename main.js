@@ -132,6 +132,7 @@ const MAIL_TOUCHPOINTS_ENABLED_SETTING = 'mail_touchpoints_enabled';
 const messages = require('./lib/messages');
 const messagesSend = require('./lib/messagesSend');
 const mailSend = require('./lib/mailSend');
+const mailAccounts = require('./lib/mailAccounts');
 const outboundTarget = require('./lib/outboundTarget');
 const circleBroadcast = require('./lib/circleBroadcast');
 const whatsappSend = require('./lib/whatsappSend');
@@ -2862,6 +2863,29 @@ ipcMain.handle('mcp-set-writes-enabled', async (_event, enabled) => {
   };
 });
 
+// The "send circle emails from" picker: the user's Mail accounts, the explicitly-chosen sender (''
+// when none), and the address message_circle WOULD use right now (explicit, else the personal-over-work
+// default). Listing needs Mail Automation — a denial/no-Mail yields an empty accounts list, and the UI
+// then explains that the default Mail account is used.
+ipcMain.handle('mcp-get-mail-from', async () => {
+  const accounts = listMailAccountAddresses();
+  return {
+    accounts,
+    selected: mcpServer.getMailFromAccount(appdb), // '' = follow the derived default
+    effective: resolveMailFromAccount(), // what a send would actually use ('' = Mail's own default)
+  };
+});
+
+// Persist the chosen sender address (pass '' to clear it and fall back to the derived default).
+ipcMain.handle('mcp-set-mail-from', async (_event, address) => {
+  mcpServer.setMailFromAccount(appdb, typeof address === 'string' ? address : '');
+  return {
+    accounts: listMailAccountAddresses(),
+    selected: mcpServer.getMailFromAccount(appdb),
+    effective: resolveMailFromAccount(),
+  };
+});
+
 // ── IPC ─────────────────────────────────────────────────────────────────────
 
 // Probe each Phase-1 source's availability (reused isAvailable()). Drives the per-source checklist.
@@ -3469,6 +3493,36 @@ function resolveBroadcastRecipients(personIds) {
     .map((r) => ({ id: r.id, name: r.name, phone: r.phone || '', email: r.email || '' }));
 }
 
+// List the email addresses of the user's macOS Mail accounts (for the "send circle emails from" picker
+// and the derived default sender). Needs Mail Automation — a denial/no-Mail just yields []. Best-effort
+// and bounded by a short timeout so a wedged osascript can't hang the IPC.
+function listMailAccountAddresses() {
+  try {
+    const { execFileSync } = require('child_process');
+    const out = execFileSync(
+      'osascript',
+      ['-e', 'tell application "Mail" to get the email addresses of every account'],
+      { timeout: 8000, encoding: 'utf8' },
+    );
+    // osascript prints an AppleScript list as comma-separated text: "a@x.com, b@y.com".
+    return String(out || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+// The address message_circle emails are SENT FROM: the user's explicit choice if set, otherwise a
+// derived default that prefers a personal account over a work one (lib/mailAccounts). '' → let Mail use
+// its own default outgoing account.
+function resolveMailFromAccount() {
+  const explicit = mcpServer.getMailFromAccount(appdb);
+  if (explicit) return explicit;
+  return mailAccounts.pickDefaultSenderAccount(listMailAccountAddresses());
+}
+
 // Execute a confirmed `message_circle`: TRUE background-send a personalized message to each person,
 // routing each to TEXT (macOS Messages) or EMAIL (macOS Mail) per `channel` ('auto' texts anyone with a
 // phone and emails the rest), then log a reach-out touchpoint on everyone reached — with the matching
@@ -3481,6 +3535,10 @@ async function runMessageCircleBroadcast(args = {}) {
   const recipients = resolveBroadcastRecipients(args.personIds);
   if (recipients.length === 0) return { ok: false, error: 'none of those people were found.' };
 
+  // Resolve the sender account ONCE per broadcast (an explicit setting, else a personal-over-work
+  // default); '' lets Mail use its own default outgoing account.
+  const mailFrom = resolveMailFromAccount();
+
   const outcome = await circleBroadcast.runCircleBroadcast({
     recipients,
     body,
@@ -3490,7 +3548,7 @@ async function runMessageCircleBroadcast(args = {}) {
       const { handle: sendHandle, service } = resolveComposeTarget(handle);
       return messagesSend.sendMessage({ handle: sendHandle, body: msg, service });
     },
-    sendEmail: async ({ to, subject, body: msg }) => mailSend.sendEmail({ to, subject, body: msg }),
+    sendEmail: async ({ to, subject, body: msg }) => mailSend.sendEmail({ to, subject, body: msg, fromAccount: mailFrom }),
   });
 
   // Log reach-outs with the right medium: group the sent ids by the channel each went out on.

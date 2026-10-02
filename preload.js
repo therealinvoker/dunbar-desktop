@@ -603,6 +603,17 @@ contextBridge.exposeInMainWorld('dunbar', {
    */
   mcpSetWritesEnabled: (enabled) => ipcRenderer.invoke('mcp-set-writes-enabled', enabled),
 
+  /**
+   * The "send circle emails from" picker state → { accounts: string[], selected: string, effective:
+   * string }. `accounts` are the user's Mail account addresses (empty if Mail Automation isn't granted
+   * / no Mail); `selected` is the explicitly-chosen sender ('' = follow the default); `effective` is
+   * what a send would use now ('' = Mail's own default account).
+   */
+  mcpGetMailFrom: () => ipcRenderer.invoke('mcp-get-mail-from'),
+
+  /** Persist the chosen "send circle emails from" address ('' clears it → derived default). Same shape. */
+  mcpSetMailFrom: (address) => ipcRenderer.invoke('mcp-set-mail-from', address),
+
   // ── In-app agent chat (lib/agentChat) ──
   /**
    * Whether the assistant chat can run right now → { available, providerId?, cloud?, reason?, detail? }.
