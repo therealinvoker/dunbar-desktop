@@ -244,10 +244,29 @@ set -a; . ./.env.notary; set +a
 export CSC_NAME="Ryan Holmes (9X293F5QVH)"   # bare name, NOT "Developer ID Application: …"
 ```
 
+> **⚠️ Do NOT skip step 0 — the failure is SILENT.** If `.env.notary` isn't sourced, `npm run
+> dist:mac` does **not** error: it prints `No notarization credentials found in env … Skipping
+> notarization — the build will NOT be notarized` and **still exits 0** with a signed-but-un-notarized
+> DMG/zip. Those artifacts are **not shippable** — Gatekeeper shows users "can't verify … unidentified
+> developer." An agent that ran `dist:mac` straight away (as happened for 1.6.0) must **re-run it with
+> step 0 sourced** and must **never upload the un-notarized artifacts to R2**. The signing cert is a
+> separate thing: auto-detect usually picks Ryan's cert correctly (team `9X293F5QVH`), but still pin
+> `CSC_NAME` — a Hootsuite Developer ID cert is also in the keychain and a wrong-team signature makes
+> Squirrel reject the update.
+
 **1. Bump version + write notes.** Bump `../dunbar-app/app.json` → `expo.version` (the single source
 of truth; leave `runtimeVersion` **pinned** for a desktop-only drop — see the version-sync gate
 above). Write curated `release-notes/<version>.md` in the `## New/Improved/Fixed (Desktop)` format
 (`release-notes/README.md`); the build uses it verbatim.
+
+> **Write the curated notes BEFORE step 4.** `gen-release-notes` only auto-drafts from
+> *conventional-commit* subjects (`feat:`/`fix:`/`perf:`) since the last `chore(release)` commit — a
+> squash-merge with a plain-prose subject contributes **nothing**, so without a curated
+> `release-notes/<version>.md` the build bakes thin/wrong `releaseNotes` into `latest-mac.yml` (shown
+> verbatim to every user on auto-update). If you only notice after building, you don't have to
+> re-package: write the override, run `npm run gen:release-notes`, then rewrite the `releaseNotes:`
+> block of the already-built `dist/latest-mac.yml` from the regenerated `release-notes/generated.json`
+> `notesText` (the binary `sha512`/`size` fields are unaffected — only the notes text changes).
 
 **2. Prove the suite green AND land build-ready.**
 
@@ -266,7 +285,8 @@ npm run test:native   # rebuilds better-sqlite3 for the Node ABI → runs the fu
 rm -rf dist
 npm run dist:mac   # predist: gen-release-notes, version:sync, build:web, verify-dist-version,
                   # generate-theme, fm/contacts/mlx helpers → then electron-builder signs,
-                  # notarizes, staples, and packages DMG + zip + blockmaps + latest-mac.yml
+                  # notarizes (ONLY if step 0 creds are in env — else SILENTLY skipped), staples,
+                  # and packages DMG + zip + blockmaps + latest-mac.yml
 ```
 
 A couple of `Above command failed, retrying` lines during signing are transient — wait for
