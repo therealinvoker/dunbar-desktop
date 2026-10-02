@@ -52,6 +52,21 @@ test('buildPermissions: Automation is optional, unlocks imessage-send, tri-state
   assert.strictEqual(byId(buildPermissions({ platform: 'linux' }))['automation'].status, 'not-applicable');
 });
 
+test('buildPermissions: Automation (Mail) is a separate optional grant that unlocks email-send', () => {
+  const base = { platform: 'darwin', fda: { granted: true } };
+  const unknown = byId(buildPermissions({ ...base }));
+  assert.strictEqual(unknown['automation-mail'].required, false);
+  assert.strictEqual(unknown['automation-mail'].status, 'unknown');
+  assert.deepStrictEqual(unknown['automation-mail'].unlocks, ['email-send']);
+  assert.ok(unknown['automation-mail'].reasoning.length > 20, 'Mail automation carries a shareable reason');
+  assert.strictEqual(unknown['automation-mail'].settingsUrl, AUTOMATION_SETTINGS_URL);
+  // Independent of the Messages grant.
+  const mixed = byId(buildPermissions({ ...base, automationTrusted: true, mailAutomationTrusted: false }));
+  assert.strictEqual(mixed['automation'].status, 'granted');
+  assert.strictEqual(mixed['automation-mail'].status, 'not-granted');
+  assert.strictEqual(byId(buildPermissions({ platform: 'linux' }))['automation-mail'].status, 'not-applicable');
+});
+
 test('buildPermissions: Accessibility unknown when not probed (null)', () => {
   const report = buildPermissions({ platform: 'darwin', fda: { granted: true }, accessibilityTrusted: null });
   const perms = byId(report);

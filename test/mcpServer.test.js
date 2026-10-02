@@ -250,7 +250,7 @@ test('mcp server: check_permissions reports FDA + Accessibility with reasoning a
   const payload = JSON.parse(res.content[0].text);
 
   const byId = Object.fromEntries(payload.permissions.map((p) => [p.id, p]));
-  assert.deepStrictEqual(Object.keys(byId).sort(), ['accessibility', 'automation', 'full-disk-access']);
+  assert.deepStrictEqual(Object.keys(byId).sort(), ['accessibility', 'automation', 'automation-mail', 'full-disk-access']);
   // FDA is required and carries agent-facing reasoning + a Settings deep link.
   assert.strictEqual(byId['full-disk-access'].required, true);
   assert.match(byId['full-disk-access'].reasoning, /Full Disk Access/i);
@@ -293,18 +293,22 @@ test('mcp server: message_circle sends via the injected sender when writes are O
   await seedDb();
   mcpServer.setWritesEnabled(appdb, true);
   const calls = [];
-  // Inject a deterministic sender (no real Messages send) that returns a partial-outcome summary.
-  mcpServer.setMessageCircleSender(async ({ personIds, body }) => {
-    calls.push({ personIds, body });
+  // Inject a deterministic sender (no real Messages/Mail send) that returns a partial-outcome summary.
+  mcpServer.setMessageCircleSender(async (args) => {
+    calls.push(args);
     return {
       ok: true,
+      channel: 'auto',
       total: 2,
       sentCount: 1,
-      sentTo: ['Ada'],
-      skippedNoPhone: ['Bo'],
+      sentViaText: 1,
+      sentViaEmail: 0,
+      sentTo: [{ name: 'Ada', channel: 'text' }],
+      skippedNoContact: ['Bo'],
       failedCount: 0,
       failed: [],
       needsAutomationPermission: false,
+      needsMailAutomationPermission: false,
     };
   });
   t.after(() => mcpServer.setMessageCircleSender(null));
@@ -319,10 +323,35 @@ test('mcp server: message_circle sends via the injected sender when writes are O
   assert.notStrictEqual(res.isError, true);
   const payload = JSON.parse(res.content[0].text);
   assert.strictEqual(payload.sentCount, 1);
-  assert.deepStrictEqual(payload.skippedNoPhone, ['Bo']);
-  // The sender received the exact args, and the send is recorded in the audit log.
-  assert.deepStrictEqual(calls, [{ personIds: ['p1', 'p2'], body: 'Hi {firstname}!' }]);
+  assert.deepStrictEqual(payload.skippedNoContact, ['Bo']);
+  // The sender received the ids + body (channel/subject default through undefined).
+  assert.strictEqual(calls.length, 1);
+  assert.deepStrictEqual(calls[0].personIds, ['p1', 'p2']);
+  assert.strictEqual(calls[0].body, 'Hi {firstname}!');
   assert.strictEqual(mcpServer.getWriteLog().slice(-1)[0].tool, 'message_circle');
+});
+
+test('mcp server: message_circle forwards channel + subject to the sender', async (t) => {
+  await seedDb();
+  mcpServer.setWritesEnabled(appdb, true);
+  const calls = [];
+  mcpServer.setMessageCircleSender(async (args) => {
+    calls.push(args);
+    return { ok: true, channel: 'email', total: 1, sentCount: 1, sentViaText: 0, sentViaEmail: 1, sentTo: [{ name: 'Ada', channel: 'email' }], skippedNoContact: [], failedCount: 0, failed: [], needsAutomationPermission: false, needsMailAutomationPermission: false };
+  });
+  t.after(() => mcpServer.setMessageCircleSender(null));
+  const started = await mcpServer.start({ appdb, port: 0 });
+  t.after(() => mcpServer.stop());
+  const client = await connectClient(started, t);
+
+  const res = await client.callTool({
+    name: 'message_circle',
+    arguments: { personIds: ['p1'], body: 'Hi {firstname}', channel: 'email', subject: 'Hello {firstname}' },
+  });
+  assert.notStrictEqual(res.isError, true);
+  assert.strictEqual(calls[0].channel, 'email');
+  assert.strictEqual(calls[0].subject, 'Hello {firstname}');
+  assert.strictEqual(JSON.parse(res.content[0].text).sentViaEmail, 1);
 });
 
 test('mcp server: message_circle is rejected when the write-consent gate is OFF', async (t) => {

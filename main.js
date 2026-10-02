@@ -131,6 +131,7 @@ const MAIL_ENABLED_SETTING = 'assistant_mail_enabled';
 const MAIL_TOUCHPOINTS_ENABLED_SETTING = 'mail_touchpoints_enabled';
 const messages = require('./lib/messages');
 const messagesSend = require('./lib/messagesSend');
+const mailSend = require('./lib/mailSend');
 const outboundTarget = require('./lib/outboundTarget');
 const circleBroadcast = require('./lib/circleBroadcast');
 const whatsappSend = require('./lib/whatsappSend');
@@ -3457,7 +3458,7 @@ function resolveBroadcastRecipients(personIds) {
   const placeholders = ids.map(() => '?').join(',');
   const res = appdb.handle({
     op: 'all',
-    sql: `SELECT id, name, phone FROM people WHERE hidden = 0 AND id IN (${placeholders})`,
+    sql: `SELECT id, name, phone, email FROM people WHERE hidden = 0 AND id IN (${placeholders})`,
     params: ids,
   });
   if (res && res.error) throw new Error(res.error);
@@ -3465,13 +3466,15 @@ function resolveBroadcastRecipients(personIds) {
   return ids
     .map((id) => byId.get(id))
     .filter(Boolean)
-    .map((r) => ({ id: r.id, name: r.name, phone: r.phone || '' }));
+    .map((r) => ({ id: r.id, name: r.name, phone: r.phone || '', email: r.email || '' }));
 }
 
-// Execute a confirmed `message_circle`: TRUE background-send a personalized text to each person via
-// macOS Messages (same path as the single-friend send), then log a reach-out touchpoint on everyone we
-// texted. Returns a serializable summary the chat engine turns into a plain-language result. Never the
-// app-view bridge — the send lives in main (lib/messagesSend); only the touchpoint log is forwarded.
+// Execute a confirmed `message_circle`: TRUE background-send a personalized message to each person,
+// routing each to TEXT (macOS Messages) or EMAIL (macOS Mail) per `channel` ('auto' texts anyone with a
+// phone and emails the rest), then log a reach-out touchpoint on everyone reached — with the matching
+// medium ('text'/'email'). Returns a serializable summary the chat engine / MCP tool turns into a
+// plain-language result. Never the app-view bridge — the sends live in main (lib/messagesSend,
+// lib/mailSend); only the touchpoint log is forwarded.
 async function runMessageCircleBroadcast(args = {}) {
   const body = typeof args.body === 'string' ? args.body : '';
   if (!body.trim()) return { ok: false, error: 'the message body was empty.' };
@@ -3481,16 +3484,25 @@ async function runMessageCircleBroadcast(args = {}) {
   const outcome = await circleBroadcast.runCircleBroadcast({
     recipients,
     body,
-    send: async ({ handle, body: msg }) => {
+    subject: args.subject,
+    channel: args.channel,
+    sendText: async ({ handle, body: msg }) => {
       const { handle: sendHandle, service } = resolveComposeTarget(handle);
       return messagesSend.sendMessage({ handle: sendHandle, body: msg, service });
     },
+    sendEmail: async ({ to, subject, body: msg }) => mailSend.sendEmail({ to, subject, body: msg }),
   });
 
-  if (outcome.sentIds.length > 0) {
-    // Best-effort: a failed touchpoint log must not fail the send that already went out.
+  // Log reach-outs with the right medium: group the sent ids by the channel each went out on.
+  const sentByChannel = { text: [], email: [] };
+  for (const s of outcome.sent) {
+    (sentByChannel[s.channel] || (sentByChannel[s.channel] = [])).push(s.id);
+  }
+  for (const [channel, ids] of Object.entries(sentByChannel)) {
+    if (ids.length === 0) continue;
+    // Best-effort: a failed touchpoint log must not fail a send that already went out.
     try {
-      await mcpWriteBridge.forwardWrite('addTouchpoints', { ids: outcome.sentIds, channel: 'text' });
+      await mcpWriteBridge.forwardWrite('addTouchpoints', { ids, channel });
     } catch (err) {
       console.warn(`[message-circle] touchpoint log failed: ${describeError(err)}`);
     }
@@ -3498,22 +3510,31 @@ async function runMessageCircleBroadcast(args = {}) {
 
   const sentCount = outcome.sent.length;
   const ok = sentCount > 0;
+  const sentViaText = outcome.sent.filter((s) => s.channel === 'text').length;
+  const sentViaEmail = outcome.sent.filter((s) => s.channel === 'email').length;
+  const skippedNoContact = outcome.skipped.map((s) => s.name);
   const summary = {
     ok,
+    channel: outcome.channel,
     sentCount,
-    sentTo: outcome.sent.map((s) => s.name),
-    skippedNoPhone: outcome.skippedNoPhone.map((s) => s.name),
+    sentViaText,
+    sentViaEmail,
+    sentTo: outcome.sent.map((s) => ({ name: s.name, channel: s.channel })),
+    skippedNoContact,
     failedCount: outcome.failed.length,
-    failed: outcome.failed.map((f) => ({ name: f.name, error: f.error })),
+    failed: outcome.failed.map((f) => ({ name: f.name, channel: f.channel, error: f.error })),
     needsAutomationPermission: outcome.needsAutomationPermission,
+    needsMailAutomationPermission: outcome.needsMailAutomationPermission,
     total: outcome.total,
   };
   if (!ok) {
-    summary.error = outcome.needsAutomationPermission
-      ? 'macOS blocked the send — grant Dunbar permission to control Messages (System Settings → Privacy & Security → Automation), then try again.'
-      : outcome.skippedNoPhone.length === outcome.total
-        ? 'none of those people have a phone number on file, so there was no one to text.'
-        : 'no messages could be sent.';
+    summary.error = outcome.needsMailAutomationPermission
+      ? 'macOS blocked the email — grant Dunbar permission to control Mail (System Settings → Privacy & Security → Automation), then try again.'
+      : outcome.needsAutomationPermission
+        ? 'macOS blocked the send — grant Dunbar permission to control Messages (System Settings → Privacy & Security → Automation), then try again.'
+        : outcome.skipped.length === outcome.total
+          ? 'none of those people had a reachable phone or email on file, so there was no one to message.'
+          : 'no messages could be sent.';
   }
   return summary;
 }
