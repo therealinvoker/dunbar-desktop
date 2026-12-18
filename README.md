@@ -1,5 +1,10 @@
 # Dunbar Desktop (Phase 2)
 
+Dunbar for Mac. The iPhone app and the importer live in their own repos:
+
+- **iPhone:** [dunbar-app](https://github.com/therealinvoker/dunbar-app)
+- **Importer:** [dunbar-helper](https://github.com/therealinvoker/dunbar-helper)
+
 An Electron GUI for the Dunbar Messages Helper. Pick your local message sources (and Instagram /
 Facebook data archives), merge per-person message frequency, and hand the result off to your phone
 by scanning a **QR shown in the window** — all on your Mac, over your local Wi-Fi only.
@@ -7,9 +12,6 @@ by scanning a **QR shown in the window** — all on your Mac, over your local Wi
 It reuses the tested [`dunbar-helper`](https://github.com/therealinvoker/dunbar-helper) modules (it does **not** reimplement any of
 the reading / parse / merge / serve logic) and wires them into a desktop window. Runs **unsigned**
 via `npm start` (signing/notarization is Phase 3).
-
-- **Mobile (iPhone):** [dunbar-app](https://github.com/therealinvoker/dunbar-app)
-- **Helper (importer):** [dunbar-helper](https://github.com/therealinvoker/dunbar-helper)
 
 ## What it does
 
